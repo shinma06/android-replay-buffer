@@ -37,7 +37,7 @@ pub(in crate::mcp) fn limit_hint(hint: &mut String) {
     use std::fmt::Write as _;
     write!(
         hint,
-        "{MAX_PAGE_ROWS} 行を超える分は、応答の next_cursor を cursor に渡して次のページで取得してください。"
+        " For more than {MAX_PAGE_ROWS} rows, pass the response next_cursor as cursor."
     )
     .expect("writing to String");
 }
@@ -420,8 +420,9 @@ mod tests {
     }
 
     /// #571: a default 100-row page. The body (`structuredContent`) shrinks into the 20-35 KB
-    /// range; the wire also repeats it as a JSON text block for older clients. Before the byte
-    /// budget, full rows are at least twice as large; with it, the full page moves its tail on.
+    /// range; on `2025-06-18`+ the wire adds only a one-line summary (older clients get the body
+    /// as JSON text instead). Before the byte budget, full rows are at least twice as large; with
+    /// it, the full page moves its tail on.
     #[test]
     fn hundred_row_page_is_measured_on_the_wire() {
         let rows = || page(100, &["3f2a9c1e-7d4b-4e8a-9b61-0c5d2e8f4a17"]);
@@ -429,7 +430,7 @@ mod tests {
             let body = shape(rows(), fields, Zone::UTC);
             let size = body.to_string().len();
             let wire = ToolOutput::new(body)
-                .result(ProtocolVersion::V2025_11_25)
+                .result("arb_query_logs", ProtocolVersion::V2025_11_25)
                 .to_string()
                 .len();
             (size, wire)
@@ -440,6 +441,11 @@ mod tests {
             "100 rows: body full={full} B compact={compact} B; wire full={full_wire} B compact={compact_wire} B"
         );
         assert!((20_000..=35_000).contains(&compact), "{compact}");
+        // The full JSON is carried once: the summary adds well under 1 KB of envelope.
+        assert!(
+            compact_wire < compact + 1_024,
+            "{compact_wire} vs {compact}"
+        );
         assert!(full >= compact * 2, "{full} vs {compact}");
         assert!(
             full_wire >= compact_wire * 2,

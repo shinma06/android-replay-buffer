@@ -18,8 +18,12 @@ use crate::rpc::{AutoStartMode, RpcClient, RpcClientError};
 
 mod args;
 mod catalog;
+mod english;
+#[cfg(test)]
+pub(crate) use english::has_japanese;
 mod errors;
 mod output;
+mod summary;
 use output::ToolOutput;
 mod project;
 mod tools;
@@ -40,7 +44,15 @@ const JSONRPC_INVALID_REQUEST: i32 = -32_600;
 const JSONRPC_METHOD_NOT_FOUND: i32 = -32_601;
 const JSONRPC_INVALID_PARAMS: i32 = -32_602;
 
-const SERVER_INSTRUCTIONS: &str = "直近の不具合は arb_save_and_inspect、保存済みなら arb_timeline_overview から開始。crashes[0] と process_events の frame_index_hint を arb_inspect_frames の single に渡し、arb_query_logs の start_frame・end_frame で前後を確認します。input_capture は観測範囲、taps は物理入力、injected_inputs は adbd の注入要求（対話シェル・別の注入元は観測外、実行成功は未確認）です。arb_screenshot は既定 include_image: false、必要時は include_image: true または resource_links・file_uri を開きます。フレームは arb://bundles/{id}/frame/{n} で閲覧できます。整理は arb_gc_bundles({}) で候補を確認後、dry_run: false で実行。失敗ジョブは arb_jobs の list で確認します。各出力スキーマは arb://schemas/{tool}。";
+const SERVER_INSTRUCTIONS: &str = "ARB keeps the last minutes of an Android screen, logcat and input, and saves them as bundles.
+Loop:
+1. arb_devices -> arb_capture_start({serial}) -> arb_status.
+2. After the bug: arb_save_and_inspect (saved bundle: arb_timeline_overview).
+3. Open crashes[0] / process_events frame_index_hint with arb_inspect_frames(mode:\"single\").
+4. Read nearby logs: arb_query_logs(start_frame/end_frame); page with next_cursor.
+Defaults: fields:\"compact\", include_image:false, include_images:false, JPEG tiles, arb_gc_bundles dry_run:true (then dry_run:false). Frames: arb://bundles/{id}/frame/{n}; output schemas: arb://schemas/{tool}; failed saves: arb_jobs({\"action\":\"list\"}).
+Protocol: 2025-06-18+ puts the full result in structuredContent and a 1-line summary in content[0].text; older versions put full JSON in content[0].text. On 2025-11-25, arb_capture_start, arb_save, arb_save_and_inspect and arb_export_trim run as MCP tasks when tools/call has a task param.
+Input: taps = physical (getevent); injected_inputs = adb shell input parsed from adbd logs (other injectors unobserved, success unconfirmed). burn_taps:true draws both in distinct styles.";
 
 /// Runs the blocking stdio MCP JSON-RPC 2.0 loop until stdin reaches EOF.
 ///
@@ -144,7 +156,7 @@ impl McpServer {
                 return Some(rpc_error(
                     &Value::Null,
                     JSONRPC_INVALID_REQUEST,
-                    "ネゴシエーションした MCP バージョンはバッチに対応していません",
+                    "the negotiated MCP version does not support JSON-RPC batches",
                 ));
             }
             if batch.is_empty() {
@@ -297,7 +309,7 @@ impl McpServer {
                 return rpc_error(
                     req_id,
                     JSONRPC_INVALID_PARAMS,
-                    "このツールの Task 実行には対応していません",
+                    "this tool does not support task execution",
                 );
             }
             return self.start_task(req_id, task, args, activity);
@@ -309,14 +321,14 @@ impl McpServer {
     }
 
     fn run_tool(&mut self, def: &Value, args: Value) -> Value {
-        self.activity.notify(&self.session, "開始");
+        self.activity.notify(&self.session, "started");
         let name = def["name"].as_str().expect("tool name");
         let output = args::normalize(name, &def["inputSchema"], args)
             .map_err(|e| Failure::from_violation(name, e))
             .and_then(|args| self.dispatch_tool(name, &args));
         self.activity.finish(&self.session, output.as_ref().err());
         match output {
-            Ok(output) => output.result(self.version),
+            Ok(output) => output.result(name, self.version),
             Err(failure) => failure.for_tool(name, self.version).result(self.version),
         }
     }
@@ -379,7 +391,7 @@ fn handle_initialize(negotiated: ProtocolVersion) -> Value {
     }
     json!({
         "protocolVersion":negotiated.as_str(), "capabilities":capabilities,
-        "serverInfo":{"name":"android-replay-buffer","title":"Android Replay Buffer (ARB)","version":env!("CARGO_PKG_VERSION"),"description":"Android の画面・ログ・操作を保存して調査します。"},
+        "serverInfo":{"name":"android-replay-buffer","title":"Android Replay Buffer (ARB)","version":env!("CARGO_PKG_VERSION"),"description":"Records and inspects Android screen, logcat and input for bug investigation."},
         "instructions": SERVER_INSTRUCTIONS
     })
 }
@@ -495,7 +507,7 @@ fn take_png(resp: &mut Value) -> Result<String, Failure> {
     }
     let path = resp["png_path"]
         .as_str()
-        .ok_or_else(|| Failure::new(-32603, "OPERATION_FAILED", "PNG のパスがありません"))?;
+        .ok_or_else(|| Failure::new(-32603, "OPERATION_FAILED", "png_path is missing"))?;
     fs::read(path)
         .map(|b| base64_encode(&b))
         .map_err(|e| Failure::new(-32603, "OPERATION_FAILED", e.to_string()))

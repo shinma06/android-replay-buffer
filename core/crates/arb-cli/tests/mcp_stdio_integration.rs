@@ -956,8 +956,7 @@ fn mcp_reports_retryable_saves_with_recoverable_job_and_pins() {
                 "{name}: {response}"
             );
             let result = &response["result"];
-            let body: Value =
-                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let body: Value = stdio_contract::tool_body(result);
             if name == "arb_jobs" {
                 stdio_contract::assert_valid_jobs_response(&jobs_schema, &body);
             }

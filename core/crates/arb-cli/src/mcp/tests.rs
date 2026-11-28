@@ -425,13 +425,13 @@ fn investigation_parity_table_matches_both_schemas_and_the_projection() {
             save["dest_dir"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("管理域外は GC 対象外")
+                .contains("not GC'd")
         );
         assert!(
             overview["max_error_logs"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("最新")
+                .contains("newest")
         );
         let investigation = tools
             .iter()
@@ -443,13 +443,13 @@ fn investigation_parity_table_matches_both_schemas_and_the_projection() {
             groups["continuation"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("オフセットカーソル")
+                .contains("Not an offset cursor")
         );
         assert!(
             groups["raw_query"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("E・F")
+                .contains("E/F")
         );
         for (save_arg, overview_arg) in pairs {
             let (a, b) = (&save[save_arg], &overview[overview_arg.as_str().unwrap()]);

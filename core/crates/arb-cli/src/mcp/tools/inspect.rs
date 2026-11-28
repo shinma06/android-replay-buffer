@@ -68,7 +68,7 @@ impl McpServer {
             return Err(Failure::new(
                 -32601,
                 "DAEMON_UNAVAILABLE",
-                "フレームの遅延取得には arbd の更新が必要です",
+                "update arbd to read frames lazily",
             ));
         }
         let resource_id = self.frame_resource_id(&bundle_id, &meta["bundle_id"])?;

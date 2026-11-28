@@ -124,9 +124,9 @@ pub(super) fn normalize(
             }
         } else if args["mode"] == "single" && indices.len() > 1 {
             return Err(Violation::new(
-                "single は 1 フレームを表示します。".into(),
+                "mode single shows one frame.".into(),
                 json!({"field":"frame_indices","maxItems":1,"got":indices.len()}),
-                "複数フレームは contact_sheet を指定してください。".into(),
+                "Use mode contact_sheet for several frames.".into(),
             ));
         }
     }
@@ -166,8 +166,8 @@ fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
             .as_str()
             .and_then(|p| format.error(Path::new(p)))
     {
-        let hint = format.hint();
-        return Violation::new(hint.into(), details, hint.into());
+        let hint = super::english::error_hint("INVALID_PARAMS", Some(&details)).into_owned();
+        return Violation::new(hint.clone(), details, hint);
     }
     if error.details.get("any_of_required").is_none() {
         return error;
@@ -175,23 +175,23 @@ fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
     let (choices, hint) = match name {
         "arb_export_trim" => {
             return Violation::new(
-                "書き出す範囲を指定してください。".into(),
+                "Specify the range to export.".into(),
                 json!({"one_of_required":["frame_range","time_range","full_range"]}),
-                "全尺を書き出す場合は `full_range: true`、区間を切る場合はフレームまたは時刻範囲を指定してください。".into(),
+                "Pass `full_range: true` for the whole recording, or a frame or time range.".into(),
             );
         }
         "arb_inspect_frames" if args["mode"] == "single" => (
             json!(["frame_index", "frame_indices"]),
-            "frame_index または frame_indices を指定してください。",
+            "Pass frame_index or frame_indices.",
         ),
         "arb_inspect_frames" if args.get("tap_x").is_some() && args.get("tap_y").is_some() => (
             json!(["frame_index"]),
-            "直接座標を指定するときは対象の frame_index を指定してください。",
+            "Pass the target frame_index with direct tap_x/tap_y.",
         ),
         _ => return error,
     };
     Violation::new(
-        "対象フレームを指定してください。".into(),
+        "Specify the target frame.".into(),
         json!({"field":"frame_index","one_of_required":choices}),
         hint.into(),
     )
@@ -199,12 +199,12 @@ fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
 
 /// Aliases of one argument were supplied with different values.
 fn differing(names: &[&str]) -> Violation {
-    let fields = names.join(" と ");
+    let fields = names.join(", ");
     Violation::new(
-        format!("{fields} は同じ意味の引数ですが、値が異なります。"),
+        format!("{fields} are aliases but have different values."),
         json!({ "conflicts": names }),
         format!(
-            "{fields} は同じ値にするか、{}だけ指定してください。",
+            "Give {fields} the same value, or pass {} of them.",
             validate::one_of(names)
         ),
     )
@@ -277,9 +277,9 @@ pub(super) fn tool_name<'a>(name: &'a str, args: &mut Value) -> Result<&'a str, 
     if let Some(obj) = args.as_object_mut() {
         if let Some(got) = obj.get("format").filter(|v| *v != format) {
             return Err(Violation::new(
-                format!("{name} の format は {format} です。入力値は {got} です。"),
+                format!("{name} uses format {format}, got {got}."),
                 json!({"field":"format","allowed":[format],"got":got}),
-                format!("format に {format} を指定してください。"),
+                format!("Pass format {format}."),
             ));
         }
         obj.insert("format".into(), json!(format));

@@ -42,7 +42,9 @@ impl ProtocolVersion {
         }
     }
 
-    pub(super) fn supports_structured_content(self) -> bool {
+    /// Revisions with `structuredContent`: the full body goes there once and `content[0].text`
+    /// is a one-line English summary. Older revisions get the complete JSON as text.
+    pub(super) fn concise_text_with_structured_content(self) -> bool {
         self >= Self::V2025_06_18
     }
     pub(super) fn supports_resource_link_block(self) -> bool {

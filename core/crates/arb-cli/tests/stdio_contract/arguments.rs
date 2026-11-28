@@ -9,7 +9,7 @@ fn rejected(
     hint: &[&str],
 ) {
     let result = c.result("tools/call", json!({"name":tool,"arguments":args}));
-    let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let body: Value = super::tool_body(&result);
     assert_eq!(result["isError"], true, "{tool}: {body}");
     assert_eq!(body["rpc_code"], -32602, "{tool}: {body}");
     assert_eq!(body["error_code"], "INVALID_PARAMS");
@@ -56,7 +56,7 @@ pub(super) fn verify(c: &mut Client) {
         &json!({"bundle_id":"test","all_missing":true}),
         &json!({"conflicts":["bundle_id","all_missing"]}),
         &["bundle_id", "all_missing"],
-        &["だけ"],
+        &["one of"],
     );
     for (name, key, got, min, max) in [
         ("arb_save", "duration_secs", 3, 5, 600),
@@ -100,7 +100,7 @@ pub(super) fn verify(c: &mut Client) {
         "arb_query_logs",
         &json!({"bundle_id":"fixture","level":"Z"}),
         &json!({"field":"level","allowed":levels,"got":"Z"}),
-        &["level", "Z", "VERBOSE", "ERROR", "大文字"],
+        &["level", "Z", "VERBOSE", "ERROR", "case-insensitive"],
         &["ERROR", "ASSERT"],
     );
     rejected(
@@ -108,8 +108,8 @@ pub(super) fn verify(c: &mut Client) {
         "arb_inspect_frames",
         &json!({"bundle_id":"fixture","mode":"single","frame_indices":[]}),
         &json!({"field":"frame_indices","min":1,"max":16,"got":0}),
-        &["frame_indices", "件数 0", "1..=16 件の範囲外です"],
-        &["frame_indices は 1..=16 件の範囲で指定してください。"],
+        &["frame_indices", "item count 0", "outside 1..=16 items"],
+        &["Pass frame_indices within 1..=16 items."],
     );
     // Exclusive pairs conflict even with equal values.
     for (tool, first, second, args) in [
@@ -144,7 +144,7 @@ pub(super) fn verify(c: &mut Client) {
             &args,
             &json!({"conflicts":[first,second]}),
             &[first, second],
-            &[first, second, "だけ"],
+            &[first, second, "one of"],
         );
     }
     // #591: the three range forms exclude each other; all three name every key.
@@ -154,7 +154,7 @@ pub(super) fn verify(c: &mut Client) {
         &json!({"bundle_id":"fixture","start_ns":0,"start_frame":0,"start_offset_ms":0}),
         &json!({"conflicts":["start_ns","start_frame","start_offset_ms"]}),
         &["start_ns", "start_frame", "start_offset_ms"],
-        &["1 つ"],
+        &["only one"],
     );
     let table: Value = serde_json::from_str(include_str!(
         "../../../../../docs/specs/ui-feedback-contract-table.json"
@@ -198,7 +198,7 @@ pub(super) fn verify(c: &mut Client) {
             &json!({"bundle_id":"fixture","bundle_id_or_path":"different"}),
             &json!({"conflicts":["bundle_id","bundle_id_or_path"]}),
             &["bundle_id", "bundle_id_or_path"],
-            &["だけ"],
+            &["one of"],
         );
     }
     rejected(
@@ -232,7 +232,7 @@ pub(super) fn verify(c: &mut Client) {
         &json!({"bundle_id":"fixture","frame_index":0,"output_path":"a.png","overwrite":true}),
         &json!({"field":"overwrite","unknown":"overwrite"}),
         &["overwrite"],
-        &["上書きされません", "output_dir"],
+        &["never overwritten", "output_dir"],
     );
     rejected(
         c,
@@ -284,7 +284,7 @@ fn aliases(c: &mut Client) {
             (json!({"note":"a","memo":"b"}), vec!["note", "memo"]),
         ] {
             let mut hint = keys.clone();
-            hint.push("同じ値");
+            hint.push("same value");
             rejected(c, tool, &args, &json!({ "conflicts": keys }), &keys, &hint);
         }
         // The unlisted alias keeps its own name in errors.
@@ -318,8 +318,7 @@ fn aliases(c: &mut Client) {
             _ => (),
         }
         let result = c.result("tools/call", json!({"name":tool,"arguments":args}));
-        let body: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value = super::tool_body(&result);
         assert_eq!(
             body["error_code"], "BUNDLE_NOT_FOUND",
             "{tool}: equal aliases reach the daemon as one target: {body}"

@@ -109,9 +109,17 @@ fn error_rows_match_cli_exit_code_and_transport_split() {
                 cli_json["error"]["error_code"], expected["mcp_error_code"],
                 "{id}"
             );
-            assert_eq!(
-                cli_json["error"]["hint"], body["structuredContent"]["hint"],
-                "{id}"
+            // Same recovery, independent surfaces: the CLI keeps the shared Japanese guidance and
+            // MCP carries its English projection of the same error code and details.
+            let (_, cli_hint, _) = arb_os::rpc::error_guidance_with_details(
+                expected["mcp_error_code"].as_str().unwrap(),
+                failure.get("details"),
+            );
+            assert_eq!(cli_json["error"]["hint"], cli_hint.as_ref(), "{id}");
+            let mcp_hint = body["structuredContent"]["hint"].as_str().unwrap();
+            assert!(
+                !mcp_hint.is_empty() && !mcp::has_japanese(mcp_hint),
+                "{id}: {mcp_hint}"
             );
         }
         assert_eq!(

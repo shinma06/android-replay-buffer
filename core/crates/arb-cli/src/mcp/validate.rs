@@ -24,31 +24,31 @@ impl Violation {
     }
     /// Names that exclude each other were supplied together.
     pub(super) fn conflicts(names: &[&str]) -> Self {
-        let fields = names.join(" と ");
+        let fields = names.join(", ");
         Self::new(
-            format!("{fields} は併用できません。"),
+            format!("{fields} cannot be combined."),
             json!({"conflicts":names}),
-            format!("{fields} のうち{}だけ指定してください。", one_of(names)),
+            format!("Pass {} of {fields}.", one_of(names)),
         )
     }
     fn missing(field: &str) -> Self {
         Self::new(
-            format!("{field} が必須です。"),
+            format!("{field} is required."),
             json!({"field":field,"missing":field}),
-            format!("{field} を指定してください。"),
+            format!("Pass {field}."),
         )
     }
     fn range(field: &str, got: &Value, min: &Value, max: &Value) -> Self {
-        Self::bounds(field, got, min, max, "値", "")
+        Self::bounds(field, got, min, max, "value", "")
     }
     fn count(field: &str, got: &Value, min: &Value, max: &Value) -> Self {
-        Self::bounds(field, got, min, max, "件数", " 件")
+        Self::bounds(field, got, min, max, "item count", " items")
     }
     fn bounds(field: &str, got: &Value, min: &Value, max: &Value, noun: &str, unit: &str) -> Self {
         let range = match (min.is_null(), max.is_null()) {
             (false, false) => format!("{min}..={max}{unit}"),
-            (true, _) => format!("{max}{unit} 以下"),
-            _ => format!("{min}{unit} 以上"),
+            (true, _) => format!("<= {max}{unit}"),
+            _ => format!(">= {min}{unit}"),
         };
         let mut details = json!({"field":field,"got":got});
         if !min.is_null() {
@@ -57,19 +57,17 @@ impl Violation {
         if !max.is_null() {
             details["max"] = max.clone();
         }
-        // A trailing unit word is followed directly by the particle ("1..=16 件の範囲").
-        let joiner = if range.ends_with('件') { "" } else { " " };
         Self::new(
-            format!("{field} の{noun} {got} は {range}の範囲外です。"),
+            format!("{field} {noun} {got} is outside {range}."),
             details,
-            format!("{field} は {range}{joiner}の範囲で指定してください。"),
+            format!("Pass {field} within {range}."),
         )
     }
 }
 
 /// How many of `names` may be supplied, as a phrase.
 pub(super) fn one_of(names: &[&str]) -> &'static str {
-    if names.len() > 2 { "1 つ" } else { "片方" }
+    if names.len() > 2 { "only one" } else { "one" }
 }
 
 fn value_type(v: &Value) -> &'static str {
@@ -197,7 +195,7 @@ fn validate_combinations(
                                 None => k.to_owned(),
                             })
                             .collect::<Vec<_>>()
-                            .join(" と ")
+                            .join(" + ")
                     })
                     .collect();
                 let names: Vec<_> = options.iter().flat_map(required_names).collect();
@@ -206,17 +204,17 @@ fn validate_combinations(
                 } else {
                     "any_of_required"
                 };
-                let choice = labels.join(" または ");
+                let choice = labels.join(" or ");
                 let hint = format!(
-                    "{choice} の{}を指定してください。",
+                    "Pass {} of: {choice}.",
                     if key == "oneOf" {
-                        "どちらか一方"
+                        "exactly one"
                     } else {
-                        "いずれか"
+                        "at least one"
                     }
                 );
                 return Err(Violation::new(
-                    format!("{path} には {choice} が必要です。"),
+                    format!("{path} requires {choice}."),
                     json!({detail:names}),
                     hint,
                 ));
@@ -258,9 +256,9 @@ fn validate_value(schema: &Value, v: &Value, field: &str) -> Result<(), Violatio
     if !correct {
         let actual = value_type(v);
         return Err(Violation::new(
-            format!("{field} の型は {kind} が必要です。入力の型は {actual} です。"),
+            format!("{field} must be {kind}, got {actual}."),
             json!({"field":field,"expected":kind,"actual":actual}),
-            format!("{field} を {kind} 型で指定してください。"),
+            format!("Pass {field} as {kind}."),
         ));
     }
     if schema.get("const").is_some_and(|c| c != v)
@@ -271,9 +269,9 @@ fn validate_value(schema: &Value, v: &Value, field: &str) -> Result<(), Violatio
             .cloned()
             .unwrap_or_else(|| json!([schema["const"]]));
         return Err(Violation::new(
-            format!("{field} の値 {v} は候補 {allowed} に含まれません。"),
+            format!("{field} value {v} is not one of {allowed}."),
             json!({"field":field,"allowed":allowed,"got":v}),
-            format!("{field} は {allowed} から選んでください。"),
+            format!("Pick {field} from {allowed}."),
         ));
     }
     if let (Some(s), Some(p)) = (v.as_str(), schema["pattern"].as_str())
@@ -284,19 +282,15 @@ fn validate_value(schema: &Value, v: &Value, field: &str) -> Result<(), Violatio
         if let Some(words) = case_insensitive_words(p) {
             let allowed = json!(words);
             return Err(Violation::new(
-                format!(
-                    "{field} の値 {v} は候補 {allowed} に含まれません（大文字・小文字は区別しません）。"
-                ),
+                format!("{field} value {v} is not one of {allowed} (case-insensitive)."),
                 json!({"field":field,"allowed":allowed,"got":v}),
-                format!(
-                    "{field} は {allowed} から選んでください（大文字・小文字は区別しません）。"
-                ),
+                format!("Pick {field} from {allowed} (case-insensitive)."),
             ));
         }
         return Err(Violation::new(
-            format!("{field} の値 {v} は書式 {p} に一致しません。"),
+            format!("{field} value {v} does not match {p}."),
             json!({"field":field,"pattern":p,"got":v}),
-            format!("{field} は {p} に一致する文字列を指定してください。"),
+            format!("Pass {field} matching {p}."),
         ));
     }
     if let Some(n) = v.as_number().and_then(serde_json::Number::as_i128)
@@ -372,9 +366,9 @@ fn validate_object(schema: &Value, v: &Value, path: &str, root: &Value) -> Resul
                 || (schema["unevaluatedProperties"] == false && !declares_field(schema, k, root))
             {
                 return Err(Violation::new(
-                    format!("{path} に未定義の引数 {k} があります。"),
+                    format!("{path} has an unknown argument {k}."),
                     json!({"field":k,"unknown":k}),
-                    format!("{k} を除いて指定してください。"),
+                    format!("Remove {k}."),
                 ));
             } else if schema["additionalProperties"].is_object() {
                 validate_node(
@@ -390,9 +384,9 @@ fn validate_object(schema: &Value, v: &Value, path: &str, root: &Value) -> Resul
                 for dep in keys.iter().filter_map(Value::as_str) {
                     if !obj.contains_key(dep) {
                         return Err(Violation::new(
-                            format!("{k} には {dep} が必要です。"),
+                            format!("{k} requires {dep}."),
                             json!({"field":k,"missing":dep}),
-                            format!("{k} と {dep} を一緒に指定してください。"),
+                            format!("Pass {k} together with {dep}."),
                         ));
                     }
                 }

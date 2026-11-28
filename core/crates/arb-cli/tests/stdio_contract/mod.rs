@@ -30,6 +30,64 @@ pub(super) fn assert_valid_jobs_response(schema: &Value, body: &Value) {
     validate::validate(schema, body, "arb_jobs").unwrap();
 }
 
+/// Japanese script (hiragana, katakana, CJK ideographs) that must not reach MCP surface text.
+pub(super) fn has_japanese(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}'))
+}
+
+/// `content[0].text` on `2025-06-18`+: a non-empty English line or two, never the JSON again.
+pub(super) fn assert_concise_summary(text: &str) {
+    assert!(!text.trim().is_empty(), "empty summary");
+    assert!(
+        serde_json::from_str::<Value>(text).is_err(),
+        "summary repeats JSON: {text}"
+    );
+    assert!(
+        text.len() <= 480,
+        "summary too long ({} B): {text}",
+        text.len()
+    );
+    assert!(text.lines().count() <= 2, "{text}");
+    assert!(!has_japanese(text), "{text}");
+}
+
+/// MCP surface text must be English. Values that come from recorded data or caller input
+/// (log rows, memos and notes, paths, the echoed `details` of an error) are exempt.
+pub(super) fn assert_english_surface(value: &Value, context: &str) {
+    match value {
+        Value::String(text) => assert!(!has_japanese(text), "{context}: {text}"),
+        Value::Array(items) => items
+            .iter()
+            .for_each(|item| assert_english_surface(item, context)),
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                if !matches!(
+                    key.as_str(),
+                    "memo" | "note" | "logs" | "app_logs" | "message_preview" | "details" | "path"
+                ) {
+                    assert_english_surface(item, &format!("{context}.{key}"));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The tool body of a `tools/call` result for the negotiated revision: `structuredContent`
+/// (with a concise summary as text) on `2025-06-18`+, else the complete JSON text.
+pub(super) fn tool_body(result: &Value) -> Value {
+    let text = result["content"][0]["text"].as_str().expect("text block");
+    match result.get("structuredContent") {
+        Some(body) => {
+            assert_concise_summary(text);
+            assert_english_surface(body, "structuredContent");
+            body.clone()
+        }
+        None => serde_json::from_str(text).expect("legacy text carries the full JSON"),
+    }
+}
+
 /// The recorded window contains one Error and one Fatal row, generated from the same anchored sample.
 struct ErrorLogSource {
     inner: MockDeviceSource,
@@ -165,24 +223,11 @@ impl Client {
         let mut params = json!({"name":name});
         params["arguments"] = args;
         let r = self.result("tools/call", params);
-        self.check_tool(name, r)
+        self.check_tool(name, &r)
     }
-    fn check_tool(&mut self, name: &str, mut r: Value) -> Value {
+    fn check_tool(&mut self, name: &str, r: &Value) -> Value {
         assert_eq!(r["isError"], false, "{name}: {r}");
-        let body: Value = serde_json::from_str(
-            r["content"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|b| b["type"] == "text")
-                .unwrap()["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        if let Some(structured) = r.get_mut("structuredContent") {
-            assert_eq!(body, structured.take());
-        }
+        let body = tool_body(r);
         validate::validate(&self.schemas[name]["outputSchema"], &body, name)
             .unwrap_or_else(|e| panic!("{e} ({}, {}): {body}", e.details, e.hint));
         self.covered.insert(name.to_owned());
@@ -501,11 +546,7 @@ fn tap_crop_reports_the_overview_range_on_every_version() {
                 }}),
             );
             assert_eq!(response["isError"], true);
-            let error: Value =
-                serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap();
-            if version.supports_structured_content() {
-                assert_eq!(response["structuredContent"], error);
-            }
+            let error = tool_body(&response);
             if let Some(count) = count {
                 assert_eq!(
                     error["error_code"], "INVALID_PARAMS",
@@ -522,7 +563,7 @@ fn tap_crop_reports_the_overview_range_on_every_version() {
                 if count == 0 {
                     assert_eq!(
                         hint,
-                        "このバンドルの overview taps は 0 件です。tap_index を外すか tap_x / tap_y（映像 px）を指定してください。"
+                        "This bundle has 0 overview taps. Drop tap_index or pass tap_x/tap_y (video px)."
                     );
                 } else {
                     assert!(hint.contains("0..=0"), "{hint}");
@@ -714,7 +755,7 @@ fn resources_and_prompts(c: &mut Client, id: &str) {
     let templates = c.result("resources/templates/list", json!({}))["resourceTemplates"].take();
     assert_eq!(templates.as_array().unwrap().len(), 6);
     assert!(templates.as_array().unwrap().iter().any(|t| t
-        == &json!({"uriTemplate":"arb://schemas/{tool}","name":"schema","description":"ツールの outputSchema（交渉した版）","mimeType":"application/schema+json"})));
+        == &json!({"uriTemplate":"arb://schemas/{tool}","name":"schema","description":"Tool outputSchema for the negotiated version","mimeType":"application/schema+json"})));
     for (uri, code) in [
         ("arb://schemas/arb_unknown", -32602),
         ("arb://schemas/../arb_status", -32602),
@@ -794,7 +835,7 @@ fn resources_and_prompts(c: &mut Client, id: &str) {
         if name == "triage_recent_bug" {
             assert!(text.contains("\"keyword\":\"DOGFOOD_ERR_001\""));
         }
-        assert!(!text.contains("指定値"));
+        assert!(!has_japanese(text), "{text}");
     }
     for reference in [
         json!({"type":"ref/resource","uri":"arb://bundles/{bundle_id}/manifest"}),
@@ -955,7 +996,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                 .count(),
             3
         );
-        let saved = c.check_tool(name, r);
+        let saved = c.check_tool(name, &r);
         if logs_only {
             let response = c.result("tools/call", json!({"name":"arb_inspect_frames","arguments":{"bundle_id":saved["bundle_id"],"mode":"single","frame_index":0}}));
             let error = &response["structuredContent"];
@@ -1030,8 +1071,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             "tools/call",
             json!({"name":"arb_screenshot","arguments":{"serial":"unrecorded","source":"capture"}}),
         );
-        let failure: Value =
-            serde_json::from_str(unavailable["content"][0]["text"].as_str().unwrap()).unwrap();
+        let failure: Value = tool_body(&unavailable);
         assert_eq!(failure["error_code"], "INVALID_PARAMS");
         assert!(failure["hint"].as_str().unwrap().contains("screencap"));
         let image = result["content"]
@@ -1054,7 +1094,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         if let Some(block) = link_blocks.first() {
             assert_eq!(block["uri"], link["uri"]);
         }
-        let shot = c.check_tool("arb_screenshot", result);
+        let shot = c.check_tool("arb_screenshot", &result);
         assert_eq!(shot["source"], "screencap");
         assert_eq!(shot["fallback_reason"].is_string(), inline != Some(true));
         assert_eq!(shot["staleness_ms"], 0);
@@ -1080,8 +1120,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             "tools/call",
             json!({"name":"arb_screenshot","arguments":args}),
         );
-        let body: Value =
-            serde_json::from_str(collision["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value = tool_body(&collision);
         assert_eq!(body["error_code"], "CONFLICT");
         assert_eq!(body["details"]["reason"], "already_exists");
         let hint = body["hint"].as_str().unwrap();
@@ -1118,8 +1157,9 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     let error = &offline["structuredContent"];
     assert_eq!(error["error_code"], "DEVICE_NOT_FOUND");
     assert_eq!(error["retryable"], true);
-    assert!(error["message"].as_str().unwrap().contains("端末"));
-    assert!(error["hint"].as_str().unwrap().contains("接続"));
+    assert!(error["message"].as_str().unwrap().contains("evice"));
+    assert!(error["hint"].as_str().unwrap().contains("Connect"));
+    assert!(!has_japanese(&offline.to_string()), "{offline}");
     // #583: an absent explicit serial fails the start and leaves config.json untouched.
     let before = c.tool("arb_config_get", json!({}))["config"].clone();
     let start = c.result(
@@ -1175,7 +1215,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         ] {
             let result = c.result("tools/call", json!({"name":tool,"arguments":args}));
             let blocks = result["content"].as_array().unwrap();
-            let body: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+            let body = tool_body(&result);
             let links = body["resource_links"]
                 .as_array()
                 .expect("body resource_links");
@@ -1194,7 +1234,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                     }
                 }
             }
-            let checked = c.check_tool(tool, result);
+            let checked = c.check_tool(tool, &result);
             if tool == "arb_save_and_inspect" {
                 assert_eq!(checked["bundle_id"], checked["save"]["bundle_id"]);
                 assert!(
@@ -1253,7 +1293,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     let collision=c.result("tools/call",json!({"name":"arb_export_frame_png","arguments":{"bundle_id":id,"frame_index":2,"output_path":root.path().join("frame.png")}}));
     assert_eq!(collision["structuredContent"]["rpc_code"], -32002);
     let hint = collision["structuredContent"]["hint"].as_str().unwrap();
-    for word in ["上書きされません", "output_path", "output_dir"] {
+    for word in ["never overwritten", "output_path", "output_dir"] {
         assert!(hint.contains(word), "{hint}");
     }
     // Automatic names never collide with each other or with existing files.
@@ -1375,9 +1415,9 @@ fn tasks(c: &mut Client) {
     c.result("logging/setLevel", json!({"level":"info"}));
     for method in ["tasks/get", "tasks/result", "tasks/cancel"] {
         for (params, message) in [
-            (json!({}), "必須"),
-            (json!({"taskId":123}), "文字列"),
-            (json!({"taskId":"absent"}), "期限切れ"),
+            (json!({}), "required"),
+            (json!({"taskId":123}), "string"),
+            (json!({"taskId":"absent"}), "expired"),
         ] {
             let reply = c.request(method, params);
             assert_eq!(reply["error"]["code"], -32602);
@@ -1401,7 +1441,7 @@ fn tasks(c: &mut Client) {
         done["_meta"]["io.modelcontextprotocol/related-task"]["taskId"],
         task["taskId"]
     );
-    assert_eq!(c.check_tool("arb_save_and_inspect", done)["memo"], "調査");
+    assert_eq!(c.check_tool("arb_save_and_inspect", &done)["memo"], "調査");
     assert_eq!(c.result("tasks/get", params.clone())["status"], "completed");
     assert_eq!(c.request("tasks/cancel", params)["error"]["code"], -32602);
     assert!(
@@ -1908,7 +1948,7 @@ fn inspect_shape(c: &mut Client, id: &str) {
         .filter(|b| b["type"] == "image")
         .count();
     assert_eq!(images, 1);
-    let with = c.check_tool("arb_inspect_frames", r);
+    let with = c.check_tool("arb_inspect_frames", &r);
     for key in [
         "resource_links",
         "mode",
@@ -1945,19 +1985,6 @@ fn inspect_shape(c: &mut Client, id: &str) {
     }
     assert_eq!(meta["frames"][0]["offset_ns"], 0);
     tap_axes(c, id);
-}
-
-/// The JSON body of a `tools/call` result on any version (text block; errors included).
-fn text_body(r: &Value) -> Value {
-    let text = r["content"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["type"] == "text")
-        .unwrap()["text"]
-        .as_str()
-        .unwrap();
-    serde_json::from_str(text).unwrap()
 }
 
 /// Reads a JSON resource and returns the document with its serialized size.
@@ -2100,7 +2127,7 @@ fn payload_slimming(c: &mut Client, id: &str, version: &str) {
         json!({"name":"arb_list_bundles","arguments":{"cursor":"not-issued"}}),
     );
     assert_eq!(bad["isError"], true);
-    let bad = text_body(&bad);
+    let bad = tool_body(&bad);
     assert_eq!(bad["rpc_code"], -32602, "{bad}");
     assert_eq!(bad["details"]["field"], "cursor");
     for limit in [0, 201] {
@@ -2109,7 +2136,7 @@ fn payload_slimming(c: &mut Client, id: &str, version: &str) {
             json!({"name":"arb_list_bundles","arguments":{"limit":limit}}),
         );
         assert!(
-            r["error"]["code"] == -32602 || text_body(&r["result"])["rpc_code"] == -32602,
+            r["error"]["code"] == -32602 || tool_body(&r["result"])["rpc_code"] == -32602,
             "{limit}: {r}"
         );
     }
@@ -2161,7 +2188,7 @@ fn payload_slimming(c: &mut Client, id: &str, version: &str) {
                 .find(|b| b["type"] == "image")
                 .cloned()
                 .unwrap();
-            let body = c.check_tool("arb_inspect_frames", r);
+            let body = c.check_tool("arb_inspect_frames", &r);
             let data = image["data"].as_str().unwrap();
             let expected = format.unwrap_or("jpeg");
             assert_eq!(body["image_format"], expected, "{version}");
@@ -2438,6 +2465,175 @@ fn screenshot_uses_the_current_gop_on_every_version() {
             assert!(shot["staleness_ms"].is_u64());
             assert!(shot.get("fallback_reason").is_none());
             assert_eq!(fs::read(path).unwrap(), expected);
+        }
+    }
+}
+
+/// W5b: every MCP surface (initialize, discovery, prompts, schemas, results, errors and
+/// warnings) is English on every revision, and revisions with `structuredContent` carry the
+/// body once: their frames are no larger than the `2024-11-05` frame plus a one-line summary.
+#[test]
+fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    server
+        .ingest_device_source_with_mode(
+            &mut FaultScenario::NormalFhd30.build(),
+            CaptureMode::LogsOnly,
+        )
+        .unwrap();
+    let bundle = seed_bundle_with_events(
+        root.path(),
+        root.path(),
+        "english-wire",
+        (100..140)
+            .map(|seq| {
+                let level = if seq % 5 == 0 { "E" } else { "I" };
+                fixture_log(seq, level, "WireTag", &format!("wire row {seq}"))
+            })
+            .chain([fixture_log(
+                141,
+                "E",
+                "AndroidRuntime",
+                "FATAL EXCEPTION: main\nProcess: com.example.demo, PID: 42\njava.lang.IllegalStateException: test",
+            )])
+            .collect(),
+        vec![],
+    );
+    let bundle = bundle.to_str().unwrap().to_owned();
+    let mut frames: BTreeMap<&str, BTreeMap<String, usize>> = BTreeMap::new();
+    for version in ProtocolVersion::ALL {
+        let mut c = Client::open(&paths);
+        let init = c.init(version.as_str());
+        assert_english_surface(&init, "initialize");
+        let instructions = init["instructions"].as_str().unwrap();
+        assert!(
+            (900..=1_200).contains(&instructions.len()),
+            "{}",
+            instructions.len()
+        );
+        let tools = c.result("tools/list", json!({}));
+        assert_english_surface(&tools, "tools/list");
+        for tool in tools["tools"].as_array().unwrap() {
+            let uri = format!("arb://schemas/{}", tool["name"].as_str().unwrap());
+            let schema = c.result("resources/read", json!({ "uri": uri }));
+            assert_english_surface(&schema, &uri);
+        }
+        for method in ["resources/list", "resources/templates/list", "prompts/list"] {
+            let listed = c.result(method, json!({}));
+            assert_english_surface(&listed, method);
+        }
+        for (name, args) in [
+            ("investigate_crash", json!({})),
+            (
+                "investigate_crash",
+                json!({"bundle_id":"b1","package":"com.example"}),
+            ),
+            (
+                "triage_recent_bug",
+                json!({"duration_secs":"30","keyword":"boom"}),
+            ),
+            ("safe_cleanup_review", json!({"ignore_grace":"true"})),
+        ] {
+            let prompt = c.result("prompts/get", json!({"name":name,"arguments":args}));
+            assert_english_surface(&prompt, name);
+        }
+        // Protocol and resource errors.
+        for (method, params) in [
+            ("prompts/get", json!({"name":"absent"})),
+            (
+                "resources/read",
+                json!({"uri":"arb://bundles/absent/frame/x"}),
+            ),
+            ("resources/read", json!({"uri":"arb://schemas/absent"})),
+            ("tools/call", json!({"name":"arb_status","task":{}})),
+        ] {
+            let response = c.request(method, params);
+            assert_english_surface(&response, method);
+        }
+        // Tool errors: validation, daemon business errors and conflicts.
+        for (tool, args) in [
+            ("arb_query_logs", json!({"bundle_id":"x","limit":0})),
+            (
+                "arb_query_logs",
+                json!({"bundle_id":"x","level":"E","min_level":"E"}),
+            ),
+            (
+                "arb_inspect_frames",
+                json!({"bundle_id":"x","mode":"single","frame_indices":[]}),
+            ),
+            ("arb_export_trim", json!({"bundle_id":"x"})),
+            (
+                "arb_timeline_overview",
+                json!({"bundle_id":"absent-bundle"}),
+            ),
+            ("arb_restore_bundle", json!({"bundle_id":"absent-bundle"})),
+            ("arb_jobs", json!({"action":"retry","job_id":"absent-job"})),
+            ("arb_screenshot", json!({"serial":"absent-device"})),
+            ("arb_capture_start", json!({"serial":"absent-device"})),
+        ] {
+            let r = c.result("tools/call", json!({"name":tool,"arguments":args}));
+            assert_eq!(r["isError"], true, "{tool}: {r}");
+            assert_english_surface(&r, tool);
+            let body = tool_body(&r);
+            if version.as_str() >= "2025-06-18" {
+                let text = r["content"][0]["text"].as_str().unwrap();
+                assert!(
+                    text.starts_with(body["error_code"].as_str().unwrap()),
+                    "{text}"
+                );
+                assert!(text.contains(" Hint: "), "{text}");
+            }
+        }
+        // Results with daemon warnings (log shortfall, package_not_seen) and full log rows.
+        let mut sizes = BTreeMap::new();
+        for (i, (tool, args)) in [
+            ("arb_status", json!({})),
+            ("arb_timeline_overview", json!({"bundle_id":bundle})),
+            (
+                "arb_timeline_overview",
+                json!({"bundle_id":bundle,"package":"com.absent"}),
+            ),
+            (
+                "arb_query_logs",
+                json!({"bundle_id":bundle,"min_level":"E","fields":"full"}),
+            ),
+            ("arb_query_logs", json!({"bundle_id":bundle})),
+            (
+                "arb_save_and_inspect",
+                json!({"duration_secs":60,"drain_timeout_ms":0,"logs_only":true}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let response = c.request("tools/call", json!({"name":tool,"arguments":args}));
+            let r = &response["result"];
+            assert_eq!(r["isError"], false, "{tool}: {r}");
+            assert_english_surface(r, tool);
+            let body = tool_body(r);
+            if tool == "arb_save_and_inspect" {
+                assert_ne!(body["save"]["warning_codes"], json!([]), "{body}");
+            }
+            sizes.insert(format!("{i}:{tool}"), response.to_string().len());
+        }
+        frames.insert(version.as_str(), sizes);
+    }
+    let legacy = &frames["2024-11-05"];
+    for version in ["2025-06-18", "2025-11-25"] {
+        for (tool, &size) in &frames[version] {
+            let base = legacy[tool];
+            let permille = size * 1_000 / base;
+            eprintln!("{tool}: 2024-11-05={base} B, {version}={size} B ({permille}/1000)");
+            assert!(
+                size * 100 <= base * 115,
+                "{tool} {version}: {size} B vs {base} B ({permille}/1000)"
+            );
         }
     }
 }

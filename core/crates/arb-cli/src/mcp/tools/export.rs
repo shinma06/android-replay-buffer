@@ -63,16 +63,20 @@ impl McpServer {
                 )?;
                 (resp, "bundle_path", "inode/directory")
             }
-            other => return Err(Failure::invalid(format!("未対応の出力形式: {other}"))),
+            other => {
+                return Err(Failure::invalid(format!(
+                    "unsupported export format: {other}"
+                )));
+            }
         };
         let path = std::path::Path::new(
             resp[path_field]
                 .as_str()
-                .ok_or_else(|| Failure::unavailable("書き出し先がありません。"))?,
+                .ok_or_else(|| Failure::unavailable("the export response has no output path"))?,
         );
         let uri = url::Url::from_file_path(path)
-            .map_err(|()| Failure::unavailable("書き出し先のパスが不正です。"))?;
-        let link = crate::mcp::resources::ResourceLink::file(path, uri, mime, "書き出し先");
+            .map_err(|()| Failure::unavailable("the export path is not absolute"))?;
+        let link = crate::mcp::resources::ResourceLink::file(path, uri, mime, "Exported file");
         resp["output_path"] = resp[path_field].clone();
         let explicit_destination = args.contains_key("dest_dir")
             || (format == "share_mp4" && args.contains_key("output_path"));

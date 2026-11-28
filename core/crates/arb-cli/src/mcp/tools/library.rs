@@ -71,10 +71,16 @@ impl McpServer {
         let preview = *params.entry("dry_run").or_insert(Value::Bool(true)) == true;
         let mut resp = self.call_daemon("bundle.gc", &Value::Object(params))?;
         if preview {
-            let guidance = resp["hint"].as_str().unwrap_or_default();
-            resp["hint"] = json!(format!(
-                "候補と解放見込みを確認後、dry_run: false で実行してください。{guidance}"
-            ));
+            // The daemon's hint is display text; the MCP hint is derived from the preview.
+            let unmanaged = resp["preview"]["unmanaged_bundle_ids"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+                || resp["hint"].is_string();
+            let mut hint = "Review the candidates and estimated_reclaim_bytes, then call again with dry_run: false.".to_owned();
+            if unmanaged {
+                hint.push_str(" Unmanaged bundles are never collected: delete their files manually, then run arb_forget_bundle (CLI: arb-cli bundles forget <id>).");
+            }
+            resp["hint"] = json!(hint);
         }
         Ok(ToolOutput::new(resp))
     }
@@ -111,10 +117,10 @@ impl McpServer {
 
 fn invalid_cursor(cursor: Option<&str>) -> Failure {
     let mut failure = Failure::invalid(
-        "cursor は前回の arb_list_bundles が返した next_cursor を指定してください",
+        "cursor must be a next_cursor returned by a previous arb_list_bundles call",
     );
     failure.detail = Some(json!({"details": {"field": "cursor", "got": cursor}}));
-    failure.hint = Some("cursor を省略すると最新の記録から一覧します。".to_owned());
+    failure.hint = Some("Omit cursor to list from the newest bundle.".to_owned());
     failure
 }
 

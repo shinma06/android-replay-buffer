@@ -1,0 +1,372 @@
+//! English projection of the MCP surface.
+//!
+//! The daemon, the CLI and the IDE keep their Japanese user text. MCP clients are agents, so
+//! every message, hint and warning text they receive is projected here from the stable
+//! machine codes (`error_code`, `warning.code`, `details`) into concise English. Values that
+//! come from the recorded data (log bodies, package names, memos, paths) pass through as-is.
+use serde_json::Value;
+use std::borrow::Cow;
+
+/// Whether `text` contains Japanese script (hiragana, katakana or CJK ideographs).
+pub(crate) fn has_japanese(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}' | '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}')
+    })
+}
+
+/// English recovery hint for an error code, mirroring `arb_os::rpc::error_guidance_with_details`.
+pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, str> {
+    if let Some(d) = details {
+        if label == "INVALID_PARAMS" && d["suggested_source"] == "screencap" {
+            return "Use source: \"screencap\" to capture the device screen.".into();
+        }
+        if label == "INVALID_PARAMS"
+            && d["field"] == "output_path"
+            && d.get("allowed_extensions").is_some()
+        {
+            return if d["allowed_extensions"][0] == ".mp4" {
+                "Use a `.mp4` extension for MP4 output.".into()
+            } else {
+                "Use a `.png` extension for PNG output.".into()
+            };
+        }
+        if label == "INVALID_PARAMS" && d["field"] == "tap_index" {
+            match d["overview_tap_count"].as_u64() {
+                Some(0) => {
+                    return "This bundle has 0 overview taps. Drop tap_index or pass tap_x/tap_y (video px).".into();
+                }
+                Some(n) => {
+                    return format!(
+                        "Use tap_index in 0..={}, or drop tap_index and pass tap_x/tap_y (video px).",
+                        n - 1
+                    )
+                    .into();
+                }
+                None => {}
+            }
+        }
+        if let Some(hint) = capture_start_hint(label, d) {
+            return hint.into();
+        }
+    }
+    let hint = match label {
+        "OUTPUT_DIR_UNUSABLE" => "Pass a writable dest_dir.",
+        "SAVE_NEEDS_RETARGET" => "Use arb_jobs to retarget or discard the job.",
+        "STORAGE_PRESSURE" => {
+            "Free disk space, then retarget or discard failed jobs with arb_jobs."
+        }
+        "SAVE_FAILED" => "Discard the failed job with arb_jobs.",
+        "FAILED_RETRYABLE" => "Check the job with arb_jobs, fix the cause, then retry.",
+        "NO_VIDEO" => "Pass a bundle that contains video.",
+        "INVALID_PARAMS" => "Check argument names, types and ranges.",
+        "ALREADY_TRASHED" => "Already in trash. Use arb_restore_bundle to restore it.",
+        "ALREADY_ACTIVE" => "Already active. Check it with arb_list_bundles.",
+        "CONFLICT" => "Check the target's current state and output destination.",
+        "DEVICE_NOT_FOUND" => "Connect the device and check its serial and state with arb_devices.",
+        "NOT_FOUND" => "Check the target identifier.",
+        "JOB_NOT_FOUND" => "Check the job_id with arb_jobs({\"action\":\"list\"}).",
+        "LEASE_NOT_FOUND" => "Reopen the bundle to obtain a new lease.",
+        "VIEWPORT_NOT_FOUND" => "Reopen the video to obtain a new viewport.",
+        "INSTALLATION_INCOMPLETE" => "The ARB installation is incomplete. Reinstall it.",
+        "BUNDLE_NOT_FOUND" => "Check the bundle ID or path (arb_list_bundles).",
+        "DAEMON_UNAVAILABLE" => "Check that arbd is running and up to date.",
+        "CANCELLED" => "Check the operation state if needed.",
+        _ => "Check the error details and the target state.",
+    };
+    hint.into()
+}
+
+fn capture_start_hint(label: &str, details: &Value) -> Option<String> {
+    match label {
+        "DEVICE_NOT_FOUND" => {
+            let others: Vec<&str> = details
+                .pointer("/selection/other_online_serials")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let online = if others.is_empty() {
+                "No other device is online.".to_owned()
+            } else {
+                format!("Other online devices: [{}].", others.join(", "))
+            };
+            Some(format!(
+                "Check online devices with `arb_devices`. {online} Settings were not changed; to reserve an offline device use `arb_config_update` device_serial."
+            ))
+        }
+        "CONFLICT" if details["reason"] == "different_active_serial" => {
+            Some("To switch devices, call `arb_capture_stop` first, then start again.".to_owned())
+        }
+        "CONFLICT" if details["reason"] == "attach_in_progress" => {
+            Some("Device attach is in progress. Wait for it to finish, then retry.".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// English message for an error. Messages that are already English pass through.
+pub(super) fn error_message(label: &str, message: &str) -> Cow<'static, str> {
+    if !has_japanese(message) {
+        return Cow::Owned(message.to_owned());
+    }
+    let text = match label {
+        "OUTPUT_DIR_UNUSABLE" => "The output directory cannot be used.",
+        "SAVE_NEEDS_RETARGET" => "Save failed: the destination is unusable.",
+        "STORAGE_PRESSURE" => "Not enough free disk space.",
+        "SAVE_FAILED" => "Save failed.",
+        "FAILED_RETRYABLE" => "Save failed; the job can be retried.",
+        "NO_VIDEO" => "The bundle has no video.",
+        "INVALID_PARAMS" => "Invalid arguments.",
+        "ALREADY_TRASHED" => "The bundle is already in trash.",
+        "ALREADY_ACTIVE" => "The bundle is already active.",
+        "CONFLICT" => "The request conflicts with the current state.",
+        "DEVICE_NOT_FOUND" => "Device not found or not online.",
+        "NOT_FOUND" => "Target not found.",
+        "JOB_NOT_FOUND" => "Save job not found.",
+        "LEASE_NOT_FOUND" => "Lease not found.",
+        "VIEWPORT_NOT_FOUND" => "Viewport not found.",
+        "INSTALLATION_INCOMPLETE" => "The ARB installation is incomplete.",
+        "BUNDLE_NOT_FOUND" => "Bundle not found.",
+        "DAEMON_UNAVAILABLE" => "arbd is unavailable.",
+        "CANCELLED" => "The operation was cancelled.",
+        _ => "The operation failed.",
+    };
+    Cow::Borrowed(text)
+}
+
+/// English text for a structured warning, keyed by its stable `code`.
+fn warning_message(code: &str, details: Option<&Value>) -> Cow<'static, str> {
+    let text = match code {
+        "video_shortfall" => "Video is shorter than the requested duration.",
+        "log_shortfall" => "Logs are shorter than the requested duration.",
+        "window_shortfall" => "Some streams are shorter than the requested duration.",
+        "logcat_overflow" => "A logcat overflow was detected.",
+        "unanchored_truncated" => "Unanchored records were truncated by count or size limits.",
+        "audio_absent" => "No audio was recorded.",
+        "stream_discontinuity" => "The recording has discontinuities.",
+        "tail_unconfirmed" => "The end of the saved range is unconfirmed.",
+        "evidence_unavailable" => "Could not summarize the saved records.",
+        "no_taps_to_burn" => {
+            "No physical taps/swipes or coordinate-bearing injected inputs to burn in this range."
+        }
+        "range_intersected" => {
+            "Several ranges (time, frame, offset) were given; their intersection was searched."
+        }
+        "contact_sheet_sampled" => {
+            "Frames were sampled to fit max_tiles; see dropped_frame_indices."
+        }
+        "frame_selection_conflict" => {
+            "Conflicting single-frame selectors; one frame was used. Use contact_sheet for several."
+        }
+        "frame_index_defaulted" => "No frame was selected; frame 0 was used.",
+        "jpeg_unavailable" => {
+            "The connected arbd has no JPEG tiles, so PNG was returned. Update arbd."
+        }
+        "waiting_for_device" => {
+            return Cow::Borrowed(match details.and_then(|d| d["status"].as_str()) {
+                Some("multiple_devices_need_selection") => {
+                    "Several devices are connected. Waiting until one is selected."
+                }
+                Some("waiting_for_preferred_device") => {
+                    "Waiting for the configured device. Capture starts when it connects."
+                }
+                _ => "Waiting for a device. Capture starts when one connects.",
+            });
+        }
+        "package_not_seen" => {
+            let package = details
+                .and_then(|d| d["package"].as_str())
+                .unwrap_or("<package>");
+            return format!(
+                "Package {package} does not appear in this bundle's logs, crashes, process events or screens. Error groups and noise_candidates are empty; other arrays are returned in full with matches_package=false. Pick a name from known_packages_sample."
+            )
+            .into();
+        }
+        _ => "See code and details.",
+    };
+    Cow::Borrowed(text)
+}
+
+/// Rewrites daemon-provided free text in a tool body into English, in place.
+///
+/// - `{code, message}` objects (warnings): `message` is re-derived from `code`.
+/// - `warnings: [string]` beside `warning_codes`: re-derived from the codes.
+/// - Known free-text fields (`hint`, `warning`, `config_warning`, ...) holding Japanese.
+///
+/// Record-derived data (log rows, memos, notes, paths, package names) is never touched.
+pub(super) fn project(body: &mut Value) {
+    match body {
+        Value::Object(obj) => {
+            if let (Some(Value::String(code)), Some(Value::String(message))) =
+                (obj.get("code"), obj.get("message"))
+                && has_japanese(message)
+            {
+                let text = warning_message(code, obj.get("details")).into_owned();
+                obj.insert("message".into(), Value::String(text));
+            }
+            // Discontinuity events explain their `kind` in a daemon-written `detail`.
+            if let (Some(Value::String(kind)), Some(Value::String(detail))) =
+                (obj.get("kind"), obj.get("detail"))
+                && has_japanese(detail)
+            {
+                let text = discontinuity_detail(kind);
+                obj.insert("detail".into(), Value::String(text.to_owned()));
+            }
+            // `arb_status` attention items name their source field in `kind`.
+            if let (Some(Value::String(kind)), Some(Value::String(message))) =
+                (obj.get("kind"), obj.get("message"))
+                && has_japanese(message)
+                && let Some(text) = free_text(kind)
+            {
+                obj.insert("message".into(), Value::String(text.to_owned()));
+            }
+            if let (Some(Value::Array(codes)), Some(Value::Array(texts))) =
+                (obj.get("warning_codes"), obj.get("warnings"))
+                && texts.iter().any(|t| t.as_str().is_some_and(has_japanese))
+            {
+                let english: Vec<Value> = codes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|code| Value::String(warning_message(code, None).into_owned()))
+                    .collect();
+                obj.insert("warnings".into(), Value::Array(english));
+            }
+            for (key, value) in obj.iter_mut() {
+                if is_record_data(key) {
+                    continue;
+                }
+                if let Value::String(text) = value {
+                    if has_japanese(text)
+                        && let Some(english) = free_text(key)
+                    {
+                        english.clone_into(text);
+                    }
+                } else {
+                    project(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(project),
+        _ => {}
+    }
+}
+
+/// English explanation of a discontinuity, keyed by its `kind`.
+fn discontinuity_detail(kind: &str) -> &'static str {
+    match kind {
+        "device_reboot" => "The device rebooted.",
+        "device_sleep" => "The device slept.",
+        "device_wall_jump" => "The device wall clock jumped.",
+        "pc_sleep" => "The host slept.",
+        "connection_lost" => "The device connection was lost.",
+        "stream_gap" => {
+            "The stream has a gap (for example, leading frames whose IDR left the ring were dropped)."
+        }
+        "storage_pressure_stop" => "Capture stopped under storage pressure.",
+        "clock_sync_stale" => "Device clock sync is stale.",
+        _ => "See kind.",
+    }
+}
+
+/// Fields whose values are recorded evidence or caller input, never rewritten.
+fn is_record_data(key: &str) -> bool {
+    matches!(
+        key,
+        "logs"
+            | "message_preview"
+            | "app_logs"
+            | "memo"
+            | "note"
+            | "details"
+            | "path"
+            | "bundle_path"
+            | "output_path"
+            | "share_mp4_path"
+            | "destination_path"
+            | "file_uri"
+    )
+}
+
+/// English replacement for a daemon free-text field that has no machine code beside it.
+fn free_text(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "hint" => {
+            "Unmanaged bundles are never collected: delete their files manually, then run arb_forget_bundle (CLI: arb-cli bundles forget <id>)."
+        }
+        "warning" => {
+            "Committed with a non-fatal warning (for example, a parent directory sync failed)."
+        }
+        "config_warning" => {
+            "config.json was not loaded at startup; restore or remove it and restart arbd."
+        }
+        "device_api_warning" => {
+            "This Android API level is unsupported (Android 9 / API 28+ required)."
+        }
+        "audio_reason" => "Audio is unavailable; see audio_cause.",
+        "last_error" => "The last attempt failed; see failure_class and recommended_action.",
+        "fallback_reason" => "The live frame was unavailable; a fallback source was used.",
+        "reason" => "See the status and details fields.",
+        "statusMessage" => "See status.",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{error_hint, error_message, has_japanese, project};
+    use serde_json::json;
+
+    /// Every public error code has a concise English hint and message.
+    #[test]
+    fn every_error_code_has_english_guidance() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/specs/mcp-tools-table.json"
+        ))
+        .unwrap();
+        let codes = table["$defs"]["ErrorFields"]["properties"]["error_code"]["enum"]
+            .as_array()
+            .unwrap();
+        for code in codes {
+            let code = code.as_str().unwrap();
+            let hint = error_hint(code, None);
+            assert!(!hint.is_empty() && !has_japanese(&hint), "{code}: {hint}");
+            let message = error_message(code, "日本語のメッセージ");
+            assert!(!has_japanese(&message), "{code}: {message}");
+            assert_eq!(error_message(code, "plain english"), "plain english");
+        }
+    }
+
+    #[test]
+    fn warnings_follow_their_codes_and_keep_record_data() {
+        let mut body = json!({
+            "warning_codes": ["log_shortfall", "window_shortfall"],
+            "warnings": ["ログが要求した保存時間に達していません", "要求した保存時間に達していない記録があります"],
+            "warning_details": [{"code":"log_shortfall","message":"ログが要求した保存時間に達していません","details":{"note":"日本語"}}],
+            "note": "調査メモ",
+            "logs": [{"message":"端末ログ本文"}],
+            "package_filter": null,
+            "nested": [{"code":"package_not_seen","message":"パッケージ","details":{"package":"com.example"}}]
+        });
+        project(&mut body);
+        assert_eq!(
+            body["warnings"],
+            json!([
+                "Logs are shorter than the requested duration.",
+                "Some streams are shorter than the requested duration."
+            ])
+        );
+        assert_eq!(
+            body["warning_details"][0]["message"],
+            "Logs are shorter than the requested duration."
+        );
+        assert_eq!(body["warning_details"][0]["details"]["note"], "日本語");
+        assert_eq!(body["note"], "調査メモ");
+        assert_eq!(body["logs"][0]["message"], "端末ログ本文");
+        assert!(
+            body["nested"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("com.example")
+        );
+    }
+}

@@ -2,7 +2,7 @@ use super::{JSONRPC_INVALID_PARAMS, validate::Violation, version::ProtocolVersio
 use crate::rpc::RpcClientError;
 use serde_json::{Value, json};
 /// PNG export never replaces a file, so the remedy is always a new destination.
-const EXPORT_PNG_CONFLICT: &str = "既存のファイルは上書きされません。別の output_path、または自動命名の output_dir を指定してください。";
+const EXPORT_PNG_CONFLICT: &str = "Existing files are never overwritten. Pass a new output_path, or output_dir for an auto-named file.";
 
 #[derive(Debug)]
 pub(crate) struct Failure {
@@ -54,10 +54,10 @@ impl Failure {
             super::project::logs::limit_hint(&mut violation.hint);
         }
         let hint = match (tool, violation.details["unknown"].as_str()) {
-            ("arb_screenshot", Some("overwrite")) => "別の output_path を指定してください。".into(),
+            ("arb_screenshot", Some("overwrite")) => "Pass a different output_path.".into(),
             ("arb_export_frame_png", Some("overwrite")) => EXPORT_PNG_CONFLICT.into(),
             ("arb_export_trim", Some("trash_original")) => {
-                "元バンドルをごみ箱に移すには arb_trash_bundle を実行してください。".into()
+                "To move the source bundle to trash, call arb_trash_bundle.".into()
             }
             _ => violation.hint,
         };
@@ -85,10 +85,10 @@ impl Failure {
                 {
                     if version.allows_legacy_screenshot_overwrite() {
                         Some(
-                            "別の output_path を指定するか、上書きする場合は overwrite: true を指定してください。",
+                            "Pass a different output_path, or overwrite: true to replace the file.",
                         )
                     } else {
-                        Some("別の output_path を指定してください。")
+                        Some("Pass a different output_path.")
                     }
                 }
                 "arb_export_frame_png" => Some(EXPORT_PNG_CONFLICT),
@@ -101,14 +101,21 @@ impl Failure {
 
     pub(crate) fn result(&self, version: ProtocolVersion) -> Value {
         let mut body = self.detail.clone().unwrap_or_else(|| json!({}));
-        let (kind, hint, retryable) =
+        // Category and retry policy are shared with the CLI; the text is the MCP English view.
+        let (kind, _, retryable) =
             arb_os::rpc::error_guidance_with_details(self.label, body.get("details"));
+        let hint = super::english::error_hint(self.label, body.get("details"));
         body["kind"] = json!(kind);
-        body["hint"] = json!(self.hint.as_deref().unwrap_or(&hint));
+        body["hint"] = json!(
+            self.hint
+                .as_deref()
+                .filter(|h| !super::english::has_japanese(h))
+                .unwrap_or(&hint)
+        );
         body["retryable"] = json!(retryable);
         body["error_code"] = json!(self.label);
         body["rpc_code"] = json!(self.rpc_code);
-        body["message"] = json!(self.message);
+        body["message"] = json!(super::english::error_message(self.label, &self.message));
         super::output::error(body, version)
     }
 }
