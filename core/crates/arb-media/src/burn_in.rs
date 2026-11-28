@@ -43,6 +43,10 @@ pub struct BurnInDisplayGeometry {
 /// Normalized touch gesture event ready for frame-level overlay rasterization.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BurnInTouchEvent {
+    /// True for an authenticated shell command, drawn in cyan.
+    pub injected: bool,
+    /// Exclusive cut-relative end of this boot epoch, when projecting multiple epochs.
+    pub epoch_end_ns: Option<i64>,
     /// Classified gesture kind (`Tap` or `Swipe`).
     pub kind: GestureKind,
     /// Gesture start timestamp (`DOWN`) in nanoseconds on the bundle's `DeviceBoottime` clock.
@@ -62,6 +66,36 @@ pub struct BurnInTouchEvent {
 }
 
 impl BurnInTouchEvent {
+    /// Converts an anchored request on the recorded primary display to a distinct overlay.
+    pub fn from_injected(input: &arb_core::injected_input::InjectedInput) -> Option<Self> {
+        use arb_core::injected_input::InputCommand;
+        if input.display_id.unwrap_or(0) != 0 {
+            return None;
+        }
+        let (kind, duration) = match &input.command {
+            InputCommand::Tap { .. } => (GestureKind::Tap, 0),
+            InputCommand::Swipe(s) | InputCommand::Draganddrop(s) => {
+                (GestureKind::Swipe, s.duration_ms.unwrap_or(300))
+            }
+            _ => return None,
+        };
+        let (x, y) = input.command.position()?;
+        let (end_x, end_y) = input.command.end_position().unzip();
+        let start_t_ns = input.boottime_ns?;
+        Some(Self {
+            injected: true,
+            epoch_end_ns: None,
+            kind,
+            start_t_ns,
+            end_t_ns: start_t_ns.saturating_add(i64::from(duration) * 1_000_000),
+            x,
+            y,
+            end_x,
+            end_y,
+            path: Vec::new(),
+        })
+    }
+
     /// Projects the DOWN timestamp from boottime to media time. Gesture durations
     /// and path offsets already use the device monotonic clock.
     pub fn rebase_on_clock(&mut self, clock: &arb_core::bundle::FrameMediaClock) {
@@ -89,6 +123,8 @@ impl BurnInTouchEvent {
         let duration_ns = tap.end_t_offset_ns.unwrap_or(0).max(0);
         let end_t_ns = start_t_ns.saturating_add(duration_ns);
         Some(Self {
+            injected: false,
+            epoch_end_ns: None,
             kind: tap.gesture_kind,
             start_t_ns,
             end_t_ns,
@@ -111,6 +147,9 @@ pub struct BurnInReport {
     /// Distinct mapped gestures drawn into at least one output sample.
     #[serde(default)]
     pub burned_tap_count: usize,
+    /// Distinct shell gestures rasterized into at least one output sample.
+    #[serde(default)]
+    pub burned_injected_tap_count: usize,
     /// `true` when full-range re-encoding ran; `false` when the 0-touch lossless fast path ran.
     pub reencoded: bool,
     /// Name of the [`VideoCodecBackend`] used.
@@ -119,6 +158,21 @@ pub struct BurnInReport {
     pub edts_box_count: usize,
     /// Number of `elst` boxes written (always `0`).
     pub elst_box_count: usize,
+}
+
+impl BurnInReport {
+    fn unchanged(trim_report: crate::trim::TrimReport) -> Self {
+        Self {
+            output_frame_count: trim_report.output_frame_count,
+            burned_frame_count: 0,
+            burned_tap_count: 0,
+            burned_injected_tap_count: 0,
+            reencoded: false,
+            backend_name: trim_report.backend_name,
+            edts_box_count: trim_report.edts_box_count,
+            elst_box_count: trim_report.elst_box_count,
+        }
+    }
 }
 
 #[inline]
@@ -199,6 +253,8 @@ fn ceil_clamped(val: f64, lo: usize, hi: usize) -> usize {
 /// Pre-scaled gesture mapped into video pixel coordinates `[0, video_w) x [0, video_h)`.
 #[derive(Debug, Clone)]
 struct MappedTouchEvent {
+    injected: bool,
+    epoch_end_ns: Option<i64>,
     kind: GestureKind,
     start_t_ns: i64,
     end_t_ns: i64,
@@ -210,7 +266,7 @@ struct MappedTouchEvent {
 
 impl MappedTouchEvent {
     fn is_active_at(&self, frame_t_ns: i64) -> bool {
-        if frame_t_ns < self.start_t_ns {
+        if frame_t_ns < self.start_t_ns || self.epoch_end_ns.is_some_and(|end| frame_t_ns >= end) {
             return false;
         }
         let fade_window = match self.kind {
@@ -274,6 +330,8 @@ fn map_events(
             }
         }
         out.push(MappedTouchEvent {
+            injected: ev.injected,
+            epoch_end_ns: ev.epoch_end_ns,
             kind: ev.kind,
             start_t_ns: ev.start_t_ns,
             end_t_ns: ev.end_t_ns.max(ev.start_t_ns),
@@ -547,6 +605,12 @@ fn rasterize_tap(
     let outer_r = (16.0 + progress * 22.0) * unit;
     let dot_r = 5.5 * unit;
 
+    if ev.injected {
+        canvas.draw_ring(cx, cy, outer_r, 5.0 * unit, [0.02, 0.10, 0.15, 0.8 * fade]);
+        canvas.draw_ring(cx, cy, outer_r, 3.2 * unit, [0.12, 0.94, 1.0, 0.94 * fade]);
+        canvas.draw_ring(cx, cy, dot_r, 2.0 * unit, [0.12, 0.94, 1.0, 0.94 * fade]);
+        return true;
+    }
     canvas.draw_filled_circle(cx, cy, outer_r, [1.0, 0.77, 0.18, 0.22 * fade]);
     canvas.draw_ring(cx, cy, outer_r, 6.0 * unit, [0.05, 0.07, 0.10, 0.56 * fade]);
     canvas.draw_ring(cx, cy, outer_r, 3.2 * unit, [1.0, 0.91, 0.52, 0.94 * fade]);
@@ -573,7 +637,11 @@ fn rasterize_swipe(
     }
 
     let halo_rgba = [0.05, 0.07, 0.10, 0.55 * fade];
-    let stroke_rgba = [1.0, 0.80, 0.25, 0.94 * fade];
+    let stroke_rgba = if ev.injected {
+        [0.12, 0.94, 1.0, 0.94 * fade]
+    } else {
+        [1.0, 0.80, 0.25, 0.94 * fade]
+    };
     let halo_w = 6.6 * unit;
     let stroke_w = 3.4 * unit;
 
@@ -619,7 +687,16 @@ fn rasterize_swipe(
 
     let (mx, my) = interpolate_swipe_position(ev, frame_t_ns);
     canvas.draw_filled_circle(mx, my, 9.0 * unit, [0.05, 0.07, 0.10, 0.62 * fade]);
-    canvas.draw_filled_circle(mx, my, 7.0 * unit, [1.0, 0.85, 0.35, 0.96 * fade]);
+    canvas.draw_filled_circle(
+        mx,
+        my,
+        7.0 * unit,
+        if ev.injected {
+            stroke_rgba
+        } else {
+            [1.0, 0.85, 0.35, 0.96 * fade]
+        },
+    );
     canvas.draw_filled_circle(mx, my, 4.0 * unit, [1.0, 1.0, 1.0, 0.98 * fade]);
     true
 }
@@ -846,15 +923,7 @@ pub fn burn_in_taps_video(
             out_frame_index,
             backend,
         )?;
-        return Ok(BurnInReport {
-            output_frame_count: trim_report.output_frame_count,
-            burned_frame_count: 0,
-            burned_tap_count: 0,
-            reencoded: false,
-            backend_name: trim_report.backend_name,
-            edts_box_count: trim_report.edts_box_count,
-            elst_box_count: trim_report.elst_box_count,
-        });
+        return Ok(BurnInReport::unchanged(trim_report));
     }
 
     let encode_params = estimate_encode_params(&track);
@@ -910,7 +979,12 @@ pub fn burn_in_taps_video(
     Ok(BurnInReport {
         output_frame_count,
         burned_frame_count,
-        burned_tap_count: drawn.into_iter().filter(|seen| *seen).count(),
+        burned_injected_tap_count: mapped_events
+            .iter()
+            .zip(&drawn)
+            .filter(|(ev, seen)| ev.injected && **seen)
+            .count(),
+        burned_tap_count: drawn.iter().filter(|seen| **seen).count(),
         reencoded: true,
         backend_name: backend.name().to_owned(),
         edts_box_count: 0,
@@ -944,6 +1018,7 @@ fn overlay_times(
         } else {
             event.start_t_ns.saturating_add(TAP_FADE_DURATION_NS)
         };
+        let expiry = event.epoch_end_ns.map_or(expiry, |end| expiry.min(end));
         add(event.start_t_ns)?;
         add(event.end_t_ns)?;
         for &(_, _, offset) in &event.polyline {
@@ -1022,15 +1097,7 @@ pub fn burn_in_taps_time_range(
             track.frame_count().saturating_sub(1),
             backend,
         )?;
-        return Ok(BurnInReport {
-            output_frame_count: r.output_frame_count,
-            burned_frame_count: 0,
-            burned_tap_count: 0,
-            reencoded: false,
-            backend_name: r.backend_name,
-            edts_box_count: 0,
-            elst_box_count: 0,
-        });
+        return Ok(BurnInReport::unchanged(r));
     }
     let starts = overlay_times(pts, end, &mapped)?;
     let scale = 1_000_000_000;
@@ -1087,7 +1154,12 @@ pub fn burn_in_taps_time_range(
     Ok(BurnInReport {
         output_frame_count: u64::try_from(schedule.len()).unwrap_or(u64::MAX),
         burned_frame_count: burned,
-        burned_tap_count: drawn.into_iter().filter(|seen| *seen).count(),
+        burned_injected_tap_count: mapped
+            .iter()
+            .zip(&drawn)
+            .filter(|(ev, seen)| ev.injected && **seen)
+            .count(),
+        burned_tap_count: drawn.iter().filter(|seen| **seen).count(),
         reencoded: true,
         backend_name: backend.name().into(),
         edts_box_count: 0,
@@ -1168,6 +1240,37 @@ mod tests {
         .expect("mux fixture");
     }
 
+    fn assert_injected_style(img: &RgbImage, events: &[BurnInTouchEvent]) {
+        let mut injected = events.to_vec();
+        for event in &mut injected {
+            event.injected = true;
+        }
+        let mut command_image = img.clone();
+        assert!(composite_touch_overlays_rgb24(
+            &mut command_image,
+            &injected,
+            1_100_000_000,
+            BurnInDisplayGeometry {
+                display_width: Some(129),
+                display_height: Some(129)
+            }
+        ));
+        assert_eq!(
+            pixel_rgb(&command_image, 64, 64),
+            (20, 20, 20),
+            "injected tap has a hollow center"
+        );
+        assert!(
+            command_image
+                .data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|p| p[2] > 160 && p[0] < 100),
+            "injected marks are cyan"
+        );
+    }
+
     #[test]
     fn openh264_emits_frames_before_reading_the_end_of_the_gop() {
         use crate::codec::VideoCodecBackend;
@@ -1201,6 +1304,8 @@ mod tests {
         let mut img = solid_rgb(129, 129, (20, 20, 20));
         let events = vec![
             BurnInTouchEvent {
+                injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Tap,
                 start_t_ns: 1_000_000_000,
                 end_t_ns: 1_040_000_000,
@@ -1211,6 +1316,8 @@ mod tests {
                 path: Vec::new(),
             },
             BurnInTouchEvent {
+                injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Swipe,
                 start_t_ns: 1_000_000_000,
                 end_t_ns: 1_200_000_000,
@@ -1237,6 +1344,7 @@ mod tests {
                 ],
             },
         ];
+        assert_injected_style(&img, &events);
         let mut truncated = RgbImage {
             width: 129,
             height: 129,
@@ -1328,6 +1436,8 @@ mod tests {
         let burned_mp4 = tmp.path().join("burned.mp4");
         let events = vec![
             BurnInTouchEvent {
+                injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Tap,
                 start_t_ns: frame_ts[5],
                 end_t_ns: frame_ts[6],
@@ -1338,6 +1448,8 @@ mod tests {
                 path: Vec::new(),
             },
             BurnInTouchEvent {
+                injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Swipe,
                 start_t_ns: frame_ts[10],
                 end_t_ns: frame_ts[14],

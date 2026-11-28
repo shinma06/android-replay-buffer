@@ -209,7 +209,7 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
         6,
         "I",
         "adbd",
-        "adbd service requested 'shell:input tap 1 2'",
+        "adbd service requested 'shell:input tap 1 2; input swipe 4 5 30 40 50; input draganddrop 5 6 32 44 80; input keyevent 4'",
     );
     injection.uid = Some(2000);
     let bundle = seed_bundle_with_events(
@@ -236,7 +236,7 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
         let mut args = row["arguments"].clone();
         args["bundle_id"] = json!(bundle);
         match row["tool"].as_str().unwrap() {
-            "arb_inspect_frames" => {
+            "arb_inspect_frames" if row["warning"].is_string() => {
                 for metadata in [true, false] {
                     args["metadata_only"] = json!(metadata);
                     let body = rpc.call("media.inspect_frames", args.clone()).unwrap();
@@ -245,7 +245,11 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
                         assert_eq!(body["frame_indices_rendered"], json!([0, 4]));
                         assert_eq!(body["dropped_frame_indices"], json!([1, 2, 3]));
                     } else {
-                        assert_eq!(body["frame_indices_rendered"], json!([0]));
+                        let expected = args["frame_index"]
+                            .as_u64()
+                            .or_else(|| args["frame_indices"][0].as_u64())
+                            .unwrap_or(0);
+                        assert_eq!(body["frame_indices_rendered"], json!([expected]));
                     }
                 }
             }
@@ -272,11 +276,45 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
                 assert_eq!(body["burned_tap_count"], 0);
                 let capture = &detail["details"]["input_capture"];
                 assert_eq!(capture["physical"]["gestures"], 0);
-                assert_eq!(capture["injected"]["gestures"], 1);
+                assert_eq!(capture["injected"]["gestures"], 3);
             }
             _ => {}
         }
     }
+    for (method, key) in [
+        ("export.trim", "bundle_id_or_path"),
+        ("export.share_mp4", "bundle_id"),
+    ] {
+        let body = rpc
+            .call(
+                method,
+                json!({(key):bundle, "burn_taps":true, "in_frame_index":5, "out_frame_index":9}),
+            )
+            .unwrap();
+        assert_eq!(body["burned_tap_count"], 3, "{method}");
+        assert_eq!(body["burned_physical_tap_count"], 0);
+        assert_eq!(body["burned_injected_tap_count"], 3);
+        assert_eq!(body["warnings"], json!([]));
+    }
+    let cut = rpc.call("export.trim", json!({"bundle_id_or_path":bundle,"in_time_ns":225_000_000,"out_time_ns":270_000_000,"burn_taps":true})).unwrap();
+    let again = rpc
+        .call(
+            "export.share_mp4",
+            json!({"bundle_id":cut["bundle_id"],"burn_taps":true}),
+        )
+        .unwrap();
+    assert_eq!(cut["burned_injected_tap_count"], 2);
+    assert_eq!(again["burned_injected_tap_count"], 2);
+    let overview = rpc
+        .call("timeline.overview", json!({"bundle_id":cut["bundle_id"]}))
+        .unwrap();
+    assert!(
+        overview["injected_inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|input| input["carried_in"] == true)
+    );
     // The crash at frame 7 outranks the transition at frame 2 when only one interior tile fits.
     for metadata in [true, false] {
         let args = json!({"bundle_id":bundle,"mode":"contact_sheet","end_frame":10,"max_tiles":3,"metadata_only":metadata});
@@ -290,6 +328,78 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn round4_saved_investigation_and_gc_guidance() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    server
+        .ingest_device_source_with_mode(
+            &mut FaultScenario::NormalFhd30.build(),
+            CaptureMode::LogsOnly,
+        )
+        .unwrap();
+    let mut c = Client::open(&paths);
+    c.init(ProtocolVersion::default().as_str());
+    let dest = root.path().join("outside/new");
+    let call = |c: &mut Client, name: &str, args: Value| {
+        c.result("tools/call", json!({"name":name,"arguments":args}))["structuredContent"].clone()
+    };
+    let saved = call(
+        &mut c,
+        "arb_save_and_inspect",
+        json!({"dest_dir":dest,"drain_timeout_ms":0,"package":"com.example.demo"}),
+    );
+    let id = saved["save"]["bundle_id"].as_str().unwrap();
+    let second = call(
+        &mut c,
+        "arb_save_logs",
+        json!({"dest_dir":dest,"drain_timeout_ms":0}),
+    );
+    let jobs = call(
+        &mut c,
+        "arb_jobs",
+        json!({"action":"list","state":"failed_retryable"}),
+    );
+    call(&mut c, "arb_trash_bundle", json!({"bundle_id":id}));
+    let gc = call(&mut c, "arb_gc_bundles", json!({"ignore_grace":true}));
+    let feedback: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/specs/ui-feedback-contract-table.json"
+    ))
+    .unwrap();
+    for action in feedback["unmanaged_gc_actions"].as_array().unwrap() {
+        assert!(
+            gc["hint"]
+                .as_str()
+                .unwrap()
+                .contains(action.as_str().unwrap())
+        );
+    }
+    let created = |s: &Value| {
+        s["info_codes"]
+            .as_array()
+            .is_some_and(|a| a.contains(&feedback["save_destination_info"]["code"]))
+    };
+    assert_eq!(
+        (
+            saved["bundle_id"].as_str() == Some(id),
+            saved["package_filter"]["applied_to"] == json!(["error_logs", "noise_candidates"]),
+            created(&saved["save"]),
+            created(&second),
+            jobs["jobs"] == json!([]),
+            gc["hint"]
+                .as_str()
+                .unwrap_or("")
+                .contains("arb-cli bundles forget")
+        ),
+        (true, true, true, false, true, true)
+    );
 }
 
 #[test]
@@ -1052,7 +1162,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         inspect_shape(&mut c, id);
         payload_slimming(&mut c, id, version);
         let dest = root.path().join(format!("external-{version}"));
-        fs::create_dir(&dest).unwrap();
+        assert!(!dest.exists());
         for (tool, args) in [
             (
                 "arb_inspect_frames",
@@ -1086,6 +1196,33 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             }
             let checked = c.check_tool(tool, result);
             if tool == "arb_save_and_inspect" {
+                assert_eq!(checked["bundle_id"], checked["save"]["bundle_id"]);
+                assert!(
+                    checked["save"]["info_codes"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("created_dest_dir"))
+                );
+                let completed = c.tool("arb_jobs", json!({"action":"list","state":"completed"}));
+                assert_ne!(completed["jobs"].as_array().unwrap().len(), 0);
+                assert!(
+                    completed["jobs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|j| j["state"] == "completed")
+                );
+                let failed = c.tool(
+                    "arb_jobs",
+                    json!({"action":"list","state":"failed_retryable"}),
+                );
+                assert!(
+                    failed["jobs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|j| j["state"] == "failed_retryable")
+                );
                 let path = Path::new(checked["save"]["bundle_path"].as_str().unwrap());
                 assert!(path.is_dir() && path.starts_with(&dest));
                 assert_eq!(checked["save"]["note"], "調査");
@@ -2127,11 +2264,26 @@ fn same_errors_as_overview(
         }
     }
     let ov = c.tool("arb_timeline_overview", args);
+    let mut expected_filter = ov["package_filter"].clone();
+    if let Some(fields) = expected_filter
+        .get_mut("applied_to")
+        .and_then(Value::as_array_mut)
+    {
+        for field in fields {
+            if *field == "error_log_highlights" {
+                *field = json!("error_logs");
+            }
+        }
+    }
     for (save_path, overview_path) in parity["fields"].as_object().unwrap() {
         let mine = checked
             .pointer(save_path)
             .unwrap_or_else(|| panic!("{save_path}"));
-        let theirs = ov.pointer(overview_path.as_str().unwrap());
+        let theirs = if save_path == "/package_filter" {
+            Some(&expected_filter)
+        } else {
+            ov.pointer(overview_path.as_str().unwrap())
+        };
         assert_eq!(Some(mine), theirs, "{save_path}");
     }
     let groups = &checked["error_logs"];

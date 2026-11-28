@@ -199,20 +199,41 @@ pub fn error_guidance(label: &str) -> (&'static str, &'static str, bool) {
     }
 }
 
-/// Recovery text shared by the PNG-producing command and RPC surfaces.
-pub const PNG_EXTENSION_HINT: &str = "PNG 形式のため拡張子は `.png` を指定してください。";
+/// Explicit file types accepted by export operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutputExtension {
+    /// A portable network graphics image.
+    Png,
+    /// A shared MPEG-4 video.
+    Mp4,
+}
 
-/// Returns structured diagnostics when an explicit PNG filename has the wrong extension.
-pub fn png_extension_error(path: &Path) -> Option<Value> {
-    let ext = path.extension().unwrap_or_default().to_string_lossy();
-    (!ext.eq_ignore_ascii_case("png")).then(|| {
-        let got = if ext.is_empty() {
-            String::new()
-        } else {
-            format!(".{ext}")
+impl OutputExtension {
+    /// Caller-facing recovery instruction for this format.
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Png => "PNG 形式のため拡張子は `.png` を指定してください。",
+            Self::Mp4 => "MP4 形式のため拡張子は `.mp4` を指定してください。",
+        }
+    }
+
+    /// Structured diagnostics for an explicit filename with a mismatched extension.
+    pub fn error(self, path: &Path) -> Option<Value> {
+        let expected = match self {
+            Self::Png => "png",
+            Self::Mp4 => "mp4",
         };
-        json!({"field":"output_path","allowed_extensions":[".png"],"got":got})
-    })
+        let ext = path.extension().unwrap_or_default().to_string_lossy();
+        (!ext.eq_ignore_ascii_case(expected)).then(|| {
+            let got = if ext.is_empty() {
+                String::new()
+            } else {
+                format!(".{ext}")
+            };
+            json!({"field":"output_path","allowed_extensions":[format!(".{expected}")],"got":got})
+        })
+    }
 }
 
 /// Refines the shared recovery hint when the daemon supplies a rejected overview tap index.
@@ -233,7 +254,12 @@ pub fn error_guidance_with_details(
         && details
             .is_some_and(|d| d["field"] == "output_path" && d.get("allowed_extensions").is_some())
     {
-        return (kind, PNG_EXTENSION_HINT.into(), retryable);
+        let format = if details.is_some_and(|d| d["allowed_extensions"][0] == ".mp4") {
+            OutputExtension::Mp4
+        } else {
+            OutputExtension::Png
+        };
+        return (kind, format.hint().into(), retryable);
     }
     let count = details
         .filter(|d| label == "INVALID_PARAMS" && d["field"] == "tap_index")

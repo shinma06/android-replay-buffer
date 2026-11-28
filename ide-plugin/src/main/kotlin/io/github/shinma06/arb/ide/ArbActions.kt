@@ -201,12 +201,12 @@ private fun executeConfiguredSave(project: Project?) {
                     bundlePath = res.bundlePath,
                     windowSecs = res.actualVideoDurationMs?.div(1000) ?: windowSecs,
                     openedInStudio = openInStudio,
-                    warning = res.notificationWarning,
+                    warning = res.notificationDetails,
                 )
             } else {
                 ArbNotifications.notifyWarning(
                     project = project,
-                    message = "保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細は ARB パネルを確認してください"})",
+                    message = "保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細は ARB パネルを確認してください"})" + res.destinationInfo?.let { " $it" }.orEmpty(),
                     includeOpenPanel = true,
                 )
             }
@@ -294,12 +294,12 @@ private fun executeSaveLogsOnly(project: Project?) {
                     bundleId = savedId,
                     bundlePath = res.bundlePath,
                     windowSecs = res.actualLogDurationMs?.div(1000) ?: windowSecs,
-                    warning = res.notificationWarning,
+                    warning = res.notificationDetails,
                 )
             } else {
                 ArbNotifications.notifyWarning(
                     project = project,
-                    message = "ログ保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細は ARB パネルを確認してください"})",
+                    message = "ログ保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細は ARB パネルを確認してください"})" + res.destinationInfo?.let { " $it" }.orEmpty(),
                     includeOpenPanel = true,
                 )
             }

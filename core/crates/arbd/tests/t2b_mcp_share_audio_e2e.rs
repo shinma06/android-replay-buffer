@@ -397,6 +397,8 @@ fn rich_draft(work_tmp: &Path, bundle_id: &str, with_audio: bool) -> V2BundleDra
             }),
             audio: audio_meta,
             logcat: Some(LogcatStreamMeta {
+                carried_inputs: Vec::new(),
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,
@@ -1237,6 +1239,8 @@ fn t6a_bundle_display_size_scales_taps_and_exposes_epoch_frame_ranges() {
             }),
             audio: None,
             logcat: Some(LogcatStreamMeta {
+                carried_inputs: Vec::new(),
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,
@@ -1317,6 +1321,12 @@ fn t6a_bundle_display_size_scales_taps_and_exposes_epoch_frame_ranges() {
         }),
     );
     let bid = opened["bundle_id"].as_str().expect("bundle_id").to_owned();
+    let shared = rpc.call(
+        "export.share_mp4",
+        &json!({"bundle_id":bid,"burn_taps":true}),
+    );
+    assert_eq!(shared["burned_injected_tap_count"], 1);
+    assert!(shared["burned_physical_tap_count"].as_u64().unwrap() > 0);
     assert_eq!(opened["summary"]["streams"]["video"]["display_width"], 1080);
     assert_eq!(
         opened["summary"]["streams"]["video"]["display_height"],
@@ -2002,6 +2012,11 @@ fn realtime_trim_round_trip_and_four_streams_inside_one_held_picture() {
                         .map(|l| serde_json::from_str::<Value>(l).unwrap())
                         .collect::<Vec<_>>()
                 };
+                // Logcat coverage broke after the source foreground and before this cut.
+                assert_eq!(
+                    rpc.call("timeline.overview", &json!({"bundle_id_or_path":dir}))["screens"],
+                    json!([])
+                );
                 let logs = rows("logs.jsonl");
                 assert_eq!(logs.len(), 2);
                 assert_eq!(logs[0]["relative_time_ns"], 0);

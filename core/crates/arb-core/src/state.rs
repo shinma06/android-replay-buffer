@@ -108,6 +108,41 @@ pub enum SaveJobState {
     Discarded,
 }
 
+/// Optional state grouping for the save job list across all clients.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SaveJobFilter {
+    /// Return every job.
+    #[default]
+    All,
+    /// Jobs that retain their pins after a failure.
+    FailedRetryable,
+    /// Published bundles.
+    Completed,
+    /// Discarded jobs.
+    Discarded,
+    /// Jobs still pinning, draining or materializing.
+    InProgress,
+}
+
+impl SaveJobFilter {
+    /// Whether a catalog job belongs to this group.
+    #[must_use]
+    pub const fn matches(self, state: SaveJobState) -> bool {
+        match self {
+            Self::All => true,
+            Self::FailedRetryable => matches!(state, SaveJobState::FailedRetryable),
+            Self::Completed => matches!(state, SaveJobState::Completed),
+            Self::Discarded => matches!(state, SaveJobState::Discarded),
+            Self::InProgress => matches!(
+                state,
+                SaveJobState::Pinned | SaveJobState::Draining | SaveJobState::Materializing
+            ),
+        }
+    }
+}
+
 impl SaveJobState {
     /// Returns `true` if `self` is a terminal state (`Completed` or `Discarded`).
     pub const fn is_terminal(self) -> bool {

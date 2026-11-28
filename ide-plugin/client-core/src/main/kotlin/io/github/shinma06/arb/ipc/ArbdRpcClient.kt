@@ -210,8 +210,9 @@ class ArbdRpcClient(
     fun saveScreenshot(params: SaveScreenshotParams = SaveScreenshotParams()): ScreenshotResult =
         call("save.screenshot", gson.toJsonTree(params), ScreenshotResult::class.java)
 
-    fun saveListJobs(): SaveListJobsResponse =
-        call("save.list_jobs", JsonObject(), SaveListJobsResponse::class.java)
+    @JvmOverloads
+    fun saveListJobs(state: String? = null): SaveListJobsResponse =
+        call("save.list_jobs", JsonObject().apply { state?.let { addProperty("state", it) } }, SaveListJobsResponse::class.java)
 
     fun saveRetry(jobId: String): SaveOutcomeResponse =
         call("save.retry", jsonObj("job_id" to jobId), SaveOutcomeResponse::class.java)

@@ -358,6 +358,8 @@ fn streams_summary(frames: u64) -> StreamsSummary {
             tail_may_be_incomplete: false,
         }),
         logcat: Some(LogcatStreamMeta {
+            carried_inputs: Vec::new(),
+            initial_screen: None,
             dropped_count: None,
             status: StreamStatus::Present,
             completeness: LogCompleteness::VerifiedNoOverflow,

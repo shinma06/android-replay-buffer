@@ -380,6 +380,12 @@ pub enum LogCompleteness {
 /// Logcat stream summary metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LogcatStreamMeta {
+    /// Anchored swipes already moving at the start of a trimmed bundle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_inputs: Vec<crate::injected_input::InjectedInput>,
+    /// Initial foreground observed on this boot before the selected window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_screen: Option<crate::analytics::CarriedScreen>,
     /// Lost log records when every observed interval has an exact count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_count: Option<u64>,
@@ -999,6 +1005,8 @@ mod tests {
                     tail_may_be_incomplete: false,
                 }),
                 logcat: Some(LogcatStreamMeta {
+                    carried_inputs: Vec::new(),
+                    initial_screen: None,
                     dropped_count: None,
                     status: StreamStatus::Present,
                     completeness: LogCompleteness::Unverified,

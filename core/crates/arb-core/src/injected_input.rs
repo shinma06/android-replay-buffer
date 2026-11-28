@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 /// Origin of an observed input.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum InputEventSource {
@@ -18,7 +18,7 @@ pub enum InputEventSource {
 }
 
 /// Observation point of the associated timestamp.
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum InjectedTimeCertainty {
@@ -33,7 +33,7 @@ pub enum InjectedTimeCertainty {
 /// Parsed arguments. Only coordinate-bearing variants carry display pixels.
 ///
 /// Coordinates keep Android's `Float.parseFloat` domain; integral arguments stay integers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum InputCommand {
@@ -79,7 +79,7 @@ pub enum InputCommand {
 }
 
 /// Display coordinates and requested duration of a stroke.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Stroke {
     /// Start X.
     pub x_display: Number,
@@ -132,8 +132,11 @@ impl InputCommand {
 }
 
 /// Input evidence tied to its source log and epoch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct InjectedInput {
+    /// The original request preceded this trim and its stroke was already in progress.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried_in: bool,
     /// Producer of this observation.
     pub source: InputEventSource,
     /// True for framework injection requests.
@@ -193,6 +196,7 @@ pub fn extract_injected_commands(
                     _ => (None, None),
                 };
                 result.inputs.push(InjectedInput {
+                    carried_in: false,
                     source: InputEventSource::AdbdCommand,
                     injected: true,
                     command,

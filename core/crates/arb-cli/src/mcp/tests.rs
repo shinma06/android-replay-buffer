@@ -202,6 +202,30 @@ fn input_schema(version: ProtocolVersion, tool: &str) -> &'static Value {
         .unwrap()["inputSchema"]
 }
 
+#[test]
+fn round4_frame_selection_accepts_only_equivalent_single_targets() {
+    let name = "arb_inspect_frames";
+    for version in ProtocolVersion::ALL {
+        let schema = input_schema(version, name);
+        for mode in ["single", "tap_crop"] {
+            let base = json!({"mode":mode,"frame_index":1,"tap_x":1,"tap_y":1,"bundle_id":"b"});
+            for indices in [json!([1]), json!([0, 1]), json!([0]), json!([])] {
+                let mut args = base.clone();
+                args["frame_indices"] = indices.clone();
+                let result = super::args::normalize(name, schema, args);
+                if indices == json!([1]) {
+                    assert!(result.is_ok());
+                } else {
+                    assert_eq!(
+                        result.unwrap_err().details,
+                        json!({"conflicts":["frame_index","frame_indices"]})
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Aliases are accepted at run time but not listed; the exclusive groups stay listed.
 #[test]
 fn deprecated_aliases_are_hidden_but_accepted() {

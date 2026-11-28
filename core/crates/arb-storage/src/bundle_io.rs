@@ -406,7 +406,19 @@ pub trait BundleReader: fmt::Debug + Send + Sync {
         visit: &mut dyn FnMut(arb_core::injected_input::InjectedCommandExtraction),
     ) -> Result<(), StorageError> {
         use arb_core::injected_input::extract_injected_commands;
-        let api = self.manifest_summary().device.as_ref().map(|d| d.api_level);
+        let summary = self.manifest_summary();
+        if let Some(stream) = summary
+            .streams
+            .logcat
+            .as_ref()
+            .filter(|s| !s.carried_inputs.is_empty())
+        {
+            visit(arb_core::injected_input::InjectedCommandExtraction {
+                inputs: stream.carried_inputs.clone(),
+                unparsed_count: 0,
+            });
+        }
+        let api = summary.device.as_ref().map(|d| d.api_level);
         let mut cursor = None;
         loop {
             let rows = self.query_logs_after(None, TimeRange::all(), cursor, Some(1024))?;
@@ -685,6 +697,16 @@ impl V2BundleWriter {
             source_apps
                 .iter()
                 .map(|app| app.package_name.clone())
+                .chain(
+                    draft
+                        .streams
+                        .logcat
+                        .as_ref()
+                        .and_then(|s| s.initial_screen.as_ref())
+                        .map(|s| &s.component.package_name)
+                        .filter(|p| !arb_core::analytics::is_excluded_system_ui_package(p))
+                        .cloned(),
+                )
                 .collect(),
         );
         let mut app_logs = Vec::with_capacity(extracted_apps.len());
@@ -1444,8 +1466,16 @@ impl BundleReader for V2BundleReader {
 
     fn screens(&self) -> Result<Vec<ScreenSpan>, StorageError> {
         let logs = self.query_logs(None, TimeRange::all(), None)?;
-        let frames = self.frames()?;
-        Ok(extract_screen_spans(&logs, &frames))
+        let frames = self.display_frames()?;
+        let initial = self
+            .manifest_summary()
+            .streams
+            .logcat
+            .as_ref()
+            .and_then(|s| s.initial_screen.as_ref());
+        Ok(arb_core::analytics::extract_screen_spans_with_initial(
+            &logs, &frames, initial,
+        ))
     }
 }
 
@@ -1896,7 +1926,21 @@ fn stage_events_jsonl(
     draft: &V2BundleDraft,
     clock: Option<&arb_core::bundle::FrameMediaClock>,
 ) -> Result<FileDigest, StorageError> {
-    let screens = extract_screen_spans(&draft.logs, &draft.frames);
+    let initial = draft
+        .streams
+        .logcat
+        .as_ref()
+        .and_then(|s| s.initial_screen.as_ref());
+    let frames = arb_core::bundle::display_aligned_frames(
+        draft.frames.clone(),
+        draft
+            .streams
+            .video
+            .as_ref()
+            .and_then(|v| v.carried_in.as_ref()),
+    );
+    let screens =
+        arb_core::analytics::extract_screen_spans_with_initial(&draft.logs, &frames, initial);
     let crashes = extract_crash_markers(&draft.logs, &draft.frames);
 
     let total = draft.taps.len() + screens.len() + crashes.len() + draft.discontinuities.len();
@@ -1959,6 +2003,7 @@ fn stage_events_jsonl(
             u64::try_from(idx).unwrap_or(u64::MAX),
             serde_json::json!({
                 "kind": "screen",
+                "carried_in":span.carried_in,
                 "start_ns": span.start_ns,
                 "end_ns": span.end_ns,
                 "package": span.package_name,
@@ -3231,6 +3276,8 @@ fn build_legacy_summary(
         }),
         audio: None,
         logcat: Some(LogcatStreamMeta {
+            carried_inputs: Vec::new(),
+            initial_screen: None,
             dropped_count: None,
             status: if logs.is_empty() {
                 StreamStatus::Absent
@@ -3466,6 +3513,8 @@ mod tests {
                 }),
                 audio: None,
                 logcat: Some(LogcatStreamMeta {
+                    carried_inputs: Vec::new(),
+                    initial_screen: None,
                     dropped_count: None,
                     status: StreamStatus::Present,
                     completeness: LogCompleteness::Unverified,

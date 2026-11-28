@@ -185,6 +185,8 @@ fn build_draft(bundle_id: &str, video_bytes: Vec<u8>) -> V2BundleDraft {
             }),
             audio: None,
             logcat: Some(LogcatStreamMeta {
+                carried_inputs: Vec::new(),
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::Unverified,

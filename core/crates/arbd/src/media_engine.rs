@@ -649,8 +649,21 @@ pub fn export_trim(
         reader.query_taps(Some(RecordBucket::Unanchored), TimeRange::all(), None)?;
     let kept_taps = select_for_trim_with_truncated([], previous_taps, 0, &frame_window, &policy);
     let log_budget = policy.after_quarantine(&kept_taps.unanchored);
-    let (trimmed_logs, main_log_count, unanchored_log_count, log_truncated) =
-        select_trimmed_logs(reader.as_ref(), summary, &frame_window, &log_budget)?;
+    let discontinuities = reader.discontinuities()?;
+    let TrimmedLogs {
+        carried_inputs,
+        rows: trimmed_logs,
+        main_count: main_log_count,
+        unanchored_count: unanchored_log_count,
+        truncated: log_truncated,
+        initial_screen,
+    } = select_trimmed_logs(
+        reader.as_ref(),
+        summary,
+        &frame_window,
+        &log_budget,
+        &discontinuities,
+    )?;
     let (trimmed_taps, main_tap_count, unanchored_tap_count, tap_truncated) = select_trimmed_taps(
         reader.as_ref(),
         &frame_window,
@@ -658,7 +671,7 @@ pub fn export_trim(
         kept_taps,
         range,
     )?;
-    let trimmed_discs = filter_discontinuities_for_window(reader.discontinuities()?, &frame_window);
+    let trimmed_discs = filter_discontinuities_for_window(discontinuities, &frame_window);
 
     let clock_anchors: Vec<ClockAnchorRecord> = if reader.is_legacy() {
         Vec::new()
@@ -684,6 +697,7 @@ pub fn export_trim(
     // Optional ready-to-share MP4 (`share.mp4` or `share-taps.mp4`) staged inside the trimmed bundle.
     let emit_share_mp4 = params.include_share_mp4 || params.burn_taps;
     let mut burned_tap_count = 0;
+    let mut burned_injected_tap_count = 0;
     let mut burn_taps_applied = false;
     let mut _tmp_burned_guard: Option<FileCleanupGuard> = None;
     let mut _tmp_share_guard: Option<FileCleanupGuard> = None;
@@ -710,7 +724,10 @@ pub fn export_trim(
             let tmp_burned = tmp_dir.join(format!("{trim_job_id}-burned.mp4"));
             let last_trimmed = u64::try_from(trimmed_frames.len().saturating_sub(1)).unwrap_or(0);
             _tmp_burned_guard = Some(FileCleanupGuard(tmp_burned.clone()));
-            let burn_report = if range.realtime {
+            let injected =
+                project_burn_events(reader.as_ref(), &source_frames, &track, range, &[])?;
+            let exact_timing = range.realtime || !injected.is_empty();
+            let burn_report = if exact_timing {
                 let clock = arb_core::bundle::FrameMediaClock::new(
                     &trimmed_frames,
                     frame_window.boot_id(),
@@ -719,6 +736,7 @@ pub fn export_trim(
                 for event in &mut burn_events {
                     event.rebase_on_clock(&clock);
                 }
+                burn_events.extend(injected);
                 arb_media::burn_in::burn_in_taps_time_range(
                     &tmp_trimmed_mp4,
                     &tmp_burned,
@@ -740,6 +758,7 @@ pub fn export_trim(
                 )?
             };
             burned_tap_count = burn_report.burned_tap_count;
+            burned_injected_tap_count = burn_report.burned_injected_tap_count;
             burn_taps_applied = burn_report.reencoded;
             std::borrow::Cow::Owned(tmp_burned)
         } else {
@@ -783,7 +802,7 @@ pub fn export_trim(
             .as_ref()
             .is_some_and(|v| v.tail_may_be_incomplete);
 
-    let draft = build_trimmed_bundle_draft(
+    let mut draft = build_trimmed_bundle_draft(
         &new_bundle_id,
         &parent_bundle_id,
         &now_utc,
@@ -806,6 +825,10 @@ pub fn export_trim(
         clock_anchors,
     );
 
+    if let Some(logcat) = draft.streams.logcat.as_mut() {
+        logcat.carried_inputs = carried_inputs;
+        logcat.initial_screen = initial_screen;
+    }
     let (app_logs_count, commit_warning) = commit_trimmed_bundle(
         ctx,
         &trim_job_id,
@@ -842,6 +865,8 @@ pub fn export_trim(
     Ok(ExportTrimResponse {
         warnings,
         burned_tap_count,
+        burned_physical_tap_count: burned_tap_count - burned_injected_tap_count,
+        burned_injected_tap_count,
         in_time_ns: Some(range.start),
         out_time_ns: Some(range.end),
         bundle_id: new_bundle_id,
@@ -956,6 +981,88 @@ fn commit_trimmed_bundle(
         })?;
     let _ = ctx.catalog.forget_staging(trim_job_id, &entry.path);
     Ok((app_logs_count, warning))
+}
+
+/// Converts anchored commands to the cut's media clock. Epochs have independent
+/// boottimes, so their first MP4 sample supplies each epoch's media offset.
+pub(super) fn project_burn_events(
+    reader: &dyn BundleReader,
+    frames: &[FrameRecord],
+    track: &Mp4VideoTrack,
+    range: crate::trim_range::TrimRange,
+    full_track_taps: &[arb_core::bundle::TapRecord],
+) -> Result<Vec<BurnInTouchEvent>, DaemonError> {
+    let geometry = burn_geometry(reader.manifest_summary().streams.video.as_ref());
+    if geometry.display_width.unwrap_or(0) == 0 || geometry.display_height.unwrap_or(0) == 0 {
+        return Ok(Vec::new());
+    }
+    let (pts, duration) = arb_media::trim::trim_timeline(track)?;
+    let mut clocks = std::collections::BTreeMap::new();
+    for epoch in frames.chunk_by(|a, b| a.boot_id == b.boot_id) {
+        let head = &epoch[0];
+        let Some(start) = frame_boottime_ns(head) else {
+            continue;
+        };
+        let Some(first) = usize::try_from(head.frame_index)
+            .ok()
+            .and_then(|i| pts.get(i))
+            .copied()
+        else {
+            continue;
+        };
+        let next = epoch
+            .last()
+            .and_then(|f| usize::try_from(f.frame_index).ok())
+            .and_then(|i| pts.get(i + 1))
+            .copied()
+            .unwrap_or(duration);
+        clocks.insert(
+            head.boot_id.as_str(),
+            (
+                arb_core::bundle::FrameMediaClock::new(epoch, &head.boot_id, start),
+                first,
+                next,
+            ),
+        );
+    }
+    let mut events = Vec::new();
+    let project = |id: Option<&str>, mut event: BurnInTouchEvent| {
+        let (clock, first, next) = clocks.get(id?)?;
+        event.rebase_on_clock(clock);
+        let first = i64::try_from(*first).ok()?;
+        let next = i64::try_from(*next).ok()?;
+        let cut = i64::try_from(range.start).ok()?;
+        let end = i64::try_from(range.end).ok()?;
+        let down = first.saturating_add(event.start_t_ns);
+        let up = first.saturating_add(event.end_t_ns);
+        // A swipe can already be moving at IN. Keep its original trajectory and
+        // let the rasterizer evaluate it at the first retained sample.
+        if up < first || down >= next.min(end) || up < cut {
+            return None;
+        }
+        event.start_t_ns = down.saturating_sub(cut);
+        event.end_t_ns = up.saturating_sub(cut);
+        event.epoch_end_ns = Some(next.saturating_sub(cut));
+        Some(event)
+    };
+    reader.visit_injected_commands(&mut |page| {
+        events.extend(page.inputs.iter().filter_map(|input| {
+            project(
+                input.boot_id.as_deref(),
+                BurnInTouchEvent::from_injected(input)?,
+            )
+        }));
+    })?;
+    // A mixed full-track export uses one output clock across independent boots.
+    if !events.is_empty() {
+        events.extend(full_track_taps.iter().filter_map(|tap| {
+            project(
+                super::inspect_export::tap_boot_id(tap),
+                BurnInTouchEvent::from_tap_record(tap)?,
+            )
+        }));
+    }
+    Ok(events)
 }
 
 /// Display coordinate space used to map physical gestures for either export format.
@@ -1226,12 +1333,74 @@ fn build_trimmed_frame_records(
     trimmed_frames
 }
 
+struct TrimmedLogs {
+    carried_inputs: Vec<arb_core::injected_input::InjectedInput>,
+    rows: Vec<arb_core::bundle::LogRecord>,
+    main_count: usize,
+    unanchored_count: usize,
+    truncated: usize,
+    initial_screen: Option<arb_core::analytics::CarriedScreen>,
+}
+
+fn trimmed_initial_screen(
+    source_logs: &[arb_core::bundle::LogRecord],
+    summary: &arb_storage::bundle_io::BundleManifestSummary,
+    frame_window: &WindowSpec,
+    discontinuities: &[DiscontinuityEvent],
+) -> Option<arb_core::analytics::CarriedScreen> {
+    let start = frame_window.start_boottime_ns();
+    let boot = frame_window.boot_id();
+    arb_core::analytics::CarriedScreen::before_window(source_logs.iter(), boot, start)
+        .or_else(|| {
+            summary
+                .streams
+                .logcat
+                .as_ref()?
+                .initial_screen
+                .clone()
+                .filter(|s| s.boot_id == boot && s.start_ns <= start)
+                .map(|mut s| {
+                    s.start_ns = start;
+                    s
+                })
+        })
+        .filter(|screen| {
+            !discontinuities.iter().any(|gap| {
+                use arb_core::time::{DiscontinuityKind, StreamKind};
+                if gap.boot_id.as_deref().is_some_and(|id| id != boot)
+                    || !matches!(gap.stream, None | Some(StreamKind::Logcat))
+                    || !matches!(
+                        gap.kind,
+                        DiscontinuityKind::StreamGap
+                            | DiscontinuityKind::ConnectionLost
+                            | DiscontinuityKind::StoragePressureStop
+                            | DiscontinuityKind::DeviceReboot
+                    )
+                {
+                    return false;
+                }
+                match gap.start_boottime_ns.or(gap.end_boottime_ns) {
+                    Some(from) => {
+                        from <= start && gap.end_boottime_ns.unwrap_or(from) >= screen.observed_ns
+                    }
+                    None => {
+                        gap.pc_cont_start_ns <= frame_window.ingest_start_cont_ns()
+                            && screen.observed_ingest_ns.is_none_or(|observed| {
+                                gap.pc_cont_end_ns.unwrap_or(gap.pc_cont_start_ns) >= observed
+                            })
+                    }
+                }
+            })
+        })
+}
+
 fn select_trimmed_logs(
     reader: &dyn BundleReader,
     summary: &arb_storage::bundle_io::BundleManifestSummary,
     frame_window: &WindowSpec,
     policy: &SelectionPolicy,
-) -> Result<(Vec<arb_core::bundle::LogRecord>, usize, usize, usize), DaemonError> {
+    discontinuities: &[DiscontinuityEvent],
+) -> Result<TrimmedLogs, DaemonError> {
     let mut source_logs = reader.query_logs(None, TimeRange::all(), None)?;
     let packages = summary
         .app_logs
@@ -1249,6 +1418,41 @@ fn select_trimmed_logs(
             log.package_name = Some(package.to_owned());
         }
     }
+    let start = frame_window.start_boottime_ns();
+    let boot = frame_window.boot_id();
+    let initial_screen =
+        trimmed_initial_screen(&source_logs, summary, frame_window, discontinuities);
+    let api = summary.device.as_ref().map(|d| d.api_level);
+    let previous = summary
+        .streams
+        .logcat
+        .iter()
+        .flat_map(|s| s.carried_inputs.iter().cloned());
+    let excluded = source_logs
+        .iter()
+        .filter(|row| {
+            arb_core::injected_input::trusted_adbd(row.tag.as_deref(), row.uid)
+                && arb_core::selection::classify_record(*row, frame_window)
+                    != arb_core::selection::Membership::InRange
+        })
+        .flat_map(|row| {
+            arb_core::injected_input::extract_injected_commands(std::slice::from_ref(row), api)
+                .inputs
+        });
+    let carried_inputs = previous
+        .chain(excluded)
+        .filter_map(|mut input| {
+            let event = BurnInTouchEvent::from_injected(&input)?;
+            if input.boot_id.as_deref() != Some(boot)
+                || event.start_t_ns >= start
+                || event.end_t_ns < start
+            {
+                return None;
+            }
+            input.carried_in = true;
+            Some(input)
+        })
+        .collect();
     let (source_main, source_unanchored): (Vec<_>, Vec<_>) = source_logs
         .into_iter()
         .partition(|log| log.bucket == RecordBucket::Main);
@@ -1277,12 +1481,14 @@ fn select_trimmed_logs(
         trimmed.push(rec);
         seq += 1;
     }
-    Ok((
-        trimmed,
+    Ok(TrimmedLogs {
+        carried_inputs,
+        rows: trimmed,
         main_count,
         unanchored_count,
-        part.unanchored_truncated_count,
-    ))
+        truncated: part.unanchored_truncated_count,
+        initial_screen,
+    })
 }
 
 fn select_trimmed_taps(

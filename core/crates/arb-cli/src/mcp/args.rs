@@ -111,6 +111,25 @@ pub(super) fn normalize(
         }
     }
     validate::normalize_integers(schema, &mut args);
+    if name == "arb_inspect_frames"
+        && (args["mode"] == "single"
+            || (args["mode"] == "tap_crop"
+                && args.get("tap_x").is_some()
+                && args.get("tap_y").is_some()))
+        && let Some(indices) = args["frame_indices"].as_array()
+    {
+        if let Some(index) = args.get("frame_index") {
+            if indices.as_slice() != std::slice::from_ref(index) {
+                return Err(differing(&["frame_index", "frame_indices"]));
+            }
+        } else if args["mode"] == "single" && indices.len() > 1 {
+            return Err(Violation::new(
+                "single は 1 フレームを表示します。".into(),
+                json!({"field":"frame_indices","maxItems":1,"got":indices.len()}),
+                "複数フレームは contact_sheet を指定してください。".into(),
+            ));
+        }
+    }
     validate::validate(schema, &args, "arguments")
         .map_err(|error| argument_error(name, &args, error))?;
     if name == "arb_export_trim" && args["full_range"] == true {
@@ -135,14 +154,19 @@ pub(super) fn normalize(
 }
 
 fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
-    if matches!(name, "arb_screenshot" | "arb_export_frame_png")
+    let format = match name {
+        "arb_screenshot" | "arb_export_frame_png" => Some(arb_os::rpc::OutputExtension::Png),
+        "arb_export_trim" => Some(arb_os::rpc::OutputExtension::Mp4),
+        _ => None,
+    };
+    if let Some(format) = format
         && error.details["field"] == "output_path"
         && error.details.get("pattern").is_some()
         && let Some(details) = args["output_path"]
             .as_str()
-            .and_then(|p| arb_os::rpc::png_extension_error(Path::new(p)))
+            .and_then(|p| format.error(Path::new(p)))
     {
-        let hint = arb_os::rpc::PNG_EXTENSION_HINT;
+        let hint = format.hint();
         return Violation::new(hint.into(), details, hint.into());
     }
     if error.details.get("any_of_required").is_none() {

@@ -545,6 +545,12 @@ data class SaveOutcomeResponse(
     val savedBundleId: String?
         get() = bundleId?.takeIf { job.state != SaveJobState.FAILED_RETRYABLE }
 
+    val destinationInfo: String?
+        get() = "保存先ディレクトリを新規作成しました。".takeIf { "created_dest_dir" in infoCodes.orEmpty() }
+
+    val notificationDetails: String?
+        get() = listOfNotNull(notificationWarning, destinationInfo).joinToString(" ").ifBlank { null }
+
     val notificationWarning: String?
         get() = (listOfNotNull(warning) + warnings.orEmpty())
             .filter(String::isNotBlank)
@@ -692,6 +698,7 @@ data class BundleGcResponse(
     val dryRun: Boolean = false,
     val preview: GcPreview? = null,
     val counts: Map<String, Int>? = null,
+    val hint: String? = null,
 )
 
 data class GcPreview(
@@ -1156,6 +1163,8 @@ data class ExportTrimResponse(
     val outTimeNs: Long? = null,
     val warnings: List<WarningDetail>? = null,
     val burnedTapCount: Int? = null,
+    val burnedPhysicalTapCount: Int? = null,
+    val burnedInjectedTapCount: Int? = null,
 )
 
 // T-2B RPC models (export.share_mp4 & media.decode_audio_pcm)
@@ -1188,6 +1197,8 @@ data class ExportShareMp4Response(
     val outTimeNs: Long? = null,
     val warnings: List<WarningDetail>? = null,
     val burnedTapCount: Int? = null,
+    val burnedPhysicalTapCount: Int? = null,
+    val burnedInjectedTapCount: Int? = null,
 )
 
 data class MediaDecodeAudioPcmParams(

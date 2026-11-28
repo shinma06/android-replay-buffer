@@ -667,6 +667,9 @@ impl CrashAutoSaveGate {
 /// Contiguous Activity / screen span derived purely on the PC from stored bundle logcat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenSpan {
+    /// True when the initial foreground comes from an observation before the window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried_in: bool,
     /// Inclusive start of this screen span on `DeviceBoottime` in nanoseconds.
     pub start_ns: i64,
     /// Inclusive end of this screen span on `DeviceBoottime` in nanoseconds.
@@ -691,7 +694,7 @@ pub struct ScreenSpan {
 }
 
 /// Parsed Android Activity component identity `(package_name, activity_name, short_name)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ParsedActivityComponent {
     /// Application package name.
     pub package_name: String,
@@ -699,6 +702,62 @@ pub struct ParsedActivityComponent {
     pub activity_name: String,
     /// Unqualified simple Activity class name.
     pub short_name: String,
+}
+
+/// The last observed foreground preceding a saved window on the same boot.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CarriedScreen {
+    /// Android boot that supplied the observation.
+    pub boot_id: String,
+    /// Original transition time in device boottime.
+    pub observed_ns: i64,
+    /// Host ingest timestamp of the source record for gaps with no device clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_ingest_ns: Option<i64>,
+    /// Start of the window that inherits this foreground.
+    pub start_ns: i64,
+    /// Identity from the authenticated lifecycle record.
+    pub component: ParsedActivityComponent,
+}
+
+impl CarriedScreen {
+    /// Selects the latest trusted transition whose entire timestamp interval precedes the window.
+    pub fn before_window<'a>(
+        logs: impl Iterator<Item = &'a LogRecord>,
+        boot: &str,
+        start_ns: i64,
+    ) -> Option<Self> {
+        logs.filter_map(|log| {
+            if log.bucket != RecordBucket::Main {
+                return None;
+            }
+            let TimeAlignment::Anchored {
+                boot_id,
+                boottime_ns,
+                half_width_ns,
+                ..
+            } = &log.alignment
+            else {
+                return None;
+            };
+            if boot_id != boot || boottime_ns.saturating_add_unsigned(*half_width_ns) >= start_ns {
+                return None;
+            }
+            Some((
+                (*boottime_ns, log.seq),
+                log.pc_ingest_cont_ns,
+                screen_transition(log)?,
+            ))
+        })
+        .max_by_key(|(key, _, _)| *key)
+        .map(|((observed_ns, _), ingest, component)| Self {
+            observed_ingest_ns: Some(ingest),
+            component,
+            observed_ns,
+            start_ns,
+            boot_id: boot.to_owned(),
+        })
+    }
 }
 
 const fn is_system_server_uid(uid: Option<u32>) -> bool {
@@ -720,6 +779,7 @@ fn is_system_server_screen_tag(tag: Option<&str>) -> bool {
         tag.map(str::trim),
         Some(
             "wm_resumed_activity"
+                | "am_resumed_activity"
                 | "wm_set_resumed_activity"
                 | "am_focused_activity"
                 | "am_set_resumed_activity"
@@ -752,14 +812,24 @@ fn uid_authenticated_component(
     comp
 }
 
-fn is_authentic_screen_transition_record(log: &LogRecord) -> bool {
-    if is_app_resume_event_tag(log.tag.as_deref()) {
+/// Whether the log source is eligible to report a screen transition.
+pub fn is_screen_transition_source(tag: Option<&str>, uid: Option<u32>) -> bool {
+    if is_app_resume_event_tag(tag) {
         return true;
     }
-    if is_system_server_screen_tag(log.tag.as_deref()) {
-        return is_system_server_uid(log.uid);
+    if is_system_server_screen_tag(tag) {
+        return is_system_server_uid(uid);
     }
     false
+}
+
+/// Resolves a trusted lifecycle record to its application and activity.
+pub fn screen_transition(log: &LogRecord) -> Option<ParsedActivityComponent> {
+    if !is_screen_transition_source(log.tag.as_deref(), log.uid) {
+        return None;
+    }
+    parse_screen_transition_line(log.tag.as_deref(), &log.message)
+        .map(|c| uid_authenticated_component(log, c))
 }
 
 /// Parses a single logcat record for an Android Activity transition event across Android 9
@@ -833,8 +903,10 @@ pub fn parse_screen_transition_line(
         return normalize_activity_component(component);
     }
 
-    if matches!(trimmed_tag, Some("wm_resumed_activity" | "30043"))
-        || trimmed_msg.starts_with("wm_resumed_activity:")
+    if matches!(
+        trimmed_tag,
+        Some("am_resumed_activity" | "wm_resumed_activity" | "30043")
+    ) || trimmed_msg.starts_with("wm_resumed_activity:")
     {
         let body = trimmed_msg
             .strip_prefix("wm_resumed_activity:")
@@ -928,7 +1000,21 @@ pub fn normalize_activity_component(raw: &str) -> Option<ParsedActivityComponent
 /// are collapsed into a single contiguous span starting at the earliest timestamp.
 #[must_use]
 pub fn extract_screen_spans(logs: &[LogRecord], frames: &[FrameRecord]) -> Vec<ScreenSpan> {
+    extract_screen_spans_with_initial(logs, frames, None)
+}
+
+/// Builds screen spans with a foreground previously observed before the saved window.
+pub fn extract_screen_spans_with_initial(
+    logs: &[LogRecord],
+    frames: &[FrameRecord],
+    initial: Option<&CarriedScreen>,
+) -> Vec<ScreenSpan> {
     let mut epochs = BTreeMap::new();
+    if let Some(initial) = initial {
+        epochs
+            .entry(initial.boot_id.as_str())
+            .or_insert_with(Vec::new);
+    }
     for log in logs {
         if let Some(id) = log_boot_id_hint(log) {
             epochs.entry(id).or_insert_with(Vec::new).push(log);
@@ -943,12 +1029,16 @@ pub fn extract_screen_spans(logs: &[LogRecord], frames: &[FrameRecord]) -> Vec<S
                 .iter()
                 .filter(|f| f.boot_id == id)
                 .collect::<Vec<_>>();
-            screen_spans_for_epoch(&logs, &epoch_frames)
+            screen_spans_for_epoch(&logs, &epoch_frames, initial.filter(|s| s.boot_id == id))
         })
         .collect()
 }
 
-fn screen_spans_for_epoch(logs: &[&LogRecord], frames: &[&FrameRecord]) -> Vec<ScreenSpan> {
+fn screen_spans_for_epoch(
+    logs: &[&LogRecord],
+    frames: &[&FrameRecord],
+    initial: Option<&CarriedScreen>,
+) -> Vec<ScreenSpan> {
     let mut transitions: Vec<(i64, u64, ParsedActivityComponent)> = Vec::new();
     let mut latest_log_bt: Option<i64> = None;
 
@@ -965,14 +1055,15 @@ fn screen_spans_for_epoch(logs: &[&LogRecord], frames: &[&FrameRecord]) -> Vec<S
         // *starts with* a system event name or forges a system_server tag must not populate
         // `timeline.screens`. Note `am_on_resume_called` / `wm_on_resume_called` (`30022`) is
         // emitted by ActivityThread inside the app process itself.
-        if !is_authentic_screen_transition_record(log) {
-            continue;
-        }
-        if let Some(comp) = parse_screen_transition_line(log.tag.as_deref(), &log.message) {
-            transitions.push((bt, log.seq, uid_authenticated_component(log, comp)));
+        if let Some(comp) = screen_transition(log) {
+            transitions.push((bt, log.seq, comp));
         }
     }
 
+    let initial = initial.filter(|s| transitions.iter().all(|(t, _, _)| *t > s.start_ns));
+    if let Some(s) = initial {
+        transitions.push((s.start_ns, 0, s.component.clone()));
+    }
     if transitions.is_empty() {
         return Vec::new();
     }
@@ -1014,9 +1105,17 @@ fn screen_spans_for_epoch(logs: &[&LogRecord], frames: &[&FrameRecord]) -> Vec<S
             timeline_end_ns.max(start_ns)
         };
 
-        let (start_frame_index, end_frame_index) =
-            frame_span_for_range(frames.iter().copied(), start_ns, end_ns);
+        let (start_frame_index, end_frame_index) = frame_span_for_range(
+            frames.iter().copied(),
+            start_ns,
+            if i + 1 < collapsed.len() {
+                end_ns.saturating_sub(1)
+            } else {
+                end_ns
+            },
+        );
         spans.push(ScreenSpan {
+            carried_in: i == 0 && initial.is_some(),
             start_ns,
             end_ns,
             start_frame_index,
@@ -1247,7 +1346,7 @@ fn matches_non_pid_package_signals(log: &LogRecord, target: &str) -> bool {
     {
         return true;
     }
-    if is_authentic_screen_transition_record(log)
+    if is_screen_transition_source(log.tag.as_deref(), log.uid)
         && let Some(comp) = parse_screen_transition_line(log.tag.as_deref(), &log.message)
         && (comp.package_name == target || comp.activity_name.starts_with(&format!("{target}.")))
     {

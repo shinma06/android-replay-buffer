@@ -19,11 +19,14 @@ impl McpServer {
             .as_str()
             .ok_or_else(|| Failure::invalid("action を指定してください。"))?;
         if action == "list" {
-            let mut result = self.call_daemon("save.list_jobs", &json!({}))?;
-            for job in result["jobs"]
+            let params = args
+                .get("state")
+                .map_or_else(|| json!({}), |state| json!({"state":state}));
+            let mut result = self.call_daemon("save.list_jobs", &params)?;
+            let jobs = result["jobs"]
                 .as_array_mut()
-                .ok_or_else(|| Failure::unavailable("ジョブ一覧を取得できません。"))?
-            {
+                .ok_or_else(|| Failure::unavailable("ジョブ一覧を取得できません。"))?;
+            for job in jobs {
                 *job = project_job(job);
             }
             return Ok(ToolOutput::new(result));
@@ -105,7 +108,17 @@ impl McpServer {
                 result.add_link(resources::bundle_link(&id, &format!("frame/{frame}")));
             }
         }
-        result.body = json!({"save":result.body,"summary":summary,"screens":screens,
+        if let Some(fields) = overview["package_filter"]
+            .get_mut("applied_to")
+            .and_then(Value::as_array_mut)
+        {
+            for field in fields {
+                if *field == "error_log_highlights" {
+                    *field = json!("error_logs");
+                }
+            }
+        }
+        result.body = json!({"bundle_id":id,"save":result.body,"summary":summary,"screens":screens,
             "carried_in":overview["carried_in"].take(),"crashes":overview["crashes"].take(),
 
             "process_events":overview["process_events"].take(),"package_filter":overview["package_filter"].take(),

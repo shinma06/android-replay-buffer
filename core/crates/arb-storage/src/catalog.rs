@@ -347,6 +347,8 @@ pub struct ForgetReport {
 /// Summary report returned by [`Catalog::gc_trashed_bundles`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GcReport {
+    /// At least one current-format bundle outside the managed root was protected.
+    pub skipped_external: bool,
     /// Additional read-only estimates when previewing GC.
     pub preview: Option<GcPreview>,
     /// Managed trashed bundle IDs physically deleted and removed from the catalog.
@@ -366,6 +368,23 @@ pub struct GcReport {
     pub failed: Vec<GcFailure>,
     /// Lease IDs reaped at the start of this GC run because their `holder_pid` was dead.
     pub reaped_lease_ids: Vec<String>,
+}
+
+impl GcReport {
+    fn record_unmanaged(&mut self, bundle: BundleEntry, managed_root: &Path) {
+        self.skipped_external |= bundle.format_version != CatalogFormatVersion::LegacyRo
+            && !is_strictly_inside_managed_root(&bundle.path, managed_root);
+        if let Some(preview) = &mut self.preview {
+            let ids = if bundle.format_version == CatalogFormatVersion::LegacyRo {
+                &mut preview.legacy_bundle_ids
+            } else {
+                &mut preview.unmanaged_bundle_ids
+            };
+            ids.push(bundle.bundle_id.clone());
+        }
+        self.skipped_unmanaged_or_legacy_bundle_ids
+            .push(bundle.bundle_id);
+    }
 }
 
 /// Controls whether eligible catalog entries are inspected or purged.
@@ -1122,17 +1141,7 @@ impl Catalog {
                 }
                 Ok(PurgeGate::Grace) => report.skipped_in_grace_bundle_ids.push(bundle.bundle_id),
                 Ok(PurgeGate::Unmanaged) => {
-                    if let Some(preview) = &mut report.preview {
-                        let ids = if bundle.format_version == CatalogFormatVersion::LegacyRo {
-                            &mut preview.legacy_bundle_ids
-                        } else {
-                            &mut preview.unmanaged_bundle_ids
-                        };
-                        ids.push(bundle.bundle_id.clone());
-                    }
-                    report
-                        .skipped_unmanaged_or_legacy_bundle_ids
-                        .push(bundle.bundle_id);
+                    report.record_unmanaged(bundle, &self.managed_bundles_root);
                 }
                 Ok(PurgeGate::Gone) => {}
                 Err(err) => report.failed.push(GcFailure {

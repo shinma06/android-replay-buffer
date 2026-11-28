@@ -261,7 +261,7 @@ pub(super) fn annotate_package(
         vec![WarningDetail {
             code: PACKAGE_NOT_SEEN.into(),
             message: format!(
-                "パッケージ {package} はこのバンドルのログ・クラッシュ・プロセス終了・画面のどれにも現れません。error_log_highlights と noise_candidates は 0 件に絞られ、ほかの配列は matches_package=false の注釈付きで全件を返しています。known_packages_sample から正しいパッケージ名を選んでください。"
+                "パッケージ {package} はこのバンドルのログ・クラッシュ・プロセス終了・画面のどれにも現れません。エラー集約と noise_candidates は 0 件に絞られ、ほかの配列は matches_package=false の注釈付きで全件を返しています。known_packages_sample から正しいパッケージ名を選んでください。"
             ),
             details: Some(details),
         }]
@@ -325,6 +325,7 @@ mod tests {
 
     fn span(package: &str, start_ns: i64) -> ScreenSpan {
         ScreenSpan {
+            carried_in: false,
             start_ns,
             end_ns: start_ns + 10,
             start_frame_index: None,

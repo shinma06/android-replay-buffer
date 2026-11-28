@@ -527,12 +527,12 @@ class ArbToolWindowController(
                         bundleId = savedId,
                         bundlePath = res.bundlePath,
                         windowSecs = res.actualLogDurationMs?.div(1000) ?: durationSec,
-                        warning = res.notificationWarning,
+                        warning = res.notificationDetails,
                     )
                 } else {
                     ArbNotifications.notifyWarning(
                         project = project,
-                        message = "ログ保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細を確認してください"})",
+                        message = "ログ保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細を確認してください"})" + res.destinationInfo?.let { " $it" }.orEmpty(),
                         includeOpenPanel = true,
                     )
                 }
@@ -821,12 +821,12 @@ class ArbToolWindowController(
                         bundlePath = res.bundlePath,
                         windowSecs = res.actualVideoDurationMs?.div(1000) ?: durationSec,
                         openedInStudio = openEditor,
-                        warning = res.notificationWarning,
+                        warning = res.notificationDetails,
                     )
                 } else {
                     ArbNotifications.notifyWarning(
                         project = project,
-                        message = "保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細を確認してください"})",
+                        message = "保存ジョブ状態: ${res.job.state.wire} (${res.job.lastError ?: "詳細を確認してください"})" + res.destinationInfo?.let { " $it" }.orEmpty(),
                         includeOpenPanel = true,
                     )
                 }
@@ -1151,7 +1151,7 @@ class ArbToolWindowController(
             return if (parts.isEmpty()) {
                 "ゴミ箱に削除対象はありませんでした"
             } else {
-                "ゴミ箱整理完了: ${parts.joinToString(", ")}"
+                listOfNotNull("ゴミ箱整理完了: ${parts.joinToString(", ")}", gc.hint).joinToString(" ")
             }
         }
 
