@@ -340,6 +340,7 @@ fn build_100k_log_bundle(bundle_dir: &Path, bundle_id: &str) -> LogFixtureOracle
             video: None,
             audio: None,
             logcat: Some(LogcatStreamMeta {
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,
@@ -592,6 +593,7 @@ fn write_small_log_bundle(dir: &Path, pkg: &str, extra_msg: &str) {
             video: None,
             audio: None,
             logcat: Some(LogcatStreamMeta {
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,

@@ -380,6 +380,9 @@ pub enum LogCompleteness {
 /// Logcat stream summary metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LogcatStreamMeta {
+    /// Initial foreground observed on this boot before the selected window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_screen: Option<crate::analytics::CarriedScreen>,
     /// Lost log records when every observed interval has an exact count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_count: Option<u64>,
@@ -999,6 +1002,7 @@ mod tests {
                     tail_may_be_incomplete: false,
                 }),
                 logcat: Some(LogcatStreamMeta {
+                    initial_screen: None,
                     dropped_count: None,
                     status: StreamStatus::Present,
                     completeness: LogCompleteness::Unverified,

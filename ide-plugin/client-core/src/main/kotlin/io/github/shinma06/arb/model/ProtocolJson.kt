@@ -291,6 +291,7 @@ object ProtocolJson {
                 )
             } ?: emptyList()
             return BundleGcResponse(
+                hint = obj.get("hint")?.takeUnless { it.isJsonNull }?.asString,
                 dryRun = obj.get("dry_run")?.asBoolean ?: false,
                 preview = obj.get("preview")?.takeUnless { it.isJsonNull }?.let { context.deserialize(it, GcPreview::class.java) },
                 counts = obj.get("counts")?.takeUnless { it.isJsonNull }?.asJsonObject?.entrySet()?.associate { it.key to it.value.asInt },

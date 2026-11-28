@@ -69,7 +69,9 @@ impl Failure {
     }
 
     pub(super) fn add_save(&mut self, save: Value) {
-        self.detail.get_or_insert_with(|| json!({}))["save"] = save;
+        let detail = self.detail.get_or_insert_with(|| json!({}));
+        detail["bundle_id"] = save["bundle_id"].clone();
+        detail["save"] = save;
     }
 
     pub(super) fn for_tool(mut self, tool: &str, version: ProtocolVersion) -> Self {

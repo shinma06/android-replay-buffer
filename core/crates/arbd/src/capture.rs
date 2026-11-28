@@ -366,6 +366,7 @@ struct SaveJobMaterializeParams {
 /// What a closed ring chunk contains, used to pick the nearest preceding anchor chunks.
 #[derive(Debug, Default, Clone, Copy)]
 struct ChunkContent {
+    screen_transition: bool,
     picture: Option<VideoPacketKind>,
     video_config: bool,
     heartbeat: bool,
@@ -376,6 +377,15 @@ impl ChunkContent {
         let mut content = Self::default();
         for event in events {
             match event {
+                CaptureEvent::LogRecord { payload, .. } if !content.screen_transition => {
+                    let (tag, message) = decode_log_tag_and_message(payload);
+                    content.screen_transition = arb_core::analytics::is_screen_transition_source(
+                        Some(&tag),
+                        Some(payload.uid),
+                    )
+                        && arb_core::analytics::parse_screen_transition_line(Some(&tag), &message)
+                            .is_some();
+                }
                 CaptureEvent::VideoFrame { packet, .. } if packet.is_config() => {
                     content.video_config = true;
                 }
@@ -848,6 +858,7 @@ impl CapturePipeline {
                     },
                     video_config: info.has_video_config,
                     heartbeat: info.has_anchor,
+                    screen_transition: info.has_screen_transition,
                 },
             );
         }
@@ -2060,6 +2071,7 @@ impl CapturePipeline {
                 .iter()
                 .any(|e| matches!(e, CaptureEvent::AudioConfig { .. })),
             has_anchor: content.heartbeat,
+            has_screen_transition: content.screen_transition,
             video_size: (self.video_width, self.video_height),
             video_config: self.latest_video_config.clone(),
             audio_config: self.latest_audio_config.clone(),
@@ -2818,8 +2830,9 @@ impl CapturePipeline {
         let mut need_keyframe = mode == SaveMode::Full;
         let mut need_config = mode == SaveMode::Full;
         let mut need_heartbeat = true;
+        let mut need_screen = true;
         for chunk in chunks[..first_idx].iter().rev() {
-            if !(need_keyframe || need_config || need_heartbeat) {
+            if !(need_keyframe || need_config || need_heartbeat || need_screen) {
                 break;
             }
             let Some(content) = self.chunk_contents.get(&chunk.chunk_id) else {
@@ -2827,13 +2840,15 @@ impl CapturePipeline {
             };
             let wanted = (need_keyframe && content.picture.is_some())
                 || (need_config && content.video_config)
-                || (need_heartbeat && content.heartbeat);
+                || (need_heartbeat && content.heartbeat)
+                || (need_screen && content.screen_transition);
             if wanted {
                 need_keyframe &= content.picture != Some(VideoPacketKind::Keyframe);
                 if !need_keyframe {
                     need_config &= !content.video_config;
                 }
                 need_heartbeat &= !content.heartbeat;
+                need_screen &= !content.screen_transition;
                 selected.insert(0, chunk.chunk_id.clone());
             }
         }
@@ -4248,7 +4263,12 @@ impl ReplayCollector {
         timeline: &ClockTimeline,
         raw_logs: Vec<RawCapturedLog>,
         params: &SaveJobMaterializeParams,
-    ) -> (Vec<LogRecord>, usize, usize) {
+    ) -> (
+        Vec<LogRecord>,
+        usize,
+        usize,
+        Option<arb_core::analytics::CarriedScreen>,
+    ) {
         let aligned: Vec<LogRecord> = raw_logs
             .into_iter()
             .enumerate()
@@ -4283,6 +4303,19 @@ impl ReplayCollector {
                 }
             })
             .collect();
+        let w = &params.window;
+        let initial = arb_core::analytics::CarriedScreen::before_window(
+            aligned.iter().filter(|log| {
+                params.coverage.as_ref().is_some_and(|coverage| {
+                    coverage.logcat.iter().any(|span| {
+                        span.key == w.boot_id()
+                            && span.contains_span(log.pc_ingest_cont_ns, w.ingest_start_cont_ns())
+                    })
+                })
+            }),
+            w.boot_id(),
+            w.start_boottime_ns(),
+        );
         let part = select_records(aligned, &params.window, &params.policy);
         let unanchored_count = part.unanchored.len();
         let truncated = part.unanchored_truncated_count;
@@ -4300,7 +4333,7 @@ impl ReplayCollector {
             final_logs.push(rec);
             seq += 1;
         }
-        (final_logs, unanchored_count, truncated)
+        (final_logs, unanchored_count, truncated, initial)
     }
 
     fn select_taps(
@@ -4378,7 +4411,7 @@ impl ReplayCollector {
             self.discontinuities,
             &params.window,
         );
-        let (final_logs, unanchored_logs, trunc_logs) =
+        let (final_logs, unanchored_logs, trunc_logs, initial_screen) =
             Self::select_logs(&self.timeline, self.raw_logs, params);
 
         let tap_budget = params.policy.after_logs(&final_logs);
@@ -4412,7 +4445,7 @@ impl ReplayCollector {
         };
         let (log_completeness, dropped_count) =
             saved_log_completeness(self.log_completeness, self.dropped_count, &discontinuities);
-        let streams = build_streams_summary(&StreamSummaryCounts {
+        let mut streams = build_streams_summary(&StreamSummaryCounts {
             carried_in: media.carried_in.clone(),
             frame_count,
             video_status: media.video_status,
@@ -4432,6 +4465,9 @@ impl ReplayCollector {
             av_lead_in_offset_ns: media.av_lead_in_offset_ns,
         });
 
+        if let Some(logcat) = streams.logcat.as_mut() {
+            logcat.initial_screen = initial_screen;
+        }
         let epochs = vec![EpochSpan {
             boot_id: params.window.boot_id().to_owned(),
             start_boottime_ns: params.window.start_boottime_ns(),
@@ -4753,6 +4789,7 @@ fn build_streams_summary(counts: &StreamSummaryCounts) -> StreamsSummary {
             tail_may_be_incomplete,
         }),
         logcat: Some(LogcatStreamMeta {
+            initial_screen: None,
             dropped_count: counts.dropped_count,
             status: if counts.logs_count == 0 {
                 StreamStatus::Absent

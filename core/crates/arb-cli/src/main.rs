@@ -719,14 +719,17 @@ fn parse_save_logs_cmd(args: &[String]) -> Result<CommandSpec, CliError> {
     })
 }
 
-fn png_output_path(raw: &str) -> Result<PathBuf, CliError> {
+fn export_output_path(
+    raw: &str,
+    format: arb_os::rpc::OutputExtension,
+) -> Result<PathBuf, CliError> {
     let path = Path::new(raw);
-    if let Some(details) = arb_os::rpc::png_extension_error(path) {
+    if let Some(details) = format.error(path) {
         return Err(CliError {
             rpc_code: Some(RPC_ERR_INVALID_PARAMS),
             error_code: Some("INVALID_PARAMS".into()),
             details: Some(details),
-            ..CliError::usage(arb_os::rpc::PNG_EXTENSION_HINT)
+            ..CliError::usage(format.hint())
         });
     }
     absolutize_path(path)
@@ -759,7 +762,10 @@ fn parse_screenshot_cmd(args: &[String]) -> Result<CommandSpec, CliError> {
                 i += 2;
             }
             "--out" => {
-                out = Some(png_output_path(require_val(args, i, "--out")?)?);
+                out = Some(export_output_path(
+                    require_val(args, i, "--out")?,
+                    arb_os::rpc::OutputExtension::Png,
+                )?);
                 i += 2;
             }
             "--out-dir" => {
@@ -1305,7 +1311,10 @@ fn parse_share_mp4_cmd(args: &[String]) -> Result<CommandSpec, CliError> {
                 i += 2;
             }
             "--out" => {
-                out = Some(absolutize_path(Path::new(require_val(args, i, "--out")?))?);
+                out = Some(export_output_path(
+                    require_val(args, i, "--out")?,
+                    arb_os::rpc::OutputExtension::Mp4,
+                )?);
                 i += 2;
             }
             "--dest" => {
@@ -1372,7 +1381,7 @@ fn parse_png_cmd(args: &[String]) -> Result<CommandSpec, CliError> {
                 }
                 let raw = require_val(args, i, flag)?;
                 dest = Some(if flag == "--out" {
-                    PngDest::File(png_output_path(raw)?)
+                    PngDest::File(export_output_path(raw, arb_os::rpc::OutputExtension::Png)?)
                 } else {
                     PngDest::Dir(absolutize_path(Path::new(raw))?)
                 });

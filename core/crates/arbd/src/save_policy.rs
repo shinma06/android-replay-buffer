@@ -5,13 +5,25 @@ use arb_core::save_failure::{SaveFailureClass, SaveFailureIoKind, SaveFailureSta
 use arb_storage::catalog::{CatalogSaveJob, parse_utc_timestamp_ns};
 use std::{fs, path::Path};
 
-pub(super) fn probe_output_root(dir: &Path) -> Result<(), DaemonError> {
+pub(super) fn probe_output_root(dir: &Path) -> Result<bool, DaemonError> {
     let result = (|| {
-        fs::create_dir_all(dir)?;
+        let created = if dir.is_dir() {
+            false
+        } else {
+            if let Some(parent) = dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            match fs::create_dir(dir) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => false,
+                Err(e) => return Err(e),
+            }
+        };
         let probe = dir.join(next_id(".arb-probe"));
         let file = fs::File::create_new(&probe)?;
         drop(file);
-        fs::remove_file(probe)
+        fs::remove_file(probe)?;
+        Ok(created)
     })();
     result.map_err(|error| {
         let kind = arb_os::fs::save_failure_io_kind(&error);

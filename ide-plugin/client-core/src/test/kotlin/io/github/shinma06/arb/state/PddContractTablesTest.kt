@@ -54,16 +54,20 @@ class PddContractTablesTest {
         val rows = table("ui-feedback-contract-table.json").rows("silent_success_rows", 6)
         for (row in rows.filter { it.has("warning") }) {
             val code = row["warning"].asString
-            val json = """{"warnings":[{"code":"$code","message":"通知","details":{"burned_tap_count":0}}],"burned_tap_count":0}"""
+            val json = """{"warnings":[{"code":"$code","message":"通知","details":{"burned_tap_count":0}}],"burned_tap_count":0,"burned_physical_tap_count":0,"burned_injected_tap_count":0}"""
             val warnings = when (row["tool"].asString) {
                 "arb_query_logs" -> ProtocolJson.gson.fromJson(json, TimelineLogsResponse::class.java).warnings
                 "arb_export_trim" -> when (row["arguments"].asJsonObject["format"].asString) {
                     "bundle" -> ProtocolJson.gson.fromJson(json, ExportTrimResponse::class.java).run {
                         assertEquals(0, burnedTapCount)
+                        assertEquals(0, burnedPhysicalTapCount)
+                        assertEquals(0, burnedInjectedTapCount)
                         warnings
                     }
                     else -> ProtocolJson.gson.fromJson(json, ExportShareMp4Response::class.java).run {
                         assertEquals(0, burnedTapCount)
+                        assertEquals(0, burnedPhysicalTapCount)
+                        assertEquals(0, burnedInjectedTapCount)
                         warnings
                     }
                 }

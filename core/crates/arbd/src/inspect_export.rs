@@ -209,9 +209,6 @@ pub fn export_share_mp4(
         (params.in_frame_index, params.out_frame_index),
         times,
     )?;
-    let requested_trim =
-        (range.realtime || range.first != 0 || range.last + 1 != src_track.frame_count())
-            .then_some(range);
 
     // Refuse an existing output before any trimmed WORM bundle is committed, so a doomed
     // export never leaves an orphan trimmed bundle in the catalog.
@@ -229,7 +226,7 @@ pub fn export_share_mp4(
         fs::create_dir_all(parent)?;
     }
 
-    let (av_mux_report, burned_tap_count, warnings, trimmed_bundle) = if params.keep_bundle {
+    let (av_mux_report, burned, warnings, trimmed_bundle) = if params.keep_bundle {
         let trim = export_trim(
             ctx,
             source_bundle_dir,
@@ -254,7 +251,10 @@ pub fn export_share_mp4(
             .ok_or_else(|| DaemonError::Internal("共有動画の検証結果がありません".into()))?;
         (
             report,
-            trim.burned_tap_count,
+            DrawnGestures {
+                total: trim.burned_tap_count,
+                injected: trim.burned_injected_tap_count,
+            },
             trim.warnings,
             (Some(trim.bundle_id), Some(trim.bundle_path), trim.warning),
         )
@@ -262,8 +262,8 @@ pub fn export_share_mp4(
         let (report, burned, warnings) = mux_selected_media(
             ctx,
             reader.as_ref(),
-            &source_video,
-            requested_trim,
+            &src_track,
+            range,
             params,
             share_mp4_path,
         )?;
@@ -281,7 +281,9 @@ pub fn export_share_mp4(
     );
 
     Ok(ExportShareMp4Response {
-        burned_tap_count,
+        burned_tap_count: burned.total,
+        burned_physical_tap_count: burned.total - burned.injected,
+        burned_injected_tap_count: burned.injected,
         warnings,
         in_time_ns: Some(range.start),
         out_time_ns: Some(range.end),
@@ -321,39 +323,57 @@ fn share_touch_events(
         .collect()
 }
 
+#[derive(Default)]
+struct DrawnGestures {
+    total: usize,
+    injected: usize,
+}
+
+impl From<arb_media::burn_in::BurnInReport> for DrawnGestures {
+    fn from(report: arb_media::burn_in::BurnInReport) -> Self {
+        Self {
+            total: report.burned_tap_count,
+            injected: report.burned_injected_tap_count,
+        }
+    }
+}
+
 fn mux_selected_media(
     ctx: &ExportContext<'_>,
     reader: &dyn BundleReader,
-    source: &Path,
-    range: Option<crate::trim_range::TrimRange>,
+    track: &Mp4VideoTrack,
+    range: crate::trim_range::TrimRange,
     params: &ExportShareMp4Params,
     output: &Path,
-) -> Result<(arb_media::AvMuxReport, usize, Vec<WarningDetail>), DaemonError> {
+) -> Result<(arb_media::AvMuxReport, DrawnGestures, Vec<WarningDetail>), DaemonError> {
+    let source = track.path();
+    let trimmed = range.realtime || range.first != 0 || range.last + 1 != track.frame_count();
     let summary = reader.manifest_summary();
     let tmp = ctx.data_dir.join("tmp");
     let job = next_id("share");
-    let taps = if params.burn_taps {
-        reader.query_taps(Some(RecordBucket::Main), TimeRange::all(), None)?
+    let (taps, frames, injected) = if params.burn_taps {
+        let taps = reader.query_taps(Some(RecordBucket::Main), TimeRange::all(), None)?;
+        let frames = reader.display_frames()?;
+        let injected = crate::media_engine::injected_burn_events(reader, &frames, track, range)?;
+        (taps, frames, injected)
     } else {
-        Vec::new()
+        Default::default()
     };
-    let mut burned = 0;
-    let video_guard = if range.is_some() || !taps.is_empty() {
+    let mut burned = DrawnGestures::default();
+    let video_guard = if trimmed || !taps.is_empty() || !injected.is_empty() {
         fs::create_dir_all(&tmp)?;
         let guard = TempFileCleanup(tmp.join(format!("{job}.mp4")));
-        let frames = reader.display_frames()?;
-        let window = range
-            .filter(|r| !r.realtime || !taps.is_empty())
-            .map(|r| r.window(&frames))
+        let window = (!taps.is_empty() && (trimmed || !injected.is_empty()))
+            .then(|| range.window(&frames))
             .transpose()?;
-        let mut events = share_touch_events(taps, window.as_ref(), range);
+        let mut events = share_touch_events(taps, window.as_ref(), Some(range));
         let geometry = crate::media_engine::burn_geometry(summary.streams.video.as_ref());
-        if let Some(r) = range.filter(|r| r.realtime) {
-            if events.is_empty() {
-                r.trim_video(source, &guard.0, ctx.backend)?;
-            } else {
-                let cut = TempFileCleanup(tmp.join(format!("{job}-cut.mp4")));
-                r.trim_video(source, &cut.0, ctx.backend)?;
+        if events.is_empty() && injected.is_empty() {
+            range.trim_video(source, &guard.0, ctx.backend)?;
+        } else if range.realtime || !injected.is_empty() {
+            let cut = TempFileCleanup(tmp.join(format!("{job}-cut.mp4")));
+            range.trim_video(source, &cut.0, ctx.backend)?;
+            if !events.is_empty() {
                 let window = window
                     .as_ref()
                     .ok_or_else(|| DaemonError::Internal("missing trim window".into()))?;
@@ -365,42 +385,40 @@ fn mux_selected_media(
                 for event in &mut events {
                     event.rebase_on_clock(&clock);
                 }
-                burned = arb_media::burn_in::burn_in_taps_time_range(
-                    &cut.0,
-                    &guard.0,
-                    &r.sample_boundaries(&Mp4VideoTrack::open(source)?)?,
-                    &events,
-                    geometry,
-                    ctx.backend,
-                )?
-                .burned_tap_count;
             }
-        } else {
-            let (first, last) = range.map_or_else(
-                || Ok::<_, DaemonError>((0, Mp4VideoTrack::open(source)?.frame_count() - 1)),
-                |r| Ok((r.first, r.last)),
+            events.extend(injected);
+            let report = arb_media::burn_in::burn_in_taps_time_range(
+                &cut.0,
+                &guard.0,
+                &range.sample_boundaries(track)?,
+                &events,
+                geometry,
+                ctx.backend,
             )?;
+            burned = report.into();
+        } else {
             let timestamps = frames
                 .iter()
                 .map(|f| frame_boottime_ns(f).unwrap_or(f.pts_device_mono_ns))
                 .collect::<Vec<_>>();
-            burned = burn_in_taps_video(
+            let report = burn_in_taps_video(
                 source,
                 &guard.0,
-                first,
-                last,
+                range.first,
+                range.last,
                 &timestamps,
                 &events,
                 geometry,
                 ctx.backend,
-            )?
-            .burned_tap_count;
+            )?;
+            burned = report.into();
         }
         Some(guard)
     } else {
         None
     };
     let selected = video_guard.as_ref().map_or(source, |g| g.0.as_path());
+    let range = trimmed.then_some(range);
     let audio = range
         .map(|bounds| crate::media_engine::trim_source_audio(reader, bounds, &tmp, &job))
         .transpose()?
@@ -419,7 +437,7 @@ fn mux_selected_media(
                 .map_or(0, |a| a.audio_lead_in_offset_ns),
         ),
     };
-    let warnings = burn_warnings(reader, params.burn_taps.then_some(burned))?;
+    let warnings = burn_warnings(reader, params.burn_taps.then_some(burned.total))?;
     Ok((
         mux_share_mp4(selected, audio_path.as_deref(), offset, output)?,
         burned,
@@ -775,7 +793,8 @@ pub(super) fn burn_warnings(
     let capture = bundle_input_capture(reader, &taps, |_| {})?;
     Ok(vec![WarningDetail {
         code: "no_taps_to_burn".into(),
-        message: "指定範囲に描画できる物理タップ・スワイプがありません。".into(),
+        message: "指定範囲に描画できる物理タップ・スワイプまたは座標付き注入操作がありません。"
+            .into(),
         details: Some(serde_json::Map::from_iter([
             ("burned_tap_count".into(), 0.into()),
             ("input_capture".into(), serde_json::to_value(capture)?),
@@ -3110,6 +3129,7 @@ mod tests {
             mp4_sample_size: 1,
         };
         let span = |start_ns: i64, start_frame: Option<u64>| ScreenSpan {
+            carried_in: false,
             start_ns,
             end_ns: start_ns + 2_000_000_000,
             start_frame_index: start_frame,

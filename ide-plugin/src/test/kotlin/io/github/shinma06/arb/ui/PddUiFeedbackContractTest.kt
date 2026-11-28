@@ -10,6 +10,7 @@ import io.github.shinma06.arb.model.ArbdRpcException
 import io.github.shinma06.arb.model.BundleEntryView
 import io.github.shinma06.arb.model.BundleGcResponse
 import io.github.shinma06.arb.model.DeviceListResponse
+import io.github.shinma06.arb.model.ExportShareMp4Params
 import io.github.shinma06.arb.model.ExportPngParams
 import io.github.shinma06.arb.model.ProtocolJson
 import io.github.shinma06.arb.model.SystemStatusResponse
@@ -107,29 +108,37 @@ class PddUiFeedbackContractTest {
     private fun ok(id: Long, result: String): String = """{"jsonrpc":"2.0","id":$id,"result":$result}"""
 
     @Test
-    fun invalidFramePngPathIsAnOperationErrorAndLeavesTheRpcSessionUsable() {
-        val row = table("ui-feedback-contract-table.json").rows("silent_success_rows")
-            .single { it["tool"].asString == "arb_export_frame_png" }
-        val path = row["arguments"].asJsonObject["output_path"].asString
-        val transport = ScriptTransport { id, method, params ->
-            if (method == "export.png") {
-                assertEquals(path, params["output_path"].asString)
-                val data = JsonObject().apply {
-                    add("error_code", row["error"])
-                    add("details", row["details"])
+    fun invalidExportExtensionsLeaveTheRpcSessionUsable() {
+        val rows = table("ui-feedback-contract-table.json").rows("silent_success_rows")
+            .filter { it["id"].asString in setOf("arb_export_frame_png", "mp4_extension") }
+        for (row in rows) {
+            val path = row["arguments"].asJsonObject["output_path"].asString
+            val mp4 = row["id"].asString == "mp4_extension"
+            val exportMethod = if (mp4) "export.share_mp4" else "export.png"
+            val transport = ScriptTransport { id, method, params ->
+                if (method == exportMethod) {
+                    assertEquals(path, params["output_path"].asString)
+                    val data = JsonObject().apply {
+                        add("error_code", row["error"])
+                        add("details", row["details"])
+                    }
+                    """{"jsonrpc":"2.0","id":$id,"error":{"code":-32602,"message":"拡張子","data":$data}}"""
+                } else {
+                    ok(id, "{}")
                 }
-                """{"jsonrpc":"2.0","id":$id,"error":{"code":-32602,"message":"PNG","data":$data}}"""
-            } else {
-                ok(id, "{}")
             }
-        }
-        ArbdRpcClient(transport).use { rpc ->
-            val failure = assertFailsWith<ArbdRpcException> {
-                rpc.exportPng(ExportPngParams("fixture", 0, path))
+            ArbdRpcClient(transport).use { rpc ->
+                val failure = assertFailsWith<ArbdRpcException> {
+                    if (mp4) {
+                        rpc.exportShareMp4(ExportShareMp4Params("fixture", outputPath = path))
+                    } else {
+                        rpc.exportPng(ExportPngParams("fixture", 0, path))
+                    }
+                }
+                assertEquals(row["error"].asString, failure.details?.errorCode)
+                assertEquals(row["details"], failure.details?.details)
+                assertTrue(rpc.callRaw("system.status").isJsonObject)
             }
-            assertEquals(row["error"].asString, failure.details?.errorCode)
-            assertEquals(row["details"], failure.details?.details)
-            assertTrue(rpc.callRaw("system.status").isJsonObject)
         }
     }
 

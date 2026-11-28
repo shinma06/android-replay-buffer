@@ -71,9 +71,9 @@ pub enum DaemonError {
     /// An explicit capture screenshot cannot be satisfied by live evidence.
     #[error("録画フレームを取得できません（{0}）。source: \"screencap\" を指定してください。")]
     CaptureFrameUnavailable(&'static str),
-    /// An explicit PNG filename has an incompatible extension.
-    #[error("{}", arb_os::rpc::PNG_EXTENSION_HINT)]
-    PngExtension(Value),
+    /// An explicit output filename has an incompatible extension.
+    #[error("{}", .0.hint())]
+    OutputExtension(arb_os::rpc::OutputExtension, Value),
     /// The requested bundle exists but contains no video track.
     #[error("bundle {0} has no video track")]
     NoVideo(String),
@@ -250,7 +250,7 @@ impl DaemonError {
                 Some("SAVE_FAILED"),
                 "保存に必要な内部データが見つかりません。",
             ),
-            Self::PngExtension(_)
+            Self::OutputExtension(..)
             | Self::CaptureFrameUnavailable(_)
             | Self::InvalidParams(_)
             | Self::Selection(_)
@@ -307,7 +307,7 @@ impl DaemonError {
 
     fn diagnostics(&self) -> (Value, Option<String>) {
         let details = match self {
-            Self::PngExtension(details) => return (details.clone(), None),
+            Self::OutputExtension(_, details) => return (details.clone(), None),
             Self::OutputDirUnusable { dest_dir, kind } => {
                 return (
                     json!({"dest_dir":dest_dir,"os_error_kind":kind,"stage":"preflight"}),
@@ -377,7 +377,7 @@ impl DaemonError {
     fn public_message(&self, message: &str) -> String {
         match self {
             Self::CaptureFrameUnavailable(_) => self.to_string(),
-            Self::PngExtension(_) => arb_os::rpc::PNG_EXTENSION_HINT.to_owned(),
+            Self::OutputExtension(format, _) => format.hint().to_owned(),
             // Parameter validation explains the rejected field/type/range to the caller.
             Self::InvalidParams(reason)
                 if !reason.is_empty()

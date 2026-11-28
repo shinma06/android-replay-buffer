@@ -16,7 +16,7 @@
       "/injected_inputs": "/injected_inputs",
       "/injected_inputs_truncated": "/injected_inputs_truncated",
       "/process_events": "/process_events",
-      "/package_filter": "/package_filter",
+      "/bundle_id": "/bundle_id",
       "/warnings": "/warnings"
     }
   },
@@ -38,8 +38,8 @@
   "tools": [
     {
       "name": "arb_jobs",
-      "description": "失敗ジョブは list で確認し、retry・retarget で再保存、不要なら discard で pin を解放。",
-      "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["list","retry","retarget","discard"]},"job_id":{"type":"string","minLength":1},"dest_dir":{"type":"string","minLength":1}},"required":["action"],"additionalProperties":false,"if":{"properties":{"action":{"enum":["retry","retarget","discard"]}}},"then":{"required":["job_id"]}},
+      "description": "全保存ジョブの一覧・再試行・出力先変更・破棄。list は state で絞り込み可。",
+      "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["list","retry","retarget","discard"]},"state":{"enum":["all","failed_retryable","completed","discarded","in_progress"],"default":"all"},"job_id":{"type":"string","minLength":1},"dest_dir":{"type":"string","minLength":1}},"required":["action"],"additionalProperties":false,"if":{"properties":{"action":{"enum":["retry","retarget","discard"]}}},"then":{"required":["job_id"],"not":{"required":["state"]}}},
       "outputType":"Jobs",
       "errorTypes":["ToolError","SaveError"],
       "annotations":{"title":"保存ジョブ管理","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
@@ -283,7 +283,7 @@
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "package": {"description": "パッケージ名（完全一致）。error_log_highlights／noise_candidates を絞り、crashes・process_events・screens・app_logs は全件に matches_package を付与（0 件なら warnings）。", "type": "string"},
+          "package": {"description": "パッケージ名（完全一致）。エラー集約と noise_candidates を絞り、crashes・process_events・screens・app_logs は全件に matches_package を付与（0 件なら warnings）。", "type": "string"},
           "tag": {"description": "タグの部分一致（大小無視）。", "type": "string"},
           "exclude_tags": {"description": "除外タグ（完全一致、大小無視）。", "type": "array", "items": {"type":"string"}},
           "max_error_logs": {"description": "最新 N グループを時系列順で返す。", "maximum": 200, "minimum": 0, "type": "integer", "default": 50},
@@ -375,19 +375,19 @@
         "type": "object",
         "if": {"properties": {"mode": {"const": "tap_crop"}}, "required": ["mode"]},
         "then": {"anyOf": [{"required": ["tap_index"]}, {"required": ["tap_x", "tap_y", "frame_index"]}]},
-        "allOf": [{"if":{"properties":{"mode":{"const":"single"}},"required":["mode"]},"then":{"anyOf":[{"required":["frame_index"]},{"required":["frame_indices"]}]}}]
+        "allOf": [{"if":{"properties":{"mode":{"const":"single"}},"required":["mode"]},"then":{"properties":{"frame_indices":{"maxItems":1}},"anyOf":[{"required":["frame_index"]},{"required":["frame_indices"]}]}}]
       },
       "name": "arb_inspect_frames",
       "outputType": "Inspect",
       "annotations": {"title": "フレームの確認", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "選んだ区間を共有 MP4 またはバンドルに書き出し、output_path を開く。",
+      "description": "区間を MP4／バンドルに書き出す。burn_taps は物理タップと座標付き adbd_command の注入タップ・スワイプを別色で描画。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "burn_taps": {"description": "映像にタップ・スワイプを焼き込みます。", "type": "boolean", "default": false},
+          "burn_taps": {"description": "物理タップと座標付き adbd_command の注入タップ・スワイプを別色で描画。", "type": "boolean", "default": false},
           "dest_dir": {"description": "保存先の親ディレクトリ。", "type": "string"},
           "format": {"description": "共有 MP4 または編集済みバンドル。", "enum": ["share_mp4", "bundle"], "type": "string", "default": "share_mp4"},
           "full_range": {"type":"boolean","description":"範囲を省略して全尺を書き出します。"},
@@ -397,7 +397,7 @@
           "keep_bundle": {"description": "共有 MP4 と編集済みバンドルを dest_dir に保存。", "type": "boolean", "default": false},
           "include_share_mp4": {"description": "編集済みバンドルに共有 MP4 を同梱。format=bundle の既定は true。", "type": "boolean"},
           "out_frame_index": {"minimum": 0, "type": "integer", "description": "最終フレーム（両端含む）。"},
-          "output_path": {"description": "出力パス。", "type": "string"}
+          "output_path": {"description": "共有 MP4 の出力パス。", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
         },
         "type": "object",
         "anyOf": [{"required":["in_frame_index"]},{"required":["out_frame_index"]},{"required":["in_time_ns"]},{"required":["out_time_ns"]},{"required":["full_range"],"properties":{"full_range":{"const":true}}}],
@@ -445,7 +445,7 @@
           "dest_dir": {"type": "string", "description": "保存先の親（管理域外は GC 対象外）。"},
           "drain_timeout_ms": {"type":"integer","minimum":0,"maximum":5000,"default":500,"description":"保存境界の待ち時間（ms）。"},
           "max_errors": {"type": "integer", "description": "最新 N グループを時系列順で返す。", "minimum": 1, "maximum": 200, "default": 20},
-          "package": {"description": "パッケージ名（完全一致）。error_log_highlights／noise_candidates を絞り、crashes・process_events・screens・app_logs は全件に matches_package を付与（0 件なら warnings）。", "type": "string"},
+          "package": {"description": "パッケージ名（完全一致）。エラー集約と noise_candidates を絞り、crashes・process_events・screens・app_logs は全件に matches_package を付与（0 件なら warnings）。", "type": "string"},
           "tag": {"description": "タグの部分一致（大小無視）。", "type": "string"},
           "exclude_tags": {"description": "除外タグ（完全一致、大小無視）。", "type": "array", "items": {"type":"string"}},
           "include_key_frame_links": {"type": "boolean", "description": "画面遷移の先頭フレームもリンク。", "default": true},
@@ -1030,6 +1030,7 @@
       "properties": {
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}},
         "burned_tap_count": {"$ref": "#/$defs/UInt"},
+        "burned_physical_tap_count": {"$ref":"#/$defs/UInt"}, "burned_injected_tap_count": {"$ref":"#/$defs/UInt"},
         "output_path": {"type": "string"},
         "resource_links": {"$ref": "#/$defs/ResourceLinks"},
         "info_codes": {"$ref": "#/$defs/Strings"},
@@ -1064,6 +1065,7 @@
       "properties": {
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}},
         "burned_tap_count": {"$ref": "#/$defs/UInt"},
+        "burned_physical_tap_count": {"$ref":"#/$defs/UInt"}, "burned_injected_tap_count": {"$ref":"#/$defs/UInt"},
         "output_path": {"type": "string"},
         "resource_links": {"$ref": "#/$defs/ResourceLinks"},
         "info_codes": {"$ref": "#/$defs/Strings"},
@@ -1185,7 +1187,7 @@
     "InspectFramesMode": {"enum": ["contact_sheet", "single", "tap_crop"]},
     "Investigation": {
       "type": "object",
-      "properties": {"taps":{"type":"array","items":{"$ref":"#/$defs/OverviewTapItem"}},
+      "properties": {"bundle_id":{"type":"string"},"taps":{"type":"array","items":{"$ref":"#/$defs/OverviewTapItem"}},
         "injected_inputs":{"type":"array","items":{"$ref":"#/$defs/InjectedInput"}}, "injected_inputs_truncated":{"type":"boolean"},"input_capture":{"$ref":"#/$defs/InputCapture"},
         "carried_in": {"$ref":"#/$defs/CarriedIn"},
         "resource_links": {"$ref":"#/$defs/ResourceLinks"},
@@ -1200,7 +1202,7 @@
         "noise_candidates": {"$ref": "#/$defs/NoiseCandidates"},
         "memo": {"type": ["string", "null"]}
       },
-      "required": ["input_capture","carried_in", "resource_links", "save", "summary", "screens", "crashes", "process_events", "package_filter", "warnings", "error_logs", "noise_candidates", "memo"],
+      "required": ["bundle_id","input_capture","carried_in", "resource_links", "save", "summary", "screens", "crashes", "process_events", "package_filter", "warnings", "error_logs", "noise_candidates", "memo"],
       "additionalProperties": false
     },
     "ListedBundle": {
@@ -1553,7 +1555,7 @@
           "type": "object",
           "properties": {
             "package": {"type": "string"},
-            "applied_to": {"type": "array", "items": {"enum": ["error_log_highlights", "noise_candidates"]}},
+            "applied_to": {"type": "array", "items": {"enum": ["error_log_highlights", "error_logs", "noise_candidates"]}},
             "annotated": {"type": "array", "items": {"enum": ["crashes", "process_events", "screens", "taps", "app_logs"]}},
             "matched_logs": {"$ref":"#/$defs/UInt"},
             "matched_error_logs": {"$ref":"#/$defs/UInt"},
@@ -1572,6 +1574,7 @@
     "ScreenSpan": {
       "type": "object",
       "properties": {
+        "carried_in": {"type":"boolean"},
         "start_ns": {"type": "integer","description":"端末 boottime ns。"},
         "end_ns": {"type": "integer","description":"端末 boottime ns。"},
         "start_frame_index": {"$ref":"#/$defs/UIntOrNull"},
@@ -1885,7 +1888,8 @@
     "ToolError": {"allOf":[{"$ref":"#/$defs/ErrorFields"}],"unevaluatedProperties":false},
     "InvestigationError": {
       "allOf":[{"$ref":"#/$defs/ErrorFields"}],
-      "properties":{"save":{"$ref":"#/$defs/SaveOutcomeResponse"}},
+      "properties":{"save":{"$ref":"#/$defs/SaveOutcomeResponse"},"bundle_id":{"type":"string"}},
+      "dependentRequired":{"save":["bundle_id"]},
       "unevaluatedProperties":false
     },
     "ErrorFields": {

@@ -18,6 +18,11 @@
     "reaped_lease_ids": "期限切れLease解放="
   },
   "silent_success_rows": [
+    {"id": "mp4_extension", "tool": "arb_export_trim", "arguments": {"output_path": "wrong.mov", "full_range": true}, "error": "INVALID_PARAMS", "details": {"field": "output_path", "allowed_extensions": [".mp4"], "got": ".mov"}},
+    {"id": "single_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [0, 1], "frame_index": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
+    {"id": "crop_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "tap_crop", "frame_indices": [0], "frame_index": 1, "tap_x": 1, "tap_y": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
+    {"id": "empty_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [], "frame_index": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
+    {"id": "single_multiple", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [0, 1]}, "error": "INVALID_PARAMS", "details": {"field": "frame_indices", "maxItems": 1, "got": 2}},
     {"id": "single", "tool": "arb_inspect_frames", "arguments": {"mode": "single"}, "error": "INVALID_PARAMS", "details": {"field": "frame_index", "one_of_required": ["frame_index", "frame_indices"]}, "warning": "frame_index_defaulted"},
     {"id": "tap_crop", "tool": "arb_inspect_frames", "arguments": {"mode": "tap_crop", "tap_x": 1, "tap_y": 1}, "error": "INVALID_PARAMS", "details": {"field": "frame_index", "one_of_required": ["frame_index"]}, "warning": "frame_index_defaulted"},
     {"id": "sample", "tool": "arb_inspect_frames", "arguments": {"mode": "contact_sheet", "start_frame": 0, "end_frame": 4, "max_tiles": 2}, "warning": "contact_sheet_sampled"},

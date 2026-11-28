@@ -1151,7 +1151,7 @@ class ArbToolWindowController(
             return if (parts.isEmpty()) {
                 "ゴミ箱に削除対象はありませんでした"
             } else {
-                "ゴミ箱整理完了: ${parts.joinToString(", ")}"
+                listOfNotNull("ゴミ箱整理完了: ${parts.joinToString(", ")}", gc.hint).joinToString(" ")
             }
         }
 

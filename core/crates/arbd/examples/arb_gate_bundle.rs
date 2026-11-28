@@ -358,6 +358,7 @@ fn streams_summary(frames: u64) -> StreamsSummary {
             tail_may_be_incomplete: false,
         }),
         logcat: Some(LogcatStreamMeta {
+            initial_screen: None,
             dropped_count: None,
             status: StreamStatus::Present,
             completeness: LogCompleteness::VerifiedNoOverflow,

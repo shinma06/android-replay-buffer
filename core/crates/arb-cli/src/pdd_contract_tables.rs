@@ -135,6 +135,8 @@ fn silent_success_rows_validate_cli_png_paths_before_rpc() {
         let path = row["arguments"]["output_path"].as_str().unwrap().to_owned();
         let mut args = if row["tool"] == "arb_screenshot" {
             vec!["screenshot", "--out"]
+        } else if row["tool"] == "arb_export_trim" {
+            vec!["share-mp4", "fixture", "--out"]
         } else {
             vec!["export-png", "fixture", "--frame", "0", "--out"]
         }
@@ -145,7 +147,13 @@ fn silent_success_rows_validate_cli_png_paths_before_rpc() {
         let err = crate::parse_args(&args).unwrap_err();
         assert_eq!(err.details.as_ref(), Some(&row["details"]));
         assert_eq!(err.error_code.as_deref(), row["error"].as_str());
-        *args.last_mut().unwrap() = "frame.PNG".into();
+        *args.last_mut().unwrap() = format!(
+            "frame{}",
+            row["details"]["allowed_extensions"][0]
+                .as_str()
+                .unwrap()
+                .to_uppercase()
+        );
         assert!(crate::parse_args(&args).is_ok());
     }
 }

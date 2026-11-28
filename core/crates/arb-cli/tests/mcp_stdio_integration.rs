@@ -281,6 +281,7 @@ fn seed_bundle_with_events(
                 tail_may_be_incomplete: false,
             }),
             logcat: Some(LogcatStreamMeta {
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,

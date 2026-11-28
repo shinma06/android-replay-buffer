@@ -71,7 +71,10 @@ impl McpServer {
         let preview = *params.entry("dry_run").or_insert(Value::Bool(true)) == true;
         let mut resp = self.call_daemon("bundle.gc", &Value::Object(params))?;
         if preview {
-            resp["hint"] = json!("候補と解放見込みを確認後、dry_run: false で実行してください。");
+            let guidance = resp["hint"].as_str().unwrap_or_default();
+            resp["hint"] = json!(format!(
+                "候補と解放見込みを確認後、dry_run: false で実行してください。{guidance}"
+            ));
         }
         Ok(ToolOutput::new(resp))
     }

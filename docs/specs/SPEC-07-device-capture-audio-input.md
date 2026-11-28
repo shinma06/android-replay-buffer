@@ -55,6 +55,8 @@ ADB の通常接続で映像・ログ・入力を取得し、root・対象アプ
 
 [観測制約 / TCB-08] `adb shell input tap` は Android Framework へ注入する。エミュレータの `emu event mouse` で位置を試すときは画面内座標を指定する。カーネル入力デバイスから `getevent` が受け取った操作だけがこの記録の対象で、注入で UI が変化してもタップ件数が増える保証はない。実機の物理タッチやエミュレータ画面の入力を使い、イベントの有無と描画位置を別々に照合する。
 
+座標と時刻が確定した adbd の tap・swipe・draganddrop 要求は共有動画で水色に描き、物理タップの黄色と区別する。
+
 ## ログ・クラッシュ・画面遷移 [実装済み]
 
 - 端末でのログ読取時刻とログヘッダの時刻を区別する。logcat 統計から欠落を裏付けられないときの完全性は `unverified`。ドロップを検知した場合や境界ドレインのタイムアウトは保存結果・マニフェストの証拠を参照する。[ワイヤ](../../core/crates/arb-adb/src/wire.rs)・[保存の証跡](SPEC-02-time-selection-bundle.md)
@@ -62,7 +64,7 @@ ADB の通常接続で映像・ログ・入力を取得し、root・対象アプ
 - 同じ boot・logd ヘッダー時刻・送信 PID/TID・ペイロードの再配信は、pin とカタログに共通のジョブ ID で重複を防ぐ。待機時に終了しても初期窓の params を使って回復できる。[TCB 台帳](../proofs/tcb-axioms.md)
 - クラッシュのスタック（`stack_top`・`first_app_frame`・`caused_by`）は、クラッシュした PID 自身が書いた `AndroidRuntime` の `FATAL EXCEPTION` ブロック（同じ boot・前後 64 行・±2 秒）からだけ読取時に導く。別 PID の行やアプリ ID と一致しない Java パッケージの行をアプリ行として作らない。[抽出](../../core/crates/arb-core/src/analytics/crash_detail.rs)
 - クラッシュ以外のプロセス終了は、logd が付けた UID でシステムの記録だけを採る。`ActivityManager` のテキストは UID 0 か 1000、`lowmemorykiller`／`lmkd` はそれに加えて lmkd の UID 1069、events の `am_kill`・`am_proc_died`・`am_anr` は UID 0・1000 または未報告。アプリ UID（10xxx）の同名ログは採らない。`Force stopping <pkg>` と後続 16 行以内の `Killing … stop <pkg>`（`am_kill` を含む）は 1 件の `force_stop` に統合し最初の PID を採る。統合した kill と同じ PID・boot の ±5 秒以内の後続の kill 報告（16 行より後の `am_kill` など）も同じ kill として数えない。同じ種類・PID の重複報告（`am_kill` と `Killing`、`am_anr` と `ANR in` など）は ±5 秒で 1 件にする。クラッシュまたは kill（force-stop に統合した全プロセスの kill を含む）と同じ PID・boot の ±5 秒以内の `died` はその結果として出さない。ANR はプロセスを終了させないので、この抑止の原因に数えない。LMK の理由（単語としての `lmk`・`lmkd`・`lowmemorykiller`・low memory。`.`／`/` を含むパッケージ名やコンポーネント名の中の部分一致は数えない）の kill は `lmk_kill`、それ以外は `killed`。書式の API 差は TCB-23。[共有表](crash-detail-table.json)
-- `am_*`／`wm_*` などのライフサイクルイベントから前面アプリと画面遷移帯を構築する。アプリが付けた同名テキストを無条件に信頼してはならない。前面／クラッシュ等に対応づけられるログはパッケージ別に抽出する。実ファイルは `app-logs/<安全な名前>.log`。大小文字を無視する FS でも衝突を解消し、Windows 予約名を回避する。古い VER・型コメントの `.jsonl` 表記から拡張子を推定せず、マニフェストの相対パスを使う。[帰属・ファイル名決定](../../core/crates/arb-core/src/analytics.rs)・[保存処理](../../core/crates/arb-storage/src/bundle_io.rs)
+- `am_*`／`wm_*` などのライフサイクルイベントから前面アプリと画面遷移帯を構築する。アプリが付けた同名テキストを無条件に信頼してはならない。同一 boot で窓の直前に観測した前面画面は、ログの時刻と件数を保ったまま画面区間の初期値に使い、`carried_in: true` を付ける。前面の証拠がない場合は初期画面を空にする。前面／クラッシュ等に対応づけられるログはパッケージ別に抽出する。実ファイルは `app-logs/<安全な名前>.log`。大小文字を無視する FS でも衝突を解消し、Windows 予約名を回避する。古い VER・型コメントの `.jsonl` 表記から拡張子を推定せず、マニフェストの相対パスを使う。[帰属・ファイル名決定](../../core/crates/arb-core/src/analytics.rs)・[保存処理](../../core/crates/arb-storage/src/bundle_io.rs)
 
 ## 仕様 vs バグ
 

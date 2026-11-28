@@ -608,6 +608,53 @@ fn carried_in_frame_shares_one_media_origin_across_layers() {
     assert_eq!(window.end_boottime_ns(), 25 * SEC - 1);
 }
 
+#[test]
+fn round4_saved_window_carries_settings_until_launcher_resumes() {
+    let tmp = TempDir::new().unwrap();
+    let mut cap = pipeline(&tmp);
+    let transition = |t, component: &str| {
+        let mut event = log_row(t, "");
+        if let CaptureEvent::LogRecord { payload, .. } = &mut event {
+            payload.uid = 1000;
+            payload.payload = format!("\x04wm_set_resumed_activity\0[0,{component},realStartActivityLocked - onActivityStateChanged]\0").into_bytes();
+        }
+        event
+    };
+    beacons(&mut cap, 0, 900_000_000);
+    cap.ingest_event(transition(SEC, "com.android.settings/.Settings"))
+        .unwrap();
+    beacons(&mut cap, 1_100_000_000, 9_800_000_000);
+    frames(&mut cap, 10 * SEC, 8, 32);
+    cap.ingest_event(transition(
+        10 * SEC + 160_000_000,
+        "com.android.launcher/.Launcher",
+    ))
+    .unwrap();
+    beacons(&mut cap, 10_300_000_000, 40 * SEC);
+    let (outcome, _) = save(&mut cap, &tmp, "screen", 30, SaveMode::Full, Ledger::Keep);
+    let path = outcome.bundle_path.unwrap();
+    let reader = arb_storage::bundle_io::open_bundle(&path).unwrap();
+    let spans = serde_json::to_value(reader.screens().unwrap()).unwrap();
+    assert_eq!(spans[0]["package_name"], "com.android.settings");
+    assert_eq!(spans[0]["carried_in"], true);
+    assert_eq!(spans[0]["start_frame_index"], 0);
+    assert_eq!(spans[0]["end_frame_index"], 3);
+    assert_eq!(spans[1]["package_name"], "com.android.launcher");
+    assert_eq!(spans[1]["start_frame_index"], 4);
+    let catalog = Catalog::open(tmp.path().join("screen-cat"), tmp.path().join("screen")).unwrap();
+    let query=serde_json::from_value(serde_json::json!({"bundle_id":"screen","mode":"contact_sheet","frame_indices":[0,3,4,7],"metadata_only":true})).unwrap();
+    let frames = crate::inspect_export::inspect_metadata(&catalog, &path, None, &query).unwrap();
+    let expected = [
+        "com.android.settings",
+        "com.android.settings",
+        "com.android.launcher",
+        "com.android.launcher",
+    ];
+    for (frame, package) in frames["frames"].as_array().unwrap().iter().zip(expected) {
+        assert_eq!(frame["screen"]["package_name"], package);
+    }
+}
+
 /// Without carry-in evidence, a log before the first displayed frame is not attributed to it.
 #[test]
 fn log_before_the_first_displayed_frame_has_no_frame() {

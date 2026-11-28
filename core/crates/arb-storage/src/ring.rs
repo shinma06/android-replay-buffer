@@ -115,6 +115,9 @@ pub struct CaptureChunkInfo {
     pub has_audio_config: bool,
     /// The chunk contains a clock or device anchor.
     pub has_anchor: bool,
+    /// Contains an authenticated foreground activity transition.
+    #[serde(default)]
+    pub has_screen_transition: bool,
     /// Last known Android boot and paired heartbeat (device boottime, host continuous).
     pub heartbeat: Option<(String, i64, i64)>,
     /// Last known video dimensions.

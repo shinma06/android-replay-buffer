@@ -397,6 +397,7 @@ fn rich_draft(work_tmp: &Path, bundle_id: &str, with_audio: bool) -> V2BundleDra
             }),
             audio: audio_meta,
             logcat: Some(LogcatStreamMeta {
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,
@@ -1237,6 +1238,7 @@ fn t6a_bundle_display_size_scales_taps_and_exposes_epoch_frame_ranges() {
             }),
             audio: None,
             logcat: Some(LogcatStreamMeta {
+                initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,
                 completeness: LogCompleteness::VerifiedNoOverflow,

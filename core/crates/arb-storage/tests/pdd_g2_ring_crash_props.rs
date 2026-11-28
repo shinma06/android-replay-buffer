@@ -123,6 +123,7 @@ fn info(boot: i64, cont: i64) -> CaptureChunkInfo {
         has_video_config: true,
         has_audio: false,
         has_audio_config: false,
+        has_screen_transition: false,
         has_anchor: false,
         heartbeat: None,
         video_size: (16, 16),

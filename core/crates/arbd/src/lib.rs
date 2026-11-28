@@ -1374,7 +1374,7 @@ impl DaemonState {
                 "drain_timeout_ms は 0～5000 ミリ秒で指定してください".into(),
             ));
         }
-        let dest_dir = self.resolve_output_dir(
+        let (dest_dir, created) = self.resolve_output_dir(
             dest_dir.as_deref(),
             user_cfg.output_dir_override.as_deref(),
             self.catalog.managed_bundles_root(),
@@ -1411,7 +1411,15 @@ impl DaemonState {
             )?
         };
 
-        self.finish_pinned_save(pending, policy, trigger_kind)
+        let mut result = self.finish_pinned_save(pending, policy, trigger_kind)?;
+        if created && result.bundle_id.is_some() {
+            result
+                .evidence
+                .info_codes
+                .get_or_insert_with(Vec::new)
+                .push("created_dest_dir".into());
+        }
+        Ok(result)
     }
 
     fn finish_pinned_save(
@@ -1459,8 +1467,11 @@ impl DaemonState {
                     "pass either output_path or output_dir, not both".to_owned(),
                 ));
             }
-            if let Some(details) = arb_os::rpc::png_extension_error(path) {
-                return Err(DaemonError::PngExtension(details));
+            if let Some(details) = arb_os::rpc::OutputExtension::Png.error(path) {
+                return Err(DaemonError::OutputExtension(
+                    arb_os::rpc::OutputExtension::Png,
+                    details,
+                ));
             }
             self.validate_output_location(path, "output_path", source_bundle)?;
             self.reject_data_dir_state_file(path, "output_path")?;
@@ -1648,7 +1659,7 @@ impl DaemonState {
 
     fn handle_save_retarget(&self, params: Value) -> Result<Value, DaemonError> {
         let parsed: SaveRetargetParams = parse_params(params)?;
-        let dest = self.resolve_output_dir(
+        let (dest, _) = self.resolve_output_dir(
             parsed.dest_dir.as_deref(),
             None,
             self.catalog.managed_bundles_root(),
@@ -1855,6 +1866,7 @@ impl DaemonState {
             .collect()
         });
         Ok(serde_json::to_value(BundleGcResponse {
+            hint: report.skipped_external.then(||"管理域外のバンドルは GC 対象外です。削除するにはファイルを手動削除した上で arb-cli bundles forget <id> でカタログから除外してください。".into()),
             dry_run: parsed.dry_run,
             preview: report.preview,
             counts,
@@ -2069,7 +2081,7 @@ impl DaemonState {
         configured: Option<&Path>,
         fallback: &Path,
         source: Option<&Path>,
-    ) -> Result<PathBuf, DaemonError> {
+    ) -> Result<(PathBuf, bool), DaemonError> {
         if let Some((dir, name)) = explicit
             .map(|p| (p, "dest_dir"))
             .or_else(|| configured.map(|p| (p, "output_dir_override")))
@@ -2089,21 +2101,28 @@ impl DaemonState {
                     }
                     other => other,
                 })?;
-            if dir != self.catalog.managed_bundles_root() {
-                save_policy::probe_output_root(dir)?;
-            }
-            Ok(dir.to_path_buf())
+            let created =
+                dir != self.catalog.managed_bundles_root() && save_policy::probe_output_root(dir)?;
+            Ok((dir.to_path_buf(), created))
         } else {
-            Ok(fallback.to_path_buf())
+            Ok((fallback.to_path_buf(), false))
         }
     }
 
     fn handle_export_trim(&self, params: Value) -> Result<Value, DaemonError> {
         let parsed: ExportTrimParams = parse_params(params)?;
+        let format = arb_os::rpc::OutputExtension::Mp4;
+        if let Some(details) = parsed
+            .share_output_path
+            .as_deref()
+            .and_then(|p| format.error(p))
+        {
+            return Err(DaemonError::OutputExtension(format, details));
+        }
         trim_range::time_pair(parsed.in_time_ns, parsed.out_time_ns)?;
         let (path, existing) = self.resolve_bundle_path(&parsed.bundle_id_or_path)?;
         let user_cfg = self.lock(&self.user_config, "user config")?.clone();
-        let dest_parent = self.resolve_output_dir(
+        let (dest_parent, _) = self.resolve_output_dir(
             parsed.dest_dir.as_deref(),
             user_cfg.output_dir_override.as_deref(),
             self.catalog.managed_bundles_root(),
@@ -2173,6 +2192,10 @@ impl DaemonState {
 
     fn handle_export_share_mp4(&self, params: Value) -> Result<Value, DaemonError> {
         let parsed: ExportShareMp4Params = parse_params(params)?;
+        let format = arb_os::rpc::OutputExtension::Mp4;
+        if let Some(details) = parsed.output_path.as_deref().and_then(|p| format.error(p)) {
+            return Err(DaemonError::OutputExtension(format, details));
+        }
         trim_range::time_pair(parsed.in_time_ns, parsed.out_time_ns)?;
         let (path, existing) = self.resolve_bundle_path(&parsed.bundle_id)?;
         let user_cfg = self.lock(&self.user_config, "user config")?.clone();
@@ -2184,6 +2207,7 @@ impl DaemonState {
                 self.catalog.managed_bundles_root(),
                 Some(&path),
             )?
+            .0
         } else {
             self.catalog.managed_bundles_root().to_owned()
         };
@@ -2192,7 +2216,7 @@ impl DaemonState {
             self.reject_data_dir_state_file(explicit, "output_path")?;
             explicit.clone()
         } else {
-            let base_dir = self.resolve_output_dir(
+            let (base_dir, _) = self.resolve_output_dir(
                 parsed.dest_dir.as_deref(),
                 user_cfg.output_dir_override.as_deref(),
                 &std::path::absolute(self.paths.data_dir.join("exports"))?,

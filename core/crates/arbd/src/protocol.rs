@@ -964,6 +964,9 @@ pub struct BundleGcFailure {
 /// Response payload for `bundle.gc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleGcResponse {
+    /// Recovery guidance when GC protects an external bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// True for a read-only plan.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
@@ -1299,9 +1302,15 @@ pub struct ExportTrimResponse {
     /// Nonfatal details about the requested operation.
     #[serde(default)]
     pub warnings: Vec<WarningDetail>,
-    /// Distinct physical gestures rasterized in the exported video.
+    /// Distinct gestures rasterized in the exported video.
     #[serde(default)]
     pub burned_tap_count: usize,
+    /// Physical getevent gestures drawn at least once.
+    #[serde(default)]
+    pub burned_physical_tap_count: usize,
+    /// Coordinate-bearing adbd commands drawn at least once.
+    #[serde(default)]
+    pub burned_injected_tap_count: usize,
     /// Inclusive start on the bundle media clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_time_ns: Option<u64>,
@@ -1576,9 +1585,15 @@ pub struct ExportShareMp4Response {
     /// Nonfatal details about the requested operation.
     #[serde(default)]
     pub warnings: Vec<WarningDetail>,
-    /// Distinct physical gestures rasterized in the exported video.
+    /// Distinct gestures rasterized in the exported video.
     #[serde(default)]
     pub burned_tap_count: usize,
+    /// Physical getevent gestures drawn at least once.
+    #[serde(default)]
+    pub burned_physical_tap_count: usize,
+    /// Coordinate-bearing adbd commands drawn at least once.
+    #[serde(default)]
+    pub burned_injected_tap_count: usize,
     /// Inclusive start on the bundle media clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_time_ns: Option<u64>,
