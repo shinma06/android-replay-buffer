@@ -206,35 +206,19 @@ fn library_summary(tool: &str, b: &Value) -> String {
             text(&b["disk_state"])
         ),
         "arb_gc_bundles" => {
-            if b["dry_run"] == true {
-                let p = &b["preview"];
-                format!(
-                    "GC preview: {} candidate(s), ~{} B reclaimable, {} unmanaged, {} legacy. Run with dry_run:false to delete.",
-                    len(&p["candidate_bundle_ids"]),
-                    num(&p["estimated_reclaim_bytes"]),
-                    len(&p["unmanaged_bundle_ids"]),
-                    len(&p["legacy_bundle_ids"])
-                )
+            let mode = if b["dry_run"] == true {
+                "GC preview (run dry_run:false to delete)"
             } else {
-                format!(
-                    "GC: purged={}, in_grace={}, leased={}, active_job={}, unmanaged_or_legacy={}, failed={}.",
-                    len(&b["purged_bundle_ids"]),
-                    len(&b["skipped_in_grace_bundle_ids"]),
-                    len(&b["skipped_leased_bundle_ids"]),
-                    len(&b["skipped_active_job_bundle_ids"]),
-                    len(&b["skipped_unmanaged_or_legacy_bundle_ids"]),
-                    len(&b["failed"])
-                )
-            }
+                "GC"
+            };
+            let mut nonempty = buckets(&b["preview"]);
+            nonempty.extend(buckets(b));
+            let reclaim = b["preview"]["estimated_reclaim_bytes"]
+                .as_u64()
+                .map_or_else(String::new, |n| format!(", ~{n} B reclaimable"));
+            format!("{mode}: {}{reclaim}.", join_buckets(&nonempty))
         }
-        "arb_forget_bundle" => format!(
-            "Forgot {} bundle(s); skipped present={}, storage_unavailable={}, leased={}, active_job={}.",
-            len(&b["forgotten_bundle_ids"]),
-            len(&b["skipped_present_bundle_ids"]),
-            len(&b["skipped_storage_unavailable_bundle_ids"]),
-            len(&b["skipped_leased_bundle_ids"]),
-            len(&b["skipped_active_job_bundle_ids"])
-        ),
+        "arb_forget_bundle" => format!("Forget: {}.", join_buckets(&buckets(b))),
         other => evidence_summary(other, b),
     }
 }
@@ -304,11 +288,36 @@ fn evidence_summary(tool: &str, b: &Value) -> String {
     }
 }
 
+/// The saved span: the longer of the video and log durations (a logs-only save has 0 ms video).
 fn duration_ms(save: &Value) -> String {
-    save["actual_video_duration_ms"]
-        .as_u64()
-        .or_else(|| save["actual_log_duration_ms"].as_u64())
+    let video = save["actual_video_duration_ms"].as_u64();
+    let logs = save["actual_log_duration_ms"].as_u64();
+    video
+        .max(logs)
         .map_or_else(|| "?".to_owned(), |n| n.to_string())
+}
+
+/// Every nonempty result bucket (an array of IDs or failures) with its count, in key order.
+fn buckets(v: &Value) -> Vec<(String, usize)> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let n = value.as_array()?.len();
+            (n > 0).then(|| (key.trim_end_matches("_ids").to_owned(), n))
+        })
+        .collect()
+}
+
+fn join_buckets(buckets: &[(String, usize)]) -> String {
+    if buckets.is_empty() {
+        return "nothing to do".to_owned();
+    }
+    buckets
+        .iter()
+        .map(|(name, n)| format!("{name}={n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn save(b: &Value) -> String {
@@ -397,6 +406,16 @@ mod tests {
         assert_eq!(
             summarize_tool_result("arb_timeline_overview", &overview),
             "Timeline b1: 90 frames, 1 crashes, 0 process_events, 2 screens, 1 taps, 0 injected, 3 error groups (warnings=0). See structuredContent."
+        );
+        let gc = json!({"dry_run":true,"preview":{"candidate_bundle_ids":[],"missing_bundle_ids":[],"legacy_bundle_ids":[],"unmanaged_bundle_ids":[],"expired_lease_ids":["l1"],"estimated_reclaim_bytes":0},"purged_bundle_ids":[],"skipped_leased_bundle_ids":["b1","b2"],"skipped_active_job_bundle_ids":[],"skipped_unmanaged_or_legacy_bundle_ids":[],"skipped_in_grace_bundle_ids":["b3"],"failed":[],"reaped_lease_ids":[]});
+        assert_eq!(
+            summarize_tool_result("arb_gc_bundles", &gc),
+            "GC preview (run dry_run:false to delete): expired_lease=1, skipped_in_grace_bundle=1, skipped_leased_bundle=2, ~0 B reclaimable. See structuredContent."
+        );
+        let logs_only = json!({"bundle_id":"b2","actual_video_duration_ms":0,"actual_log_duration_ms":60000,"video_frame_count":0,"log_count":12,"warnings":[]});
+        assert_eq!(
+            summarize_tool_result("arb_save", &logs_only),
+            "Saved b2 (60000ms, frames=0, logs=12, warnings=0). See structuredContent."
         );
         let error = json!({"error_code":"BUNDLE_NOT_FOUND","message":"Bundle not found.","hint":"Check the bundle ID."});
         assert_eq!(

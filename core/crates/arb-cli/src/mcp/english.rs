@@ -275,6 +275,14 @@ fn is_record_data(key: &str) -> bool {
         "logs"
             | "message_preview"
             | "app_logs"
+            | "process_events"
+            | "crashes"
+            | "screens"
+            | "taps"
+            | "injected_inputs"
+            | "error_logs"
+            | "error_log_highlights"
+            | "noise_candidates"
             | "memo"
             | "note"
             | "details"
@@ -305,8 +313,6 @@ fn free_text(key: &str) -> Option<&'static str> {
         "audio_reason" => "Audio is unavailable; see audio_cause.",
         "last_error" => "The last attempt failed; see failure_class and recommended_action.",
         "fallback_reason" => "The live frame was unavailable; a fallback source was used.",
-        "reason" => "See the status and details fields.",
-        "statusMessage" => "See status.",
         _ => return None,
     })
 }
@@ -345,7 +351,8 @@ mod tests {
             "note": "調査メモ",
             "logs": [{"message":"端末ログ本文"}],
             "package_filter": null,
-            "nested": [{"code":"package_not_seen","message":"パッケージ","details":{"package":"com.example"}}]
+            "nested": [{"code":"package_not_seen","message":"パッケージ","details":{"package":"com.example"}}],
+            "process_events": [{"reason":"記録された理由","hint":"記録"}]
         });
         project(&mut body);
         assert_eq!(
@@ -362,6 +369,8 @@ mod tests {
         assert_eq!(body["warning_details"][0]["details"]["note"], "日本語");
         assert_eq!(body["note"], "調査メモ");
         assert_eq!(body["logs"][0]["message"], "端末ログ本文");
+        assert_eq!(body["process_events"][0]["reason"], "記録された理由");
+        assert_eq!(body["process_events"][0]["hint"], "記録");
         assert!(
             body["nested"][0]["message"]
                 .as_str()

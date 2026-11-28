@@ -510,9 +510,23 @@ class McpClient:
 JAPANESE_SCRIPT = re.compile("[\u3040-\u30ff\u4e00-\u9fff]")
 
 
-def concise_summary(text: str) -> bool:
-    """`content[0].text` on MCP `2025-06-18`+: a short English line, never the JSON body again."""
-    if not text.strip() or len(text.encode()) > 480 or len(text.splitlines()) > 2 or JAPANESE_SCRIPT.search(text):
+def _strings(node: Any) -> list[str]:
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, dict):
+        return [s for child in node.values() for s in _strings(child)]
+    if isinstance(node, list):
+        return [s for child in node for s in _strings(child)]
+    return []
+
+
+def concise_summary(text: str, body: Any = None) -> bool:
+    """`content[0].text` on MCP `2025-06-18`+: a short English line, never the JSON body again.
+    String values echoed from `body` (paths, IDs) may contain Japanese and are not judged."""
+    generated = text
+    for value in sorted(filter(None, _strings(body)), key=len, reverse=True):
+        generated = generated.replace(value, "")
+    if not text.strip() or len(text.encode()) > 480 or len(text.splitlines()) > 2 or JAPANESE_SCRIPT.search(generated):
         return False
     try:
         json.loads(text)
@@ -527,7 +541,7 @@ def tool_text(response: dict[str, Any]) -> Any:
     result = response["result"]
     text = result["content"][0]["text"]
     if "structuredContent" in result:
-        if not concise_summary(text):
+        if not concise_summary(text, result["structuredContent"]):
             raise AssertionError(f"content[0].text is not a concise summary: {text[:120]!r}")
         return result["structuredContent"]
     return json.loads(text)
@@ -1060,7 +1074,7 @@ def section_mcp(report: Report, ctx: dict[str, Any], iso: Isolated, fixture: Pat
             })["result"]
             links = [block for block in frame["content"] if block["type"] == "resource_link"]
             sec.check("current MCP carries the body once with a concise text summary",
-                      concise_summary(frame["content"][0]["text"]))
+                      concise_summary(frame["content"][0]["text"], frame.get("structuredContent")))
             sec.check("default inspection returns metadata and a PNG link",
                       frame["structuredContent"]["frames"][0]["frame_index"] == 32
                       and len(links) == 1 and not any(block["type"] == "image" for block in frame["content"]))
@@ -1926,6 +1940,7 @@ def self_test() -> int:
     except AssertionError:
         pass
     require("Japanese MCP summary rejected", not concise_summary("保存しました"))
+    require("echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/a.png. See structuredContent.", {"path": "/ユーザー/a.png"}))
 
     # pure helpers
     require("normalize_os", normalize_os("Darwin") == "macos" and normalize_os("win32") == "windows" and normalize_os("Linux") == "linux")

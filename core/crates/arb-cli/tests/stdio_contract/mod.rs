@@ -36,8 +36,28 @@ pub(super) fn has_japanese(text: &str) -> bool {
         .any(|c| matches!(c, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}'))
 }
 
+/// Text with every string value of `body` removed: what the server itself wrote. Paths, IDs,
+/// serials and other echoed data may legitimately contain Japanese (e.g. a user profile path).
+fn generated_text(text: &str, body: &Value) -> String {
+    fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => out.push(s),
+            Value::Array(items) => items.iter().for_each(|i| strings(i, out)),
+            Value::Object(fields) => fields.values().for_each(|i| strings(i, out)),
+            _ => {}
+        }
+    }
+    let mut values = Vec::new();
+    strings(body, &mut values);
+    values.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    values
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .fold(text.to_owned(), |acc, s| acc.replace(s, ""))
+}
+
 /// `content[0].text` on `2025-06-18`+: a non-empty English line or two, never the JSON again.
-pub(super) fn assert_concise_summary(text: &str) {
+pub(super) fn assert_concise_summary(text: &str, body: &Value) {
     assert!(!text.trim().is_empty(), "empty summary");
     assert!(
         serde_json::from_str::<Value>(text).is_err(),
@@ -49,7 +69,7 @@ pub(super) fn assert_concise_summary(text: &str) {
         text.len()
     );
     assert!(text.lines().count() <= 2, "{text}");
-    assert!(!has_japanese(text), "{text}");
+    assert!(!has_japanese(&generated_text(text, body)), "{text}");
 }
 
 /// MCP surface text must be English. Values that come from recorded data or caller input
@@ -62,10 +82,23 @@ pub(super) fn assert_english_surface(value: &Value, context: &str) {
             .for_each(|item| assert_english_surface(item, context)),
         Value::Object(fields) => {
             for (key, item) in fields {
-                if !matches!(
+                let data = matches!(
                     key.as_str(),
-                    "memo" | "note" | "logs" | "app_logs" | "message_preview" | "details" | "path"
-                ) {
+                    "memo"
+                        | "note"
+                        | "logs"
+                        | "app_logs"
+                        | "message_preview"
+                        | "details"
+                        | "process_events"
+                        | "crashes"
+                        | "screens"
+                        | "error_logs"
+                        | "noise_candidates"
+                ) || ["path", "dir", "uri", "jar", "serial", "bundle_id"]
+                    .iter()
+                    .any(|part| key.contains(part));
+                if !data {
                     assert_english_surface(item, &format!("{context}.{key}"));
                 }
             }
@@ -80,7 +113,7 @@ pub(super) fn tool_body(result: &Value) -> Value {
     let text = result["content"][0]["text"].as_str().expect("text block");
     match result.get("structuredContent") {
         Some(body) => {
-            assert_concise_summary(text);
+            assert_concise_summary(text, body);
             assert_english_surface(body, "structuredContent");
             body.clone()
         }
@@ -2585,8 +2618,8 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
         ] {
             let r = c.result("tools/call", json!({"name":tool,"arguments":args}));
             assert_eq!(r["isError"], true, "{tool}: {r}");
-            assert_english_surface(&r, tool);
             let body = tool_body(&r);
+            assert_english_surface(&body, tool);
             if version.as_str() >= "2025-06-18" {
                 let text = r["content"][0]["text"].as_str().unwrap();
                 assert!(
@@ -2621,8 +2654,8 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
             let response = c.request("tools/call", json!({"name":tool,"arguments":args}));
             let r = &response["result"];
             assert_eq!(r["isError"], false, "{tool}: {r}");
-            assert_english_surface(r, tool);
             let body = tool_body(r);
+            assert_english_surface(&body, tool);
             if tool == "arb_save_and_inspect" {
                 assert_ne!(body["save"]["warning_codes"], json!([]), "{body}");
             }

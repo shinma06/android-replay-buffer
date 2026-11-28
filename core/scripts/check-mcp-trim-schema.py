@@ -24,6 +24,26 @@ TOOLS_LIST_BUDGET = 30_000
 JAPANESE = re.compile("[\u3040-\u30ff\u4e00-\u9fff]")
 
 
+def generated_text(text, body):
+    """`text` without the string values of `body`: echoed paths and IDs may be Japanese."""
+    values = []
+
+    def collect(node):
+        if isinstance(node, str):
+            values.append(node)
+        elif isinstance(node, dict):
+            for child in node.values():
+                collect(child)
+        elif isinstance(node, list):
+            for child in node:
+                collect(child)
+
+    collect(body)
+    for value in sorted(filter(None, values), key=len, reverse=True):
+        text = text.replace(value, "")
+    return text
+
+
 def tool_body(result, version):
     """The tool body for the negotiated revision. `2025-06-18`+ carries it once in
     `structuredContent` with a short English summary (never the JSON again) in `content[0].text`;
@@ -33,7 +53,7 @@ def tool_body(result, version):
         assert "structuredContent" not in result, result
         return json.loads(text)
     assert text.strip() and len(text.encode()) <= 480 and len(text.splitlines()) <= 2, text
-    assert not JAPANESE.search(text), text
+    assert not JAPANESE.search(generated_text(text, result.get("structuredContent"))), text
     try:
         json.loads(text)
     except ValueError:
