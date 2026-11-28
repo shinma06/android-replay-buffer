@@ -64,7 +64,14 @@ fn truncate(mut s: String, max: usize) -> String {
 /// One-line summary of a successful tool result.
 pub(super) fn summarize_tool_result(tool: &str, body: &Value) -> String {
     let core = summary_core(tool, body);
-    let mut line = truncate(core, MAX_SUMMARY_BYTES - SUFFIX.len());
+    // Cleanup summaries list every nonempty bucket with its count and are never cut; their
+    // short labels keep them within MAX_ERROR_BYTES.
+    let budget = if matches!(tool, "arb_gc_bundles" | "arb_forget_bundle") {
+        MAX_ERROR_BYTES
+    } else {
+        MAX_SUMMARY_BYTES
+    };
+    let mut line = truncate(core, budget - SUFFIX.len());
     line.push_str(SUFFIX);
     line
 }
@@ -304,7 +311,11 @@ fn buckets(v: &Value) -> Vec<(String, usize)> {
         .flatten()
         .filter_map(|(key, value)| {
             let n = value.as_array()?.len();
-            (n > 0).then(|| (key.trim_end_matches("_ids").to_owned(), n))
+            let label = key
+                .trim_end_matches("_ids")
+                .trim_start_matches("skipped_")
+                .trim_end_matches("_bundle");
+            (n > 0).then(|| (label.to_owned(), n))
         })
         .collect()
 }
@@ -410,8 +421,13 @@ mod tests {
         let gc = json!({"dry_run":true,"preview":{"candidate_bundle_ids":[],"missing_bundle_ids":[],"legacy_bundle_ids":[],"unmanaged_bundle_ids":[],"expired_lease_ids":["l1"],"estimated_reclaim_bytes":0},"purged_bundle_ids":[],"skipped_leased_bundle_ids":["b1","b2"],"skipped_active_job_bundle_ids":[],"skipped_unmanaged_or_legacy_bundle_ids":[],"skipped_in_grace_bundle_ids":["b3"],"failed":[],"reaped_lease_ids":[]});
         assert_eq!(
             summarize_tool_result("arb_gc_bundles", &gc),
-            "GC preview (run dry_run:false to delete): expired_lease=1, skipped_in_grace_bundle=1, skipped_leased_bundle=2, ~0 B reclaimable. See structuredContent."
+            "GC preview (run dry_run:false to delete): expired_lease=1, in_grace=1, leased=2, ~0 B reclaimable. See structuredContent."
         );
+        let every = |n: usize| json!(vec!["bundle-0000000000000-00000-0000"; n]);
+        let full = json!({"dry_run":true,"preview":{"candidate_bundle_ids":every(9),"missing_bundle_ids":every(9),"legacy_bundle_ids":every(9),"unmanaged_bundle_ids":every(9),"expired_lease_ids":every(9),"estimated_reclaim_bytes":123_456_789_012_u64},"purged_bundle_ids":every(9),"skipped_leased_bundle_ids":every(9),"skipped_active_job_bundle_ids":every(9),"skipped_unmanaged_or_legacy_bundle_ids":every(9),"skipped_in_grace_bundle_ids":every(9),"failed":every(9),"reaped_lease_ids":every(9)});
+        let line = summarize_tool_result("arb_gc_bundles", &full);
+        assert_eq!(line.matches("=9").count(), 12, "{line}");
+        assert!(line.ends_with("See structuredContent."), "{line}");
         let logs_only = json!({"bundle_id":"b2","actual_video_duration_ms":0,"actual_log_duration_ms":60000,"video_frame_count":0,"log_count":12,"warnings":[]});
         assert_eq!(
             summarize_tool_result("arb_save", &logs_only),

@@ -209,8 +209,9 @@ pub(super) fn project(body: &mut Value) {
                 (obj.get("kind"), obj.get("detail"))
                 && has_japanese(detail)
             {
-                let text = discontinuity_detail(kind);
-                obj.insert("detail".into(), Value::String(text.to_owned()));
+                let text = known_text(detail)
+                    .unwrap_or_else(|| with_facts(discontinuity_detail(kind), detail));
+                obj.insert("detail".into(), Value::String(text));
             }
             // `arb_status` attention items name their source field in `kind`.
             if let (Some(Value::String(kind)), Some(Value::String(message))) =
@@ -239,7 +240,7 @@ pub(super) fn project(body: &mut Value) {
                     if has_japanese(text)
                         && let Some(english) = free_text(key)
                     {
-                        english.clone_into(text);
+                        *text = known_text(text).unwrap_or_else(|| with_facts(english, text));
                     }
                 } else {
                     project(value);
@@ -248,6 +249,66 @@ pub(super) fn project(body: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(project),
         _ => {}
+    }
+}
+
+/// Daemon sentences with parameters, as `(Japanese template, English template)`; `{}` is the
+/// single parameter (a count, chunk ID or underlying error) carried over verbatim.
+const TEMPLATES: &[(&str, &str)] = &[
+    (
+        "保存範囲の先頭の映像フレーム {} 枚は参照する IDR がリングから失われ復号できないため破棄しました",
+        "Dropped {} leading video frames whose IDR had left the ring (undecodable).",
+    ),
+    (
+        "チャンク {} の欠損または整合性エラー",
+        "Chunk {} is missing or failed integrity checks.",
+    ),
+    (
+        "以前のホスト起動または時刻不明の録画を除外しました{}",
+        "Excluded recordings from a previous host boot or with unknown time.{}",
+    ),
+    (
+        "記録を停止後、同じ端末で再開しました{}",
+        "Recording stopped and resumed on the same device.{}",
+    ),
+    (
+        "書き出しは完了しましたが、元の録画をゴミ箱に移せませんでした ({})",
+        "Export completed, but the source bundle could not be moved to trash ({}).",
+    ),
+];
+
+/// Translates a known daemon sentence, keeping its parameter and any English prefix
+/// (e.g. `"<fsync warning>. <trash failure>"`).
+fn known_text(text: &str) -> Option<String> {
+    TEMPLATES.iter().find_map(|(ja, en)| {
+        let (head, tail) = ja.split_once("{}")?;
+        let start = text.find(head)?;
+        let rest = &text[start + head.len()..];
+        let param = if tail.is_empty() {
+            rest
+        } else {
+            &rest[..rest.rfind(tail)?]
+        };
+        let after = &rest[param.len() + tail.len()..];
+        Some(format!(
+            "{}{}{after}",
+            &text[..start],
+            en.replace("{}", param)
+        ))
+    })
+}
+
+/// A generic English sentence followed by the ASCII facts (numbers, IDs, OS errors) of the
+/// untranslated daemon text, so no diagnostic parameter is lost.
+fn with_facts(english: &str, original: &str) -> String {
+    let facts: Vec<&str> = original
+        .split(|c: char| !c.is_ascii() || c.is_ascii_whitespace())
+        .filter(|w| w.chars().any(|c| c.is_ascii_alphanumeric()))
+        .collect();
+    if facts.is_empty() {
+        english.to_owned()
+    } else {
+        format!("{english} [{}]", facts.join(" "))
     }
 }
 
@@ -340,6 +401,37 @@ mod tests {
             assert!(!has_japanese(&message), "{code}: {message}");
             assert_eq!(error_message(code, "plain english"), "plain english");
         }
+    }
+
+    /// Translated daemon sentences keep their parameters (counts, chunk IDs, errors).
+    #[test]
+    fn daemon_sentences_keep_their_facts() {
+        let mut body = json!({
+            "discontinuities": [
+                {"kind":"stream_gap","detail":"保存範囲の先頭の映像フレーム 55 枚は参照する IDR がリングから失われ復号できないため破棄しました"},
+                {"kind":"stream_gap","detail":"チャンク c-42 の欠損または整合性エラー"},
+                {"kind":"connection_lost","detail":"未知の文 code=7 at /dev/x"}
+            ],
+            "warning": "trimmed bundle committed but its parent directory could not be fsynced: EIO. 書き出しは完了しましたが、元の録画をゴミ箱に移せませんでした (lease held: b1)"
+        });
+        project(&mut body);
+        let d = &body["discontinuities"];
+        assert_eq!(
+            d[0]["detail"],
+            "Dropped 55 leading video frames whose IDR had left the ring (undecodable)."
+        );
+        assert_eq!(
+            d[1]["detail"],
+            "Chunk c-42 is missing or failed integrity checks."
+        );
+        assert_eq!(
+            d[2]["detail"],
+            "The device connection was lost. [code=7 at /dev/x]"
+        );
+        assert_eq!(
+            body["warning"],
+            "trimmed bundle committed but its parent directory could not be fsynced: EIO. Export completed, but the source bundle could not be moved to trash (lease held: b1)."
+        );
     }
 
     #[test]
