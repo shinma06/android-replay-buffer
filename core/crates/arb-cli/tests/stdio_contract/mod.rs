@@ -2528,6 +2528,12 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
             let listed = c.result(method, json!({}));
             assert_english_surface(&listed, method);
         }
+        for uri in ["arb://status", "arb://bundles"] {
+            let read = c.result("resources/read", json!({ "uri": uri }));
+            let document: Value =
+                serde_json::from_str(read["contents"][0]["text"].as_str().unwrap()).unwrap();
+            assert_english_surface(&document, uri);
+        }
         for (name, args) in [
             ("investigate_crash", json!({})),
             (

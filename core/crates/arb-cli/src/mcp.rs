@@ -244,7 +244,8 @@ impl McpServer {
             | "completion/complete" => Some(match self.resource_request(method, &params) {
                 Ok(v) => rpc_ok(&req_id, &v),
                 Err(e) => {
-                    let mut response = rpc_error(&req_id, e.rpc_code, e.message);
+                    let message = english::error_message(e.label, &e.message);
+                    let mut response = rpc_error(&req_id, e.rpc_code, message);
                     if e.label == "RESOURCE_NOT_FOUND" {
                         response["error"]["data"] = json!({"uri": params["uri"]});
                     }

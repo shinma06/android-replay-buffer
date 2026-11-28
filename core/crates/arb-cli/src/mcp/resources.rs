@@ -480,7 +480,8 @@ impl McpServer {
         let page = self
             .call_daemon("bundle.query_logs", &Value::Object(params))
             .map_err(|e| resource_error(e, uri))?;
-        let body = logs_resource_body(page, uri.split('?').next().unwrap_or(uri), &variables);
+        let mut body = logs_resource_body(page, uri.split('?').next().unwrap_or(uri), &variables);
+        super::english::project(&mut body);
         Ok(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":body.to_string()}]}))
     }
 
@@ -488,7 +489,7 @@ impl McpServer {
         if let Some(name) = uri.strip_prefix(SCHEMA_PREFIX) {
             return self.read_schema(uri, name);
         }
-        let response = match uri {
+        let mut response = match uri {
             uri if uri.starts_with("file:") => {
                 // Only URLs returned by save.screenshot in this session can reach the filesystem.
                 let (issued, digest) = self
@@ -572,6 +573,7 @@ impl McpServer {
                     .map_err(|e| resource_error(e, uri))?
             }
         };
+        super::english::project(&mut response);
         Ok(
             json!({"contents":[{"uri":uri,"mimeType":"application/json","text":response.to_string()}]}),
         )
