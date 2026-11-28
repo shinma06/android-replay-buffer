@@ -239,6 +239,9 @@ class PddContractTablesTest {
     fun saveEvidenceDecodesFromSharedRows() {
         val doc = table("ui-feedback-contract-table.json")
         val base = doc.rows("save_rows", 7).first()["response"].asJsonObject
+        val destination = doc["save_destination_info"].asJsonObject
+        val outcome = ProtocolJson.gson.fromJson(base, SaveOutcomeResponse::class.java)
+        assertEquals(destination["message"].asString, outcome.copy(infoCodes = listOf(destination["code"].asString)).notificationDetails)
         for (row in doc.rows("capture_evidence_rows", 9)) {
             val wire = base.deepCopy()
             for ((name, value) in row.entrySet()) wire.add(name, value)

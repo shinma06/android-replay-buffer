@@ -19,23 +19,13 @@ impl McpServer {
             .as_str()
             .ok_or_else(|| Failure::invalid("action を指定してください。"))?;
         if action == "list" {
-            let mut result = self.call_daemon("save.list_jobs", &json!({}))?;
+            let params = args
+                .get("state")
+                .map_or_else(|| json!({}), |state| json!({"state":state}));
+            let mut result = self.call_daemon("save.list_jobs", &params)?;
             let jobs = result["jobs"]
                 .as_array_mut()
                 .ok_or_else(|| Failure::unavailable("ジョブ一覧を取得できません。"))?;
-            if let Some(state) = args
-                .get("state")
-                .and_then(Value::as_str)
-                .filter(|state| *state != "all")
-            {
-                jobs.retain(|job| match state {
-                    "in_progress" => matches!(
-                        job["state"].as_str(),
-                        Some("pinned" | "draining" | "materializing")
-                    ),
-                    _ => job["state"] == state,
-                });
-            }
             for job in jobs {
                 *job = project_job(job);
             }

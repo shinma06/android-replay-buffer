@@ -275,7 +275,9 @@ enum CommandSpec {
     ConfigSet {
         patch: Value,
     },
-    JobsList,
+    JobsList {
+        state: arb_core::state::SaveJobFilter,
+    },
     JobsRetry {
         job_id: String,
     },
@@ -943,7 +945,15 @@ fn parse_bool(raw: &str, flag: &str) -> Result<bool, CliError> {
 
 fn parse_jobs_cmd(args: &[String]) -> Result<CommandSpec, CliError> {
     match args.first().map(String::as_str) {
-        Some("list") => Ok(CommandSpec::JobsList),
+        Some("list") => {
+            let state = match &args[1..] {
+                [] => arb_core::state::SaveJobFilter::All,
+                [flag, value] if flag == "--state" => serde_json::from_value(json!(value))
+                    .map_err(|_| CliError::usage("jobs list --state は all, failed_retryable, completed, discarded, in_progress から指定してください"))?,
+                _ => return Err(CliError::usage("jobs list [--state <STATE>]")),
+            };
+            Ok(CommandSpec::JobsList { state })
+        }
         Some("retry") => {
             let job_id = args
                 .get(1)
@@ -1590,7 +1600,7 @@ fn command_to_rpc(cmd: CommandSpec) -> (&'static str, Value, &'static str) {
         ),
         CommandSpec::ConfigGet => ("config.get", json!({}), "config"),
         CommandSpec::ConfigSet { patch } => ("config.update", patch, "config updated"),
-        CommandSpec::JobsList => ("save.list_jobs", json!({}), "save jobs"),
+        CommandSpec::JobsList { state } => ("save.list_jobs", json!({"state":state}), "save jobs"),
         CommandSpec::JobsRetry { job_id } => {
             ("save.retry", json!({ "job_id": job_id }), "job retried")
         }
@@ -2056,6 +2066,12 @@ fn emit_value(output: OutputFormat, value: &Value, label: &str) {
         }
         OutputFormat::Human => {
             println!("== {label} ==");
+            if value["info_codes"]
+                .as_array()
+                .is_some_and(|codes| codes.iter().any(|code| code == "created_dest_dir"))
+            {
+                println!("保存先ディレクトリを新規作成しました。");
+            }
             if let Ok(text) = serde_json::to_string_pretty(value) {
                 println!("{text}");
             }
@@ -2084,7 +2100,7 @@ COMMANDS:\n  \
   save-logs [--window-secs <N>] [--note <TEXT>] [--dest <DIR>] [--drain-timeout-ms <500>]\n  \
   screenshot [--source auto|capture|screencap] [--serial <S>] [--out <FILE.png> | --out-dir <DIR>] [--overwrite]\n  \
   config get | set [--save-window-secs <N>] [--ring-budget-bytes <N>] [--min-free-disk-bytes <N>] [--video-max-size <N>] [--video-max-fps <N>] [--audio-enabled <true|false>] [--audio-capture-mode playback_dup|output_compat (録音中は端末消音)] [--capture-mode <video_and_logs|logs_only>] [--device-serial <SERIAL|none>] [--crash-autosave-enabled <true|false>] [--crash-autosave-cooldown-secs <N>] [--crash-autosave-post-roll-ms <0..10000>] [--output-dir-override <DIR|none>] [--screenshot-dir-override <DIR|none>] [--ide-default-save-action <save_and_open|save_only>]\n  \
-  jobs list | retry <JOB_ID> | retarget <JOB_ID> [--dest <DIR>] | discard <JOB_ID>\n  \
+  jobs list [--state <STATE>] | retry <JOB_ID> | retarget <JOB_ID> [--dest <DIR>] | discard <JOB_ID>\n  \
   bundles list [--state active|trashed] [--limit 1..200] [--cursor <next_cursor>]\n  \
   bundles open <TARGET> [--holder-pid <PID>]   (acquires lease; release via `bundles close` or reaped on PID exit)\n  \
   bundles close <LEASE_ID>\n  \
@@ -2295,6 +2311,31 @@ mod tests {
 
     #[test]
     fn parses_jobs_retarget_and_png_commands() {
+        use arb_core::state::{SaveJobFilter, SaveJobState};
+        let (_, list) = parse_args(&vec_str(&["jobs", "list", "--state", "in_progress"])).unwrap();
+        assert_eq!(
+            list,
+            CommandSpec::JobsList {
+                state: SaveJobFilter::InProgress
+            }
+        );
+        for state in [
+            SaveJobState::Pinned,
+            SaveJobState::Draining,
+            SaveJobState::Materializing,
+        ] {
+            assert!(SaveJobFilter::InProgress.matches(state));
+        }
+        for state in [
+            SaveJobState::Completed,
+            SaveJobState::Discarded,
+            SaveJobState::FailedRetryable,
+        ] {
+            assert!(!SaveJobFilter::InProgress.matches(state));
+        }
+        assert!(parse_args(&vec_str(&["jobs", "list", "--state", "unknown"])).is_err());
+        assert!(parse_args(&vec_str(&["share-mp4", "b", "--out", "wrong.mov"])).is_err());
+
         let retarget = parse_args(&vec_str(&[
             "jobs", "retarget", "job-42", "--dest", "/tmp/new", "--json",
         ]))

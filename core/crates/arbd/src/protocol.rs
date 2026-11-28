@@ -674,6 +674,16 @@ pub struct SaveOutcomeResponse {
     pub warning: Option<String>,
 }
 
+impl SaveOutcomeResponse {
+    /// Report a directory created by this operation's destination probe.
+    pub(crate) fn note_created_dest_dir(&mut self) {
+        self.evidence
+            .info_codes
+            .get_or_insert_with(Vec::new)
+            .push("created_dest_dir".into());
+    }
+}
+
 /// Measurable log loss and quarantine evidence from a committed manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogcatEvidence {

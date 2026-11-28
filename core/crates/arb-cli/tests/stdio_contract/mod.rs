@@ -245,7 +245,11 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
                         assert_eq!(body["frame_indices_rendered"], json!([0, 4]));
                         assert_eq!(body["dropped_frame_indices"], json!([1, 2, 3]));
                     } else {
-                        assert_eq!(body["frame_indices_rendered"], json!([0]));
+                        let expected = args["frame_index"]
+                            .as_u64()
+                            .or_else(|| args["frame_indices"][0].as_u64())
+                            .unwrap_or(0);
+                        assert_eq!(body["frame_indices_rendered"], json!([expected]));
                     }
                 }
             }
@@ -292,6 +296,25 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
         assert_eq!(body["burned_injected_tap_count"], 3);
         assert_eq!(body["warnings"], json!([]));
     }
+    let cut = rpc.call("export.trim", json!({"bundle_id_or_path":bundle,"in_time_ns":225_000_000,"out_time_ns":270_000_000,"burn_taps":true})).unwrap();
+    let again = rpc
+        .call(
+            "export.share_mp4",
+            json!({"bundle_id":cut["bundle_id"],"burn_taps":true}),
+        )
+        .unwrap();
+    assert_eq!(cut["burned_injected_tap_count"], 2);
+    assert_eq!(again["burned_injected_tap_count"], 2);
+    let overview = rpc
+        .call("timeline.overview", json!({"bundle_id":cut["bundle_id"]}))
+        .unwrap();
+    assert!(
+        overview["injected_inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|input| input["carried_in"] == true)
+    );
     // The crash at frame 7 outranks the transition at frame 2 when only one interior tile fits.
     for metadata in [true, false] {
         let args = json!({"bundle_id":bundle,"mode":"contact_sheet","end_frame":10,"max_tiles":3,"metadata_only":metadata});
@@ -346,10 +369,22 @@ fn round4_saved_investigation_and_gc_guidance() {
     );
     call(&mut c, "arb_trash_bundle", json!({"bundle_id":id}));
     let gc = call(&mut c, "arb_gc_bundles", json!({"ignore_grace":true}));
+    let feedback: Value = serde_json::from_str(include_str!(
+        "../../../../../docs/specs/ui-feedback-contract-table.json"
+    ))
+    .unwrap();
+    for action in feedback["unmanaged_gc_actions"].as_array().unwrap() {
+        assert!(
+            gc["hint"]
+                .as_str()
+                .unwrap()
+                .contains(action.as_str().unwrap())
+        );
+    }
     let created = |s: &Value| {
         s["info_codes"]
             .as_array()
-            .is_some_and(|a| a.contains(&json!("created_dest_dir")))
+            .is_some_and(|a| a.contains(&feedback["save_destination_info"]["code"]))
     };
     assert_eq!(
         (
@@ -2229,13 +2264,6 @@ fn same_errors_as_overview(
         }
     }
     let ov = c.tool("arb_timeline_overview", args);
-    for (save_path, overview_path) in parity["fields"].as_object().unwrap() {
-        let mine = checked
-            .pointer(save_path)
-            .unwrap_or_else(|| panic!("{save_path}"));
-        let theirs = ov.pointer(overview_path.as_str().unwrap());
-        assert_eq!(Some(mine), theirs, "{save_path}");
-    }
     let mut expected_filter = ov["package_filter"].clone();
     if let Some(fields) = expected_filter
         .get_mut("applied_to")
@@ -2247,7 +2275,17 @@ fn same_errors_as_overview(
             }
         }
     }
-    assert_eq!(checked["package_filter"], expected_filter);
+    for (save_path, overview_path) in parity["fields"].as_object().unwrap() {
+        let mine = checked
+            .pointer(save_path)
+            .unwrap_or_else(|| panic!("{save_path}"));
+        let theirs = if save_path == "/package_filter" {
+            Some(&expected_filter)
+        } else {
+            ov.pointer(overview_path.as_str().unwrap())
+        };
+        assert_eq!(Some(mine), theirs, "{save_path}");
+    }
     let groups = &checked["error_logs"];
     assert_eq!(
         groups["returned_count"],

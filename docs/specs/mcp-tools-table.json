@@ -17,6 +17,7 @@
       "/injected_inputs_truncated": "/injected_inputs_truncated",
       "/process_events": "/process_events",
       "/bundle_id": "/bundle_id",
+      "/package_filter": "/package_filter",
       "/warnings": "/warnings"
     }
   },
@@ -1313,6 +1314,7 @@
       "properties": {
         "source": {"const": "adbd_command"},
         "injected": {"const": true},
+        "carried_in": {"type":"boolean","description":"開始境界をまたぐ元のスワイプ要求。source_log_seq は元記録を指す。"},
         "kind": {"enum": ["tap", "swipe", "draganddrop", "keyevent", "text", "motionevent", "roll"]},
         "time_certainty": {"const": "command_received"},
         "source_log_seq": {"$ref": "#/$defs/UInt"},

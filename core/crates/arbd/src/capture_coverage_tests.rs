@@ -621,10 +621,21 @@ fn round4_saved_window_carries_settings_until_launcher_resumes() {
         event
     };
     beacons(&mut cap, 0, 900_000_000);
-    cap.ingest_event(transition(SEC, "com.android.settings/.Settings"))
+    cap.ingest_event(transition(SEC, "previous.app/.Old"))
         .unwrap();
     beacons(&mut cap, 1_100_000_000, 9_800_000_000);
+    let mut delayed = transition(9_950_000_000, "com.android.settings/.Settings");
+    if let CaptureEvent::LogRecord {
+        pc_cont_ns,
+        payload,
+        ..
+    } = &mut delayed
+    {
+        *pc_cont_ns = 10_010_000_000;
+        payload.device_read_boottime_ns = *pc_cont_ns;
+    }
     frames(&mut cap, 10 * SEC, 8, 32);
+    cap.ingest_event(delayed).unwrap();
     cap.ingest_event(transition(
         10 * SEC + 160_000_000,
         "com.android.launcher/.Launcher",

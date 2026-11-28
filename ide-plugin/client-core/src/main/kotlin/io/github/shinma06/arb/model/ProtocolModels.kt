@@ -545,6 +545,12 @@ data class SaveOutcomeResponse(
     val savedBundleId: String?
         get() = bundleId?.takeIf { job.state != SaveJobState.FAILED_RETRYABLE }
 
+    val destinationInfo: String?
+        get() = "保存先ディレクトリを新規作成しました。".takeIf { "created_dest_dir" in infoCodes.orEmpty() }
+
+    val notificationDetails: String?
+        get() = listOfNotNull(notificationWarning, destinationInfo).joinToString(" ").ifBlank { null }
+
     val notificationWarning: String?
         get() = (listOfNotNull(warning) + warnings.orEmpty())
             .filter(String::isNotBlank)

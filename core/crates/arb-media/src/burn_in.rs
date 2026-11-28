@@ -45,6 +45,8 @@ pub struct BurnInDisplayGeometry {
 pub struct BurnInTouchEvent {
     /// True for an authenticated shell command, drawn in cyan.
     pub injected: bool,
+    /// Exclusive cut-relative end of this boot epoch, when projecting multiple epochs.
+    pub epoch_end_ns: Option<i64>,
     /// Classified gesture kind (`Tap` or `Swipe`).
     pub kind: GestureKind,
     /// Gesture start timestamp (`DOWN`) in nanoseconds on the bundle's `DeviceBoottime` clock.
@@ -73,7 +75,7 @@ impl BurnInTouchEvent {
         let (kind, duration) = match &input.command {
             InputCommand::Tap { .. } => (GestureKind::Tap, 0),
             InputCommand::Swipe(s) | InputCommand::Draganddrop(s) => {
-                (GestureKind::Swipe, s.duration_ms.unwrap_or(0))
+                (GestureKind::Swipe, s.duration_ms.unwrap_or(300))
             }
             _ => return None,
         };
@@ -82,6 +84,7 @@ impl BurnInTouchEvent {
         let start_t_ns = input.boottime_ns?;
         Some(Self {
             injected: true,
+            epoch_end_ns: None,
             kind,
             start_t_ns,
             end_t_ns: start_t_ns.saturating_add(i64::from(duration) * 1_000_000),
@@ -121,6 +124,7 @@ impl BurnInTouchEvent {
         let end_t_ns = start_t_ns.saturating_add(duration_ns);
         Some(Self {
             injected: false,
+            epoch_end_ns: None,
             kind: tap.gesture_kind,
             start_t_ns,
             end_t_ns,
@@ -250,6 +254,7 @@ fn ceil_clamped(val: f64, lo: usize, hi: usize) -> usize {
 #[derive(Debug, Clone)]
 struct MappedTouchEvent {
     injected: bool,
+    epoch_end_ns: Option<i64>,
     kind: GestureKind,
     start_t_ns: i64,
     end_t_ns: i64,
@@ -261,7 +266,7 @@ struct MappedTouchEvent {
 
 impl MappedTouchEvent {
     fn is_active_at(&self, frame_t_ns: i64) -> bool {
-        if frame_t_ns < self.start_t_ns {
+        if frame_t_ns < self.start_t_ns || self.epoch_end_ns.is_some_and(|end| frame_t_ns >= end) {
             return false;
         }
         let fade_window = match self.kind {
@@ -326,6 +331,7 @@ fn map_events(
         }
         out.push(MappedTouchEvent {
             injected: ev.injected,
+            epoch_end_ns: ev.epoch_end_ns,
             kind: ev.kind,
             start_t_ns: ev.start_t_ns,
             end_t_ns: ev.end_t_ns.max(ev.start_t_ns),
@@ -1012,6 +1018,7 @@ fn overlay_times(
         } else {
             event.start_t_ns.saturating_add(TAP_FADE_DURATION_NS)
         };
+        let expiry = event.epoch_end_ns.map_or(expiry, |end| expiry.min(end));
         add(event.start_t_ns)?;
         add(event.end_t_ns)?;
         for &(_, _, offset) in &event.polyline {
@@ -1298,6 +1305,7 @@ mod tests {
         let events = vec![
             BurnInTouchEvent {
                 injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Tap,
                 start_t_ns: 1_000_000_000,
                 end_t_ns: 1_040_000_000,
@@ -1309,6 +1317,7 @@ mod tests {
             },
             BurnInTouchEvent {
                 injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Swipe,
                 start_t_ns: 1_000_000_000,
                 end_t_ns: 1_200_000_000,
@@ -1428,6 +1437,7 @@ mod tests {
         let events = vec![
             BurnInTouchEvent {
                 injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Tap,
                 start_t_ns: frame_ts[5],
                 end_t_ns: frame_ts[6],
@@ -1439,6 +1449,7 @@ mod tests {
             },
             BurnInTouchEvent {
                 injected: false,
+                epoch_end_ns: None,
                 kind: GestureKind::Swipe,
                 start_t_ns: frame_ts[10],
                 end_t_ns: frame_ts[14],

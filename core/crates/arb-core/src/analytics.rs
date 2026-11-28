@@ -711,6 +711,9 @@ pub struct CarriedScreen {
     pub boot_id: String,
     /// Original transition time in device boottime.
     pub observed_ns: i64,
+    /// Host ingest timestamp of the source record for gaps with no device clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_ingest_ns: Option<i64>,
     /// Start of the window that inherits this foreground.
     pub start_ns: i64,
     /// Identity from the authenticated lifecycle record.
@@ -740,10 +743,15 @@ impl CarriedScreen {
             if boot_id != boot || boottime_ns.saturating_add_unsigned(*half_width_ns) >= start_ns {
                 return None;
             }
-            Some(((*boottime_ns, log.seq), screen_transition(log)?))
+            Some((
+                (*boottime_ns, log.seq),
+                log.pc_ingest_cont_ns,
+                screen_transition(log)?,
+            ))
         })
-        .max_by_key(|(key, _)| *key)
-        .map(|((observed_ns, _), component)| Self {
+        .max_by_key(|(key, _, _)| *key)
+        .map(|((observed_ns, _), ingest, component)| Self {
+            observed_ingest_ns: Some(ingest),
             component,
             observed_ns,
             start_ns,

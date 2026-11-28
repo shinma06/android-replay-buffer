@@ -338,6 +338,43 @@ impl From<arb_media::burn_in::BurnInReport> for DrawnGestures {
     }
 }
 
+fn share_overlays(
+    reader: &dyn BundleReader,
+    track: &Mp4VideoTrack,
+    range: crate::trim_range::TrimRange,
+) -> Result<(Vec<FrameRecord>, Vec<BurnInTouchEvent>, bool), DaemonError> {
+    let taps = reader.query_taps(Some(RecordBucket::Main), TimeRange::all(), None)?;
+    let frames = reader.display_frames()?;
+    let full = !range.realtime && range.first == 0 && range.last + 1 == track.frame_count();
+    let mut projected = crate::media_engine::project_burn_events(
+        reader,
+        &frames,
+        track,
+        range,
+        if full { &taps } else { &[] },
+    )?;
+    if full && !projected.is_empty() {
+        return Ok((frames, projected, true));
+    }
+    let window = (!full && !taps.is_empty())
+        .then(|| range.window(&frames))
+        .transpose()?;
+    let mut physical = share_touch_events(taps, window.as_ref(), Some(range));
+    let exact = range.realtime || !projected.is_empty();
+    if exact && let Some(window) = window {
+        let clock = arb_core::bundle::FrameMediaClock::new(
+            &frames,
+            window.boot_id(),
+            window.start_boottime_ns(),
+        );
+        for event in &mut physical {
+            event.rebase_on_clock(&clock);
+        }
+    }
+    physical.append(&mut projected);
+    Ok((frames, physical, exact))
+}
+
 fn mux_selected_media(
     ctx: &ExportContext<'_>,
     reader: &dyn BundleReader,
@@ -351,42 +388,21 @@ fn mux_selected_media(
     let summary = reader.manifest_summary();
     let tmp = ctx.data_dir.join("tmp");
     let job = next_id("share");
-    let (taps, frames, injected) = if params.burn_taps {
-        let taps = reader.query_taps(Some(RecordBucket::Main), TimeRange::all(), None)?;
-        let frames = reader.display_frames()?;
-        let injected = crate::media_engine::injected_burn_events(reader, &frames, track, range)?;
-        (taps, frames, injected)
+    let (frames, events, exact) = if params.burn_taps {
+        share_overlays(reader, track, range)?
     } else {
         Default::default()
     };
     let mut burned = DrawnGestures::default();
-    let video_guard = if trimmed || !taps.is_empty() || !injected.is_empty() {
+    let video_guard = if trimmed || !events.is_empty() {
         fs::create_dir_all(&tmp)?;
         let guard = TempFileCleanup(tmp.join(format!("{job}.mp4")));
-        let window = (!taps.is_empty() && (trimmed || !injected.is_empty()))
-            .then(|| range.window(&frames))
-            .transpose()?;
-        let mut events = share_touch_events(taps, window.as_ref(), Some(range));
         let geometry = crate::media_engine::burn_geometry(summary.streams.video.as_ref());
-        if events.is_empty() && injected.is_empty() {
+        if events.is_empty() {
             range.trim_video(source, &guard.0, ctx.backend)?;
-        } else if range.realtime || !injected.is_empty() {
+        } else if exact {
             let cut = TempFileCleanup(tmp.join(format!("{job}-cut.mp4")));
             range.trim_video(source, &cut.0, ctx.backend)?;
-            if !events.is_empty() {
-                let window = window
-                    .as_ref()
-                    .ok_or_else(|| DaemonError::Internal("missing trim window".into()))?;
-                let clock = arb_core::bundle::FrameMediaClock::new(
-                    &frames,
-                    window.boot_id(),
-                    window.start_boottime_ns(),
-                );
-                for event in &mut events {
-                    event.rebase_on_clock(&clock);
-                }
-            }
-            events.extend(injected);
             let report = arb_media::burn_in::burn_in_taps_time_range(
                 &cut.0,
                 &guard.0,
@@ -1731,6 +1747,21 @@ fn inspection_warnings(
             ])),
         }];
     }
+    let single = params.mode == InspectFramesMode::Single
+        || (params.mode == InspectFramesMode::TapCrop && params.tap_index.is_none());
+    if single
+        && params.frame_indices.as_ref().is_some_and(|list| {
+            params
+                .frame_index
+                .map_or(list.len() > 1, |idx| list.as_slice() != [idx])
+        })
+    {
+        return vec![WarningDetail {
+            code: "frame_selection_conflict".into(),
+            message: "単一フレームの指定が競合したため1枚を使用しました。複数枚には contact_sheet を使用してください。".into(),
+            details: None,
+        }];
+    }
     if params.frame_index.is_none()
         && match params.mode {
             InspectFramesMode::Single => params.frame_indices.as_ref().is_none_or(Vec::is_empty),
@@ -2537,7 +2568,7 @@ fn tap_boottime_ns(tap: &TapRecord) -> Option<i64> {
     }
 }
 
-fn tap_boot_id(tap: &TapRecord) -> Option<&str> {
+pub(super) fn tap_boot_id(tap: &TapRecord) -> Option<&str> {
     tap.boot_id.as_deref().or(match &tap.alignment {
         TimeAlignment::Anchored { boot_id, .. } | TimeAlignment::Bounded { boot_id, .. } => {
             Some(boot_id.as_str())

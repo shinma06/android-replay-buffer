@@ -4309,7 +4309,10 @@ impl ReplayCollector {
                 params.coverage.as_ref().is_some_and(|coverage| {
                     coverage.logcat.iter().any(|span| {
                         span.key == w.boot_id()
-                            && span.contains_span(log.pc_ingest_cont_ns, w.ingest_start_cont_ns())
+                            && span.contains_span(
+                                log.pc_ingest_cont_ns.min(w.ingest_start_cont_ns()),
+                                log.pc_ingest_cont_ns.max(w.ingest_start_cont_ns()),
+                            )
                     })
                 })
             }),
@@ -4789,6 +4792,7 @@ fn build_streams_summary(counts: &StreamSummaryCounts) -> StreamsSummary {
             tail_may_be_incomplete,
         }),
         logcat: Some(LogcatStreamMeta {
+            carried_inputs: Vec::new(),
             initial_screen: None,
             dropped_count: counts.dropped_count,
             status: if counts.logs_count == 0 {

@@ -406,7 +406,19 @@ pub trait BundleReader: fmt::Debug + Send + Sync {
         visit: &mut dyn FnMut(arb_core::injected_input::InjectedCommandExtraction),
     ) -> Result<(), StorageError> {
         use arb_core::injected_input::extract_injected_commands;
-        let api = self.manifest_summary().device.as_ref().map(|d| d.api_level);
+        let summary = self.manifest_summary();
+        if let Some(stream) = summary
+            .streams
+            .logcat
+            .as_ref()
+            .filter(|s| !s.carried_inputs.is_empty())
+        {
+            visit(arb_core::injected_input::InjectedCommandExtraction {
+                inputs: stream.carried_inputs.clone(),
+                unparsed_count: 0,
+            });
+        }
+        let api = summary.device.as_ref().map(|d| d.api_level);
         let mut cursor = None;
         loop {
             let rows = self.query_logs_after(None, TimeRange::all(), cursor, Some(1024))?;
@@ -3264,6 +3276,7 @@ fn build_legacy_summary(
         }),
         audio: None,
         logcat: Some(LogcatStreamMeta {
+            carried_inputs: Vec::new(),
             initial_screen: None,
             dropped_count: None,
             status: if logs.is_empty() {
@@ -3500,6 +3513,7 @@ mod tests {
                 }),
                 audio: None,
                 logcat: Some(LogcatStreamMeta {
+                    carried_inputs: Vec::new(),
                     initial_screen: None,
                     dropped_count: None,
                     status: StreamStatus::Present,

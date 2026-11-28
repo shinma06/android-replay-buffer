@@ -281,6 +281,7 @@ fn seed_bundle_with_events(
                 tail_may_be_incomplete: false,
             }),
             logcat: Some(LogcatStreamMeta {
+                carried_inputs: Vec::new(),
                 initial_screen: None,
                 dropped_count: None,
                 status: StreamStatus::Present,

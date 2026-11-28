@@ -615,7 +615,7 @@ impl DaemonState {
             "save.trigger" => self.handle_save_trigger(params),
             "save.logs" => self.handle_save_logs(params),
             "save.screenshot" => self.handle_save_screenshot(params),
-            "save.list_jobs" => self.handle_save_list_jobs(),
+            "save.list_jobs" => self.handle_save_list_jobs(params),
             "save.retry" => self.handle_save_retry(params),
             "save.retarget" => self.handle_save_retarget(params),
             "save.discard" => self.handle_save_discard(params),
@@ -1412,12 +1412,8 @@ impl DaemonState {
         };
 
         let mut result = self.finish_pinned_save(pending, policy, trigger_kind)?;
-        if created && result.bundle_id.is_some() {
-            result
-                .evidence
-                .info_codes
-                .get_or_insert_with(Vec::new)
-                .push("created_dest_dir".into());
+        if created {
+            result.note_created_dest_dir();
         }
         Ok(result)
     }
@@ -1635,7 +1631,13 @@ impl DaemonState {
         }
     }
 
-    fn handle_save_list_jobs(&self) -> Result<Value, DaemonError> {
+    fn handle_save_list_jobs(&self, params: Value) -> Result<Value, DaemonError> {
+        #[derive(serde::Deserialize)]
+        struct ListParams {
+            #[serde(default)]
+            state: arb_core::state::SaveJobFilter,
+        }
+        let parsed: ListParams = parse_params(params)?;
         let rescue_after = self
             .lock(&self.user_config, "user config")?
             .failed_job_rescue_after_secs;
@@ -1643,6 +1645,7 @@ impl DaemonState {
             .catalog
             .list_save_jobs()?
             .iter()
+            .filter(|j| parsed.state.matches(j.job.state))
             .map(|j| save_job_to_view(j, rescue_after))
             .collect();
         Ok(serde_json::to_value(SaveListJobsResponse { jobs })?)
@@ -1659,7 +1662,7 @@ impl DaemonState {
 
     fn handle_save_retarget(&self, params: Value) -> Result<Value, DaemonError> {
         let parsed: SaveRetargetParams = parse_params(params)?;
-        let (dest, _) = self.resolve_output_dir(
+        let (dest, created) = self.resolve_output_dir(
             parsed.dest_dir.as_deref(),
             None,
             self.catalog.managed_bundles_root(),
@@ -1668,7 +1671,10 @@ impl DaemonState {
         let plan = self
             .lock_capture()?
             .prepare_retarget(&self.catalog, &parsed.job_id, &dest)?;
-        let outcome = phase2_materialize(&plan, &self.catalog, &parsed.job_id)?;
+        let mut outcome = phase2_materialize(&plan, &self.catalog, &parsed.job_id)?;
+        if created {
+            outcome.note_created_dest_dir();
+        }
         Ok(serde_json::to_value(outcome)?)
     }
 
@@ -1866,7 +1872,7 @@ impl DaemonState {
             .collect()
         });
         Ok(serde_json::to_value(BundleGcResponse {
-            hint: report.skipped_external.then(||"管理域外のバンドルは GC 対象外です。削除するにはファイルを手動削除した上で arb-cli bundles forget <id> でカタログから除外してください。".into()),
+            hint: report.skipped_external.then(||"管理域外のバンドルは GC 対象外です。削除するにはファイルを手動削除した上で arb-cli bundles forget <id> または arb_forget_bundle でカタログから除外してください。".into()),
             dry_run: parsed.dry_run,
             preview: report.preview,
             counts,
