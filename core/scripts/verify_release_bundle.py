@@ -524,8 +524,14 @@ def concise_summary(text: str, body: Any = None) -> bool:
     """`content[0].text` on MCP `2025-06-18`+: a short English line, never the JSON body again.
     String values echoed from `body` (paths, IDs) may contain Japanese and are not judged."""
     generated = text
-    for value in sorted(filter(None, _strings(body)), key=len, reverse=True):
+    values = sorted(filter(None, _strings(body)), key=len, reverse=True)
+    for value in values:
         generated = generated.replace(value, "")
+    cut = generated.rfind("...")
+    if cut >= 0:  # a summary cut at its budget: drop the echoed value prefix before `...`
+        head = generated[:cut]
+        longest = max((n for v in values for n in range(1, len(v) + 1) if head.endswith(v[:n])), default=0)
+        generated = head[:cut - longest] + generated[cut:]
     if not text.strip() or len(text.encode()) > 480 or len(text.splitlines()) > 2 or JAPANESE_SCRIPT.search(generated):
         return False
     try:
@@ -1940,6 +1946,7 @@ def self_test() -> int:
     except AssertionError:
         pass
     require("Japanese MCP summary rejected", not concise_summary("保存しました"))
+    require("truncated echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/ab... See structuredContent.", {"path": "/ユーザー/abcdef.png"}))
     require("echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/a.png. See structuredContent.", {"path": "/ユーザー/a.png"}))
 
     # pure helpers

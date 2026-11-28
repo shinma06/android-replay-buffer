@@ -50,10 +50,23 @@ fn generated_text(text: &str, body: &Value) -> String {
     let mut values = Vec::new();
     strings(body, &mut values);
     values.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    values
-        .into_iter()
+    let mut text = values
+        .iter()
         .filter(|s| !s.is_empty())
-        .fold(text.to_owned(), |acc, s| acc.replace(s, ""))
+        .fold(text.to_owned(), |acc, s| acc.replace(*s, ""));
+    // A summary cut at its budget ends with `...`: drop the echoed value prefix before it.
+    if let Some(cut) = text.rfind("...") {
+        let head = &text[..cut];
+        let longest = values
+            .iter()
+            .flat_map(|v| v.char_indices().map(move |(i, _)| &v[..i]).chain([*v]))
+            .filter(|p| !p.is_empty() && head.ends_with(p))
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        text.replace_range(cut - longest..cut, "");
+    }
+    text
 }
 
 /// `content[0].text` on `2025-06-18`+: a non-empty English line or two, never the JSON again.

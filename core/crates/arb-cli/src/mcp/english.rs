@@ -187,6 +187,17 @@ fn warning_message(code: &str, details: Option<&Value>) -> Cow<'static, str> {
     Cow::Borrowed(text)
 }
 
+/// English text of one warning: a known sentence keeps its parameter (e.g. the underlying error
+/// of `evidence_unavailable`); otherwise the code's English message.
+fn warning_text(code: &str, details: Option<&Value>, original: &str) -> String {
+    if has_japanese(original)
+        && let Some(text) = known_text(original)
+    {
+        return text;
+    }
+    warning_message(code, details).into_owned()
+}
+
 /// Rewrites daemon-provided free text in a tool body into English, in place.
 ///
 /// - `{code, message}` objects (warnings): `message` is re-derived from `code`.
@@ -201,7 +212,7 @@ pub(super) fn project(body: &mut Value) {
                 (obj.get("code"), obj.get("message"))
                 && has_japanese(message)
             {
-                let text = warning_message(code, obj.get("details")).into_owned();
+                let text = warning_text(code, obj.get("details"), message);
                 obj.insert("message".into(), Value::String(text));
             }
             // Discontinuity events explain their `kind` in a daemon-written `detail`.
@@ -225,10 +236,14 @@ pub(super) fn project(body: &mut Value) {
                 (obj.get("warning_codes"), obj.get("warnings"))
                 && texts.iter().any(|t| t.as_str().is_some_and(has_japanese))
             {
+                // `warnings[i]` is the display text of `warning_codes[i]`; keep its parameters.
                 let english: Vec<Value> = codes
                     .iter()
-                    .filter_map(Value::as_str)
-                    .map(|code| Value::String(warning_message(code, None).into_owned()))
+                    .enumerate()
+                    .filter_map(|(i, code)| {
+                        let original = texts.get(i).and_then(Value::as_str).unwrap_or_default();
+                        Some(Value::String(warning_text(code.as_str()?, None, original)))
+                    })
                     .collect();
                 obj.insert("warnings".into(), Value::Array(english));
             }
@@ -270,6 +285,10 @@ const TEMPLATES: &[(&str, &str)] = &[
     (
         "記録を停止後、同じ端末で再開しました{}",
         "Recording stopped and resumed on the same device.{}",
+    ),
+    (
+        "保存済み記録の集計に失敗しました: {}",
+        "Could not summarize the saved records: {}",
     ),
     (
         "書き出しは完了しましたが、元の録画をゴミ箱に移せませんでした ({})",
@@ -415,6 +434,15 @@ mod tests {
             "warning": "trimmed bundle committed but its parent directory could not be fsynced: EIO. 書き出しは完了しましたが、元の録画をゴミ箱に移せませんでした (lease held: b1)"
         });
         project(&mut body);
+        let mut evidence = json!({
+            "warning_codes": ["evidence_unavailable"],
+            "warnings": ["保存済み記録の集計に失敗しました: Permission denied (os error 13)"],
+            "warning_details": [{"code":"evidence_unavailable","message":"保存済み記録の集計に失敗しました: Permission denied (os error 13)"}]
+        });
+        project(&mut evidence);
+        let expected = "Could not summarize the saved records: Permission denied (os error 13)";
+        assert_eq!(evidence["warnings"][0], expected);
+        assert_eq!(evidence["warning_details"][0]["message"], expected);
         let d = &body["discontinuities"];
         assert_eq!(
             d[0]["detail"],

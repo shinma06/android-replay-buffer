@@ -39,8 +39,15 @@ def generated_text(text, body):
                 collect(child)
 
     collect(body)
-    for value in sorted(filter(None, values), key=len, reverse=True):
+    values = sorted(filter(None, values), key=len, reverse=True)
+    for value in values:
         text = text.replace(value, "")
+    # A summary cut at its budget ends with `...`: drop the echoed value prefix before it.
+    cut = text.rfind("...")
+    if cut >= 0:
+        head = text[:cut]
+        longest = max((n for v in values for n in range(1, len(v) + 1) if head.endswith(v[:n])), default=0)
+        text = head[:cut - longest] + text[cut:]
     return text
 
 
