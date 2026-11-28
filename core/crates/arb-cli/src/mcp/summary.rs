@@ -85,8 +85,9 @@ pub(super) fn summarize_error(body: &Value) -> String {
     truncate(line.replace('\n', " "), MAX_ERROR_BYTES)
 }
 
+/// `warnings[]` plus the singular commit `warning` (parent-directory sync, failed trash).
 fn warnings(body: &Value) -> usize {
-    len(&body["warnings"])
+    len(&body["warnings"]) + usize::from(body["warning"].as_str().is_some_and(|w| !w.is_empty()))
 }
 
 fn summary_core(tool: &str, b: &Value) -> String {
@@ -428,6 +429,10 @@ mod tests {
         let line = summarize_tool_result("arb_gc_bundles", &full);
         assert_eq!(line.matches("=9").count(), 12, "{line}");
         assert!(line.ends_with("See structuredContent."), "{line}");
+        let committed = json!({"bundle_id":"b3","actual_video_duration_ms":900,"warnings":[],"warning":"parent directory could not be fsynced"});
+        assert!(summarize_tool_result("arb_save", &committed).contains("warnings=1"));
+        let trimmed = json!({"share_mp4_path":"/x.mp4","warnings":[{"code":"no_taps_to_burn","message":"m"}],"warning":"trash failed"});
+        assert!(summarize_tool_result("arb_export_trim", &trimmed).contains("warnings=2"));
         let logs_only = json!({"bundle_id":"b2","actual_video_duration_ms":0,"actual_log_duration_ms":60000,"video_frame_count":0,"log_count":12,"warnings":[]});
         assert_eq!(
             summarize_tool_result("arb_save", &logs_only),

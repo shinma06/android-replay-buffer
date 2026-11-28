@@ -53,7 +53,7 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
         "OUTPUT_DIR_UNUSABLE" => "Pass a writable dest_dir.",
         "SAVE_NEEDS_RETARGET" => "Use arb_jobs to retarget or discard the job.",
         "STORAGE_PRESSURE" => {
-            "Free disk space, then retarget or discard failed jobs with arb_jobs."
+            "Retarget or discard failed jobs with arb_jobs to release their pinned ring chunks."
         }
         "SAVE_FAILED" => "Discard the failed job with arb_jobs.",
         "FAILED_RETRYABLE" => "Check the job with arb_jobs, fix the cause, then retry.",
@@ -112,7 +112,7 @@ pub(super) fn error_message(label: &str, message: &str) -> Cow<'static, str> {
     let text = match label {
         "OUTPUT_DIR_UNUSABLE" => "The output directory cannot be used.",
         "SAVE_NEEDS_RETARGET" => "Save failed: the destination is unusable.",
-        "STORAGE_PRESSURE" => "Not enough free disk space.",
+        "STORAGE_PRESSURE" => "Pinned ring chunks of failed save jobs exceed their budget.",
         "SAVE_FAILED" => "Save failed.",
         "FAILED_RETRYABLE" => "Save failed; the job can be retried.",
         "NO_VIDEO" => "The bundle has no video.",
