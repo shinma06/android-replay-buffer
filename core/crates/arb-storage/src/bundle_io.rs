@@ -1461,8 +1461,9 @@ impl BundleReader for V2BundleReader {
             let radius = arb_core::analytics::MAX_CRASH_BLOCK_ROWS;
             // Sequence numbers can have gaps. Locate the preceding row by ordinal so
             // each read covers at most the same 64 rows on either side as the parser.
+            // The bucket/time index would sort the entire bucket for this seq lookup.
             let mut preceding = conn.prepare(
-                "SELECT seq FROM logs WHERE seq < ?1 AND bucket = 'main' ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+                "SELECT seq FROM logs NOT INDEXED WHERE seq < ?1 AND bucket = 'main' ORDER BY seq DESC LIMIT 1 OFFSET ?2",
             ).map_err(|source| StorageError::sqlite("prepare_crash_window", source))?;
             for marker in &mut crashes {
                 let cursor: Option<u64> = preceding
