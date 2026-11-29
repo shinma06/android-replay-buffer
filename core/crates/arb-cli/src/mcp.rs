@@ -45,13 +45,13 @@ const JSONRPC_INVALID_REQUEST: i32 = -32_600;
 const JSONRPC_METHOD_NOT_FOUND: i32 = -32_601;
 const JSONRPC_INVALID_PARAMS: i32 = -32_602;
 
-const SERVER_INSTRUCTIONS: &str = "ARB is a passive Android flight recorder: save the replay buffer (screen, logcat, input), investigate bugs, crashes and UI, export exact MP4 clips or PNG frames. Anyone may drive the device (human, Android CLI, any tool). ARB never controls the device, toggles recording, edits settings or deletes bundles: the human does that in Android Studio, arb-tray or arb-cli, so human and agent never interfere.
-Live bug/crash: arb_status (crash_autosave.last_bundle_id first; if capture.buffer.can_save is false ask the human to enable recording, or use arb_list_bundles) -> arb_save_and_inspect -> arb_query_logs / arb_inspect_frames -> arb_export_trim / arb_export_frame_png. If buffer.state is retained_after_stop, saves end at the stopped buffer tail.
-Saved bundle / clip: arb_list_bundles -> arb_timeline_overview -> arb_inspect_frames(mode:contact_sheet) -> arb_export_trim.
-Live screen: arb_screenshot beats adb screencap while ARB records (~67 ms from the ring, zero device load, synced metadata, file URI).
-Cost: contact_sheet include_images:true is ONE composite JPEG (~65-105 KB base64, ~5 frames); a raw frame PNG resource ~250-350 KB; arb_screenshot include_image:true ~500-750 KB. Start with images off and detail:summary for compact triage.
+const SERVER_INSTRUCTIONS: &str = "ARB is a passive Android flight recorder. Save screen, logs and input to investigate bugs and export MP4 or PNG evidence. ARB never controls the device. Humans drive it externally and manage recording, settings and cleanup via Android Studio, arb-tray or arb-cli.
+Live bug: arb_status (check crash_autosave.last_bundle_id first). If capture.buffer.can_save, arb_save_and_inspect -> arb_query_logs / arb_inspect_frames -> arb_export_trim. Saves after retained_after_stop end at the stopped buffer tail.
+Saved clip: arb_list_bundles -> arb_timeline_overview -> arb_inspect_frames(mode:contact_sheet) -> arb_export_trim. Bundle IDs support completion/complete.
+Live screen: arb_screenshot include_image:false ~25-70 ms/1.2 KB from the active ring; true ~250-400 ms encode/300-750 KB wire. Static >2s falls back to adb screencap (capture_frame_stale) unless source:capture.
+Media: ONE composite JPEG ~70-190 KB wire for 5-8 tiles; raw PNG ~300-700 KB base64 wire depending on resolution/complexity. Start with images off and detail:summary. Check lifecycle_event boundary frames visually before exporting a PNG.
 Tasks (2025-11-25: arb_save, arb_save_and_inspect, arb_export_trim): tools/call params.task:{} -> poll tasks/get {taskId} until completed/failed/cancelled -> tasks/result {taskId}.
-2025-06-18+: one-line content[0].text, full JSON in structuredContent; older: full JSON text. Schemas: arb://schemas/{tool}.";
+2025-06-18+: summary in content[0].text, JSON in structuredContent, native resource links. Older: full JSON text. Schemas: arb://schemas/{tool}.";
 
 /// Runs the blocking stdio MCP JSON-RPC 2.0 loop until stdin reaches EOF.
 ///
@@ -493,10 +493,16 @@ fn rpc_error(id: &Value, code: i32, message: impl Into<String>) -> Value {
 /// Only listed tools are candidates, so a removed tool is never suggested.
 fn unknown_tool<'a>(id: &Value, name: &str, listed: impl IntoIterator<Item = &'a str>) -> Value {
     let suggestion = validate::closest(name, listed);
-    let message = match suggestion {
+    let mut message = match suggestion {
         Some(known) => format!("unknown tool {name}. Did you mean '{known}'?"),
         None => format!("unknown tool {name}"),
     };
+    if boundary::guessed_control(name) {
+        if suggestion.is_none() {
+            message.push('.');
+        }
+        message.push_str(" ARB MCP is a passive, non-destructive recorder/investigator: device control is external (human/Android CLI/adb), and recording/settings/cleanup are human-managed via Android Studio, arb-tray, or arb-cli.");
+    }
     let mut error = rpc_error(id, JSONRPC_INVALID_PARAMS, message);
     error["error"]["data"] = json!({"did_you_mean": suggestion});
     error

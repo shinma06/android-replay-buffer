@@ -76,7 +76,7 @@ impl McpServer {
         );
         let uri = url::Url::from_file_path(path)
             .map_err(|()| Failure::unavailable("the export path is not absolute"))?;
-        let link = crate::mcp::resources::ResourceLink::file(path, uri, mime, "Exported file");
+        let link = crate::mcp::resources::ResourceLink::file(path, uri, mime);
         resp["output_path"] = resp[path_field].clone();
         let explicit_destination = args.contains_key("dest_dir")
             || (format == "share_mp4" && args.contains_key("output_path"));

@@ -848,11 +848,22 @@ impl Mp4AudioTrack {
         self.duration_ticks
     }
 
-    /// Returns the track duration in nanoseconds derived from indexed packet durations.
+    /// Nanoseconds represented by the actual stts entries, including zero-duration priming.
+    pub fn sample_duration_ns(&self) -> u64 {
+        ticks_to_ns_unsigned(self.sample_duration_ticks(), self.timescale)
+    }
+
+    fn sample_duration_ticks(&self) -> u64 {
+        // Both the sample count and each indexed delta are bounded by u32.
+        self.packets
+            .iter()
+            .map(|p| u64::from(p.duration_ticks))
+            .sum()
+    }
+
+    /// Returns the duration from indexed packets, falling back to the track header.
     pub fn duration_ns(&self) -> u64 {
-        let sum_ticks: u64 = self.packets.iter().fold(0u64, |acc, p| {
-            acc.saturating_add(u64::from(p.duration_ticks))
-        });
+        let sum_ticks = self.sample_duration_ticks();
         let ticks = if sum_ticks > 0 {
             sum_ticks
         } else {

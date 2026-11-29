@@ -54,7 +54,9 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
         }
     }
     let hint = match label {
-        "OUTPUT_DIR_UNUSABLE" => "Pass a writable dest_dir.",
+        "OUTPUT_DIR_UNUSABLE" => {
+            "Pass a writable directory path whose parents are directories, not files."
+        }
         "SAVE_NEEDS_RETARGET" => {
             "The destination is unusable. Ask the human to retarget or discard the job in Android Studio or with arb-cli jobs; a new arb_save without dest_dir uses the managed area."
         }
@@ -67,6 +69,7 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
         "FAILED_RETRYABLE" => {
             "The job keeps its evidence. Ask the human to retry it in Android Studio or with arb-cli jobs once the cause is fixed (arb_status.save.failed_jobs)."
         }
+        "VIDEO_DURATION_INTEGRITY" => "Inspect the sample timing in details.cause.",
         "NO_VIDEO" => "Pass a bundle that contains video.",
         "INVALID_PARAMS" => "Check argument names, types and ranges.",
         "ALREADY_TRASHED" => {
@@ -169,6 +172,9 @@ pub(super) fn error_message(label: &str, message: &str) -> Cow<'static, str> {
         "STORAGE_PRESSURE" => "Pinned ring chunks of failed save jobs exceed their budget.",
         "SAVE_FAILED" => "Save failed.",
         "FAILED_RETRYABLE" => "Save failed; the job can be retried.",
+        "VIDEO_DURATION_INTEGRITY" => {
+            "Export stopped because the video track failed duration verification."
+        }
         "NO_VIDEO" => "The bundle has no video.",
         "INVALID_PARAMS" => "Invalid arguments.",
         "ALREADY_TRASHED" => "The bundle is already in trash.",
@@ -217,7 +223,7 @@ fn warning_message(code: &str, details: Option<&Value>) -> Cow<'static, str> {
             "Several ranges (time, frame, offset) were given; their intersection was searched."
         }
         "contact_sheet_sampled" => {
-            "Frames were sampled to fit max_tiles; see dropped_frame_indices."
+            "Frames were sampled to fit max_tiles; see dropped_frame_ranges."
         }
         "frame_selection_conflict" => {
             "Conflicting single-frame selectors; one frame was used. Use contact_sheet for several."
@@ -241,8 +247,16 @@ fn warning_message(code: &str, details: Option<&Value>) -> Cow<'static, str> {
             let package = details
                 .and_then(|d| d["package"].as_str())
                 .unwrap_or("<package>");
+            let tip = if details
+                .and_then(|d| d["known_packages_sample"].as_array())
+                .is_some_and(|a| !a.is_empty())
+            {
+                " Pick a name from known_packages_sample."
+            } else {
+                ""
+            };
             return format!(
-                "Package {package} does not appear in this bundle's logs, crashes, process events or screens. Error groups and noise_candidates are empty; other arrays are returned in full with matches_package=false. Pick a name from known_packages_sample."
+                "Package {package} does not appear in this bundle's logs, crashes, process events or screens. Error groups and noise_candidates are empty; other arrays are returned in full with matches_package=false.{tip}"
             )
             .into();
         }

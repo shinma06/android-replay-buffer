@@ -45,7 +45,7 @@ const TOOLS: [&str; 10] = [
     "arb_export_frame_png",
 ];
 
-/// One `tools/list` frame stays at or below 15,000 bytes on every negotiated version and lists
+/// One `tools/list` frame stays at or below 13,500 bytes on every negotiated version and lists
 /// exactly the ten non-interfering tools, all with `destructiveHint: false`. Output schemas are
 /// served separately by `arb://schemas/{tool}`.
 #[test]
@@ -56,7 +56,7 @@ fn tools_list_frame_fits_the_budget_on_every_version() {
         let frame = super::rpc_ok(&json!(2), &json!({ "tools": listed }));
         let bytes = frame.to_string().len() + 1;
         eprintln!("tools/list {}: {bytes} bytes", version.as_str());
-        assert!(bytes <= 15_000, "{version:?}: {bytes} bytes");
+        assert!(bytes <= 13_500, "{version:?}: {bytes} bytes");
         let names: BTreeSet<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, expected, "{version:?}");
         for tool in listed {
@@ -215,7 +215,7 @@ fn round5_discovery_and_resource_cost() {
         .iter()
         .find(|t| t["uriTemplate"].as_str().unwrap().contains("/frame/"))
         .unwrap();
-    for token in ["250-350 KB", "65-105 KB", "arb_inspect_frames"] {
+    for token in ["300-700 KB", "70-190 KB", "arb_inspect_frames"] {
         assert!(
             frame["description"].as_str().unwrap().contains(token),
             "{frame}"

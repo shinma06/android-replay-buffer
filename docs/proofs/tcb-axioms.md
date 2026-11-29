@@ -45,6 +45,7 @@ Proptest の試行回数は `PROPTEST_CASES` で上書きできる。重い SQLi
 | K22 | `k22_device_clock_offset_no_overflow_and_nonneg_uncertainty` は同期プローブ・triple・ホスト時計の 7 個の `i64` 全域で、端末壁時計とホスト壁時計の差、往復時間からの誤差と `i128` 中間計算を検証。`k22_trigger_parts_no_overflow` は旧バンドルのトリガー近似を検証。`k22_finish_estimate_preserves_sign_and_nonnegative_uncertainty` は両経路共通の本番の丸め、誤差の加算、範囲外の処理を全入力で実行し、ずれの符号と不確かさの非負性を検証 | 算術スタブなし。ドリフト 200 ppm・読み取りずれ 1 ms・旧バンドルの 1 秒は物理的な前提（TCB-24）。プローブ選択と公開値は単体・保存・実 stdio の試験で確認する | `arb-core/src/time.rs`、`arb-core/src/kani_proofs/k22_clock_offset.rs` |
 | K23 | `k23_fit_within_bounds_without_overflow`（`arb_inspect_frames` の JPEG タイル寸法 `fit_within` は、正の `u32` 全域の幅・高さと正の `u32` 全域の箱の辺で、幅・高さとも 1 以上・箱の辺以下、収まる画像は寸法不変、収まらない画像は長辺がちょうど箱の辺。溢れ・0 除算なし。cover 4 件） | `k23_fit_within_rounds_to_the_nearest_ratio`（公開既定の 1,024 px で、短辺が厳密な比の最も近い整数〔0 に丸まる場合だけ 1〕で、隣の整数のほうが近くならない。記号的な積が非線形になり手元で 5 分以内に終わらない。同じ性質は proptest `fit_within_keeps_the_aspect_ratio` が `u32` 全域・箱 1〜4096 で標本検査する） | `arb-media/src/jpeg.rs`、`arb-media/src/kani_proofs.rs` |
 | K24 | 保存窓の終端・開始・経過時間を `i64`／`u64` 全域で検証。録画中の終端はホスト時刻に対し単調。停止後は保持終端をホスト時刻以下に制限し、未来でない最新イベントを閉区間に含める。経過時間は `i64::MAX` ns で飽和する。保持データのない停止状態では窓を生成しない | なし | `core/crates/arb-core/src/kani_proofs/k24_save_window_anchor.rs` |
+| K25 | 任意の u64 の終端まで VFR 静止サンプルを正の i32 範囲のデルタに分割。各ステップで厳密に前進し、消費尺と残り尺の和は一定、最終ステップは終端と一致する | 任意の u64 に対する帰納ステップと、本番の分割ループ（映像・操作境界、終端は 8 秒まで）を検証する。エンコードと書き出しは実 MP4 の stts・末尾の画像で検査 | `arb-media/src/timeline.rs`、`arb-media/src/kani_proofs.rs` |
 
 K3〜K9 の一部は、完了しなかった元の形を次のように組み替えて必須集合に入れている。組み替えで定義域を狭めた分は、各項目に明記した範囲だけが機械検証済みである。
 

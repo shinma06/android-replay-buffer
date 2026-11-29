@@ -20,7 +20,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ),
     (
         "frame/{frame_index}",
-        "Raw PNG (~250-350 KB base64). arb_inspect_frames(include_images:true) returns one composite JPEG (~65-105 KB).",
+        "Raw PNG ~300-700 KB base64 wire depending on resolution/complexity. arb_inspect_frames returns ONE composite JPEG (~70-190 KB wire for 5-8 tiles).",
     ),
 ];
 
@@ -209,20 +209,13 @@ pub(super) struct ResourceLink {
     uri: String,
     name: String,
     mime_type: &'static str,
-    #[serde(skip)]
-    description: String,
 }
 impl ResourceLink {
     pub(super) fn screenshot(path: &std::path::Path, uri: url::Url) -> Self {
-        Self::file(path, uri, "image/png", "Saved screenshot")
+        Self::file(path, uri, "image/png")
     }
 
-    pub(super) fn file(
-        path: &std::path::Path,
-        uri: url::Url,
-        mime_type: &'static str,
-        description: &str,
-    ) -> Self {
+    pub(super) fn file(path: &std::path::Path, uri: url::Url, mime_type: &'static str) -> Self {
         Self {
             uri: uri.into(),
             name: path
@@ -231,28 +224,21 @@ impl ResourceLink {
                 .to_string_lossy()
                 .into_owned(),
             mime_type,
-            description: description.into(),
         }
     }
 
     pub(super) fn block(&self) -> Value {
         let mut block = json!(self);
         block["type"] = json!("resource_link");
-        block["description"] = json!(self.description);
         block
     }
 }
 pub(super) fn bundle_link(id: &Value, kind: &str) -> ResourceLink {
     let id = id.as_str().unwrap_or_default();
-    let description = TEMPLATES
-        .iter()
-        .find(|(t, _)| t.split('/').next() == kind.split('/').next())
-        .map_or(kind, |(_, label)| *label);
     ResourceLink {
         uri: format!("arb://bundles/{}/{kind}", encode_segment(id)),
         name: format!("{id}/{kind}"),
         mime_type: mime(kind),
-        description: description.into(),
     }
 }
 
@@ -424,12 +410,17 @@ impl McpServer {
                     .map(|s| if s == "logs" { LOGS_TEMPLATE } else { s })
                     .filter(|s| TEMPLATES.iter().any(|(key, _)| key == s))
                     .ok_or("unknown URI template")?;
-                arg == "bundle_id" || (arg == "frame_index" && path.starts_with("frame/"))
+                arg == "bundle_id"
+                    || (arg == "package" && path == LOGS_TEMPLATE)
+                    || (arg == "frame_index" && path.starts_with("frame/"))
             }
             _ => return Err(Failure::invalid("unknown completion reference")),
         };
         if !supported {
             return Err(Failure::invalid("unknown completion argument"));
+        }
+        if arg == "package" {
+            return self.complete_package(p["context"]["arguments"]["bundle_id"].as_str(), prefix);
         }
         let mut values = Vec::new();
         let mut total = 0;
@@ -448,6 +439,48 @@ impl McpServer {
                 total += 1;
             }
         }
+        Ok(json!({"completion":{"values":values,"total":total,"hasMore":total>values.len()}}))
+    }
+
+    fn complete_package(&mut self, bundle: Option<&str>, prefix: &str) -> Result<Value, Failure> {
+        let ids = if let Some(id) = bundle {
+            vec![
+                self.external_bundles
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| id.to_owned()),
+            ]
+        } else {
+            let catalog = self.call_daemon("bundle.list", &json!({"state":"active"}))?;
+            catalog["bundles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .filter(|row| row["disk_state"] == "present")
+                .filter_map(|row| row["bundle_id"].as_str())
+                .take(3)
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut packages = std::collections::BTreeSet::new();
+        for id in ids {
+            let manifest = self.call_daemon("bundle.manifest", &json!({"bundle_id_or_path":id}))?;
+            let initial = manifest.pointer("/streams/logcat/initial_screen/component/package_name");
+            packages.extend(
+                manifest["app_logs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| &r["package_name"])
+                    .chain(initial)
+                    .filter_map(Value::as_str)
+                    .filter(|s| s.starts_with(prefix))
+                    .map(str::to_owned),
+            );
+        }
+        let total = packages.len();
+        let values: Vec<_> = packages.into_iter().take(100).collect();
         Ok(json!({"completion":{"values":values,"total":total,"hasMore":total>values.len()}}))
     }
 

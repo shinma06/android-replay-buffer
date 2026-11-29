@@ -301,6 +301,11 @@ impl DaemonError {
             Self::Media(MediaError::Io(err)) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 (RPC_ERR_CONFLICT, None, "保存先に同名のファイルがあります。")
             }
+            Self::Media(MediaError::VideoDurationIntegrity(_)) => (
+                RPC_ERR_MEDIA,
+                Some("VIDEO_DURATION_INTEGRITY"),
+                "映像トラックの再生尺を検証できないため、書き出しを中止しました。",
+            ),
             Self::Media(_) => (RPC_ERR_MEDIA, None, "メディアを処理できませんでした。"),
             Self::Adb(_) | Self::CaptureSource(_) | Self::Wire(_) => {
                 (RPC_ERR_ADB, None, "端末との通信に失敗しました。")

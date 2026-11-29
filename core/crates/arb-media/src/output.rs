@@ -81,15 +81,15 @@ pub(crate) fn write_atomically(
     mode: Publish,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<(), MediaError>,
 ) -> Result<u64, MediaError> {
-    write_verified(final_path, mode, write, |_| Ok(()))
+    write_verified(final_path, mode, write, |_| Ok(())).map(|(bytes, ())| bytes)
 }
 
-pub(crate) fn write_verified(
+pub(crate) fn write_verified<T>(
     final_path: &Path,
     mode: Publish,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<(), MediaError>,
-    verify: impl FnOnce(&Path) -> Result<(), MediaError>,
-) -> Result<u64, MediaError> {
+    verify: impl FnOnce(&Path) -> Result<T, MediaError>,
+) -> Result<(u64, T), MediaError> {
     if mode == Publish::NoReplace && final_path.exists() {
         return Err(MediaError::Io(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -97,7 +97,7 @@ pub(crate) fn write_verified(
         )));
     }
     let tmp = temp_sibling(final_path)?;
-    let result = (|| -> Result<u64, MediaError> {
+    let result = (|| -> Result<(u64, T), MediaError> {
         let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut writer = BufWriter::with_capacity(1 << 20, file);
         write(&mut writer)?;
@@ -107,9 +107,9 @@ pub(crate) fn write_verified(
         file.sync_all()?;
         let len = file.metadata()?.len();
         drop(file);
-        verify(&tmp)?;
+        let verified = verify(&tmp)?;
         publish(&tmp, final_path, mode)?;
-        Ok(len)
+        Ok((len, verified))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -155,7 +155,7 @@ mod tests {
             &path,
             Publish::NoReplace,
             |_| Ok(()),
-            |_| Err(MediaError::InvalidContainer("invalid".into())),
+            |_| Err::<(), _>(MediaError::InvalidContainer("invalid".into())),
         );
         assert!(rejected.is_err());
         assert!(!path.exists());

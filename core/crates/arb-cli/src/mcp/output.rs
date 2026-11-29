@@ -32,7 +32,9 @@ impl ToolOutput {
     /// there and a one-line English summary in `content[0].text`; older revisions carry the
     /// complete JSON text. Image and `resource_link` blocks follow in both cases.
     pub(super) fn result(mut self, tool: &str, version: ProtocolVersion) -> Value {
-        if let Some(links) = &self.links {
+        if !version.supports_resource_link_block()
+            && let Some(links) = &self.links
+        {
             self.body["resource_links"] = json!(links);
         }
         super::english::project(&mut self.body);

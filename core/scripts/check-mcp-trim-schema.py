@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the live stdio catalog and real trim results with python-jsonschema (Draft 2020-12).
 
-`tools/list` carries the ten non-interfering tools with their `inputSchema` only (at most 15,000
+`tools/list` carries the ten non-interfering tools with their `inputSchema` only (at most 13,500
 bytes per version). The complete `outputSchema` of every tool is read from
 `resources/read arb://schemas/{tool}` and checked too. The eleven tools removed from MCP
 (recording, devices, settings, bundle deletion, save-job recovery) answer `-32602`.
@@ -20,7 +20,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 VERSIONS = runpy.run_path(str(Path(__file__).with_name("mcp_versions.py")))["VERSIONS"]
-TOOLS_LIST_BUDGET = 15_000
+TOOLS_LIST_BUDGET = 13_500
 TOOLS = (
     "arb_status", "arb_list_bundles", "arb_save", "arb_save_and_inspect", "arb_screenshot",
     "arb_timeline_overview", "arb_query_logs", "arb_inspect_frames", "arb_export_trim",
@@ -111,7 +111,7 @@ def check_silent_success(call, fixture, outputs, rows, version):
             warning, = body["warnings"]
             assert warning["code"] == row["warning"] and warning["message"], body
             if warning["code"] == "contact_sheet_sampled":
-                assert body["dropped_frame_indices"] == [1, 2, 3]
+                assert body["dropped_frame_count"] == 3 and body["dropped_frame_ranges"] == [[1, 3]]
                 assert warning["details"] == dict(requested=5, rendered=2, max_tiles=2, dropped_count=3)
             else:
                 assert body["burned_tap_count"] == warning["details"]["burned_tap_count"] == 0
@@ -119,7 +119,8 @@ def check_silent_success(call, fixture, outputs, rows, version):
         if "info" in row or ("format" in args and "error" not in row):
             path = Path(body["output_path"])
             assert path.exists() and row.get("info", "default_export_dir") in body["info_codes"]
-            assert body["resource_links"][0]["uri"].rstrip("/") == path.as_uri().rstrip("/")
+            links = [b for b in response["content"] if b["type"] == "resource_link"] or body["resource_links"]
+            assert links[0]["uri"].rstrip("/") == path.as_uri().rstrip("/")
 
 
 def check_version(cli, flags, fixture, version, rows):
@@ -203,6 +204,24 @@ def check_version(cli, flags, fixture, version, rows):
             assert status_bytes[0] < status_bytes[1]
             print(f"{version} tools/list={size} B, status={status_bytes[0]} B, verbose={status_bytes[1]} B")
             check_silent_success(call, fixture, outputs_by_tool, rows, version)
+            blocked_dir = fixture.parent / f"not-a-directory-{version}"
+            blocked_dir.touch()
+            for tool, arguments in (
+                    ("arb_screenshot", {"output_path": str(blocked_dir / "shot.png")}),
+                    ("arb_export_frame_png", {"bundle_id": str(fixture), "frame_index": 0,
+                                              "output_dir": str(blocked_dir)}),
+                    ("arb_export_trim", {"bundle_id": str(fixture), "full_range": True,
+                                         "output_path": str(blocked_dir / "clip.mp4")})):
+                response, _ = call("tools/call", {"name": tool, "arguments": arguments})
+                body = tool_body(response, version)
+                assert body["error_code"] == "OUTPUT_DIR_UNUSABLE", body
+                assert body["details"]["stage"] == "preflight" and body["details"]["os_error_kind"], body
+                assert body["hint"] == "Pass a writable directory path whose parents are directories, not files."
+            for guessed in ("arb_start_recording", "arb_tap", "arb_delete_bundle", "arb_set_config"):
+                response, _ = request("tools/call", {"name": guessed, "arguments": {}})
+                assert response["error"]["code"] == -32602
+                assert "device control is external" in response["error"]["message"]
+
             trim = next(t for t in tools if t["name"] == "arb_export_trim")
             inputs = Draft202012Validator(trim["inputSchema"], registry=Registry())
             outputs = Draft202012Validator(outputs_by_tool[trim["name"]], registry=Registry())
@@ -214,6 +233,9 @@ def check_version(cli, flags, fixture, version, rows):
                 assert exported["isError"] is False, exported
                 body = tool_body(exported, version)
                 outputs.validate(body)
+                assert body["duration_verified"] is True
+                assert body["requested_duration_ns"] == args["out_time_ns"] - args["in_time_ns"]
+                assert abs(body["actual_video_stream_duration_ns"] - body["requested_duration_ns"]) <= 11_112
                 for key in ("in_time_ns", "out_time_ns"):
                     assert body[key] == args[key]
             copied_share = fixture.parent / f"copy-{version}.mp4"

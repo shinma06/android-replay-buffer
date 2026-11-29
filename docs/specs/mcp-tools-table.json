@@ -38,34 +38,33 @@
   "overlays": [
     {"when":"legacyExportFlags","tools":{
       "arb_screenshot":{"inputSchema":{"properties":{"overwrite":{"type":"boolean","const":false,"description":"Existing files are preserved."}}}},
-      "arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","const":false,"description":"Never trashes the source; trash is human-managed (IDE/arb-cli)."}}}}
+      "arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","const":false,"description":"Compatibility only."}}}}
     }},
     {"when":"legacyAssertAbbreviation","tools":{"arb_query_logs":{"inputSchema":{"properties":{"level":{"description":"Exact level, case-insensitive (V..F or VERBOSE..ASSERT; A = F).","pattern":"^([Aa]|[Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"}}}}}}
   ],
   "tools": [
     {
-      "description": "Read-only entry: human-managed recording state, buffer.can_save, config_summary, failed jobs, crash_autosave.last_bundle_id (check first).",
+      "description": "Check recording, buffer.can_save and crash_autosave.last_bundle_id first.",
       "inputSchema": {"additionalProperties": false, "properties": {"verbose":{"type":"boolean","default":false}}, "type": "object"},
       "name": "arb_status",
       "outputType": "Status",
       "annotations": {"title": "Status", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Save the recent buffer as a new bundle (logs_only: true for logs; after a stop it ends at the retained tail), then arb_timeline_overview.",
+      "description": "Save recent evidence; after stop, save the retained tail. Creates missing parents (created_dest_dir).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "logs_only": {"type":"boolean","default":false},
-          "dest_dir": {"description": "Parent directory (outside the managed area: not GC'd).", "type": "string"},
+          "dest_dir": {"description": "External dirs are not GC'd.", "type": "string"},
           "drain_timeout_ms": {
-            "description": "Save boundary wait (ms).",
             "minimum": 0,
             "type": "integer",
             "maximum": 5000,
             "default": 500
           },
-          "note": {"description": "Memo stored with the save.", "type": "string"},
-          "duration_secs": {"description": "Recent seconds. Default save_window_secs.", "maximum": 600, "minimum": 5, "type": "integer"}
+          "note": {"type": "string"},
+          "duration_secs": {"maximum": 600, "minimum": 5, "type": "integer"}
         },
         "type": "object"
       },
@@ -76,14 +75,14 @@
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "Save the screen as PNG (file_uri). While ARB records it beats adb screencap: ~67 ms from the ring, zero device load, UTC/staleness metadata; else screencap (source, fallback_reason).",
+      "description": "Save live PNG. Ring include_image:false ~25-70 ms/1.2 KB; true ~250-400 ms/300-750 KB. Static >2s: adb screencap (fallback_reason:capture_frame_stale) unless source:capture.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "source": {"type":"string","enum":["auto","capture","screencap"],"default":"auto","description":"capture: ring buffer only (zero device load). screencap: adb."},
-          "include_image": {"description": "Attach the PNG. Default: file_uri and resource_links only.", "type": "boolean", "default": false},
-          "output_dir": {"description": "Directory for an auto-named file.", "type": "string"},
-          "output_path": {"description": "Absolute output path.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
+          "source": {"type":"string","enum":["auto","capture","screencap"],"default":"auto","description":"capture: ring only; screencap: adb."},
+          "include_image": {"type": "boolean", "default": false},
+          "output_dir": {"type": "string"},
+          "output_path": {"type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "type": "object"
@@ -99,11 +98,11 @@
       }
     },
     {
-      "description": "Find saved bundles (incl. crash autosaves), newest first; pass an ID to arb_timeline_overview.",
+      "description": "List saved bundles newest first, including crash autosaves.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "state": {"description": "Catalog state filter.", "enum": ["active", "trashed", "purging"], "type": "string"},
+          "state": {"enum": ["active", "trashed", "purging"], "type": "string"},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."},
           "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "Rows per page (newest first)."},
           "cursor": {"type": "string", "pattern": "\\S", "description": "Previous next_cursor."}
@@ -115,15 +114,15 @@
       "annotations": {"title": "List bundles", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Summarize crashes, screens, input and errors of a saved bundle; open key frames with arb_inspect_frames.",
+      "description": "Inspect crashes, screens, input and errors. Screen starts are lifecycle_event hints; verify transitions visually with contact_sheet.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
-          "package": {"description": "Exact package: filters error groups and noise_candidates; other rows get matches_package.", "type": "string"},
+          "package": {"description": "Filter errors/noise; annotate other rows.", "type": "string"},
           "tag": {"description": "Tag substring (case-insensitive).", "type": "string"},
           "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
-          "max_error_logs": {"description": "Return the newest N groups in time order.", "maximum": 200, "minimum": 0, "type": "integer", "default": 50},
+          "max_error_logs": {"description":"Return newest groups in time order.","maximum": 200, "minimum": 0, "type": "integer", "default": 50},
           "detail": {"enum": ["full", "summary"], "default": "full", "description": "summary: same fields; newest 12 screens/taps/injected, 8 error groups."},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
@@ -134,12 +133,11 @@
       "annotations": {"title": "Timeline overview", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Search logs in a range of interest; page with cursor.",
+      "description": "Search and page through saved logs.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "after_seq": {
-            "description": "Legacy; use cursor.",
             "deprecated": true,
             "minimum": 0,
             "type": "integer"
@@ -153,7 +151,7 @@
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
           "end_frame": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
           "end_ns": {"type": "integer", "description": "Range end, device boottime ns (epochs axis).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "keyword": {"description": "Matches message or tag.", "type": "string"},
+          "keyword": {"type": "string"},
           "level": {
             "type": "string",
             "description": "Exact level, case-insensitive (V..F or VERBOSE..ASSERT).",
@@ -161,14 +159,14 @@
           },
           "min_level": {"enum":["V","D","I","W","E","F"],"description":"Minimum level; E means E and F. Excludes level."},
           "limit": {"maximum": 500, "minimum": 1, "type": "integer", "default": 100, "description": "Rows per page; bodies over 48 KB continue via next_cursor."},
-          "package": {"description": "Android package (exact).", "type": "string"},
+          "package": {"type": "string"},
           "start_frame": {"minimum": 0, "type": "integer", "description": "First frame (0-based)."},
           "start_ns": {"type": "integer", "description": "Range start, device boottime ns (epochs axis).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
           "start_offset_ms": {"type": "integer", "description": "Lowest row offset_ms (ms from bundle start).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "end_offset_ms": {"type": "integer", "description": "Highest row offset_ms.", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "tag": {"description": "Tag substring.", "type": "string"},
+          "end_offset_ms": {"type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "tag": {"type": "string"},
           "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
-          "exclude_noise_candidates": {"type": "boolean", "default": false, "description": "Also exclude noise_candidates tags (never F/crash); see applied_exclude_tags."},
+          "exclude_noise_candidates": {"type": "boolean", "default": false, "description": "Exclude suggested noise tags; preserves fatal/crash rows."},
           "cursor": {"type": "string", "description": "next_cursor of the previous page.", "pattern": "^[0-9]+$"},
           "whole_word": {"type": "boolean", "description": "keyword/tag on word boundaries.", "default": false},
           "fields": {"enum": ["compact", "full"], "default": "compact", "description": "compact: time, position, level, tag, message. full: all."},
@@ -181,14 +179,14 @@
       "annotations": {"title": "Query logs", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "View saved frames; read the surrounding logs with arb_query_logs.",
+      "description": "Verify lifecycle_event hints before PNG export: contact_sheet returns ONE composite JPEG (~70-190 KB wire, 5-8 tiles).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
-          "columns": {"maximum": 16, "minimum": 1, "type": "integer", "description": "Contact sheet columns.", "default": 4},
-          "display_height": {"description": "Display height for taps (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
-          "display_width": {"description": "Display width for taps (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
+          "columns": {"maximum": 16, "minimum": 1, "type": "integer", "default": 4},
+          "display_height": {"minimum": 1, "type": "integer", "maximum": 4294967295},
+          "display_width": {"minimum": 1, "type": "integer", "maximum": 4294967295},
           "end_frame": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
           "frame_index": {"minimum": 0, "type": "integer", "description": "0-based frame index."},
           "frame_indices": {
@@ -198,16 +196,16 @@
             "type": "array",
             "description": "Frame indices to show."
           },
-          "include_tap_marker": {"type": "boolean", "description": "Draw the tap position.", "default": false},
-          "max_tile_height": {"maximum": 1024, "minimum": 16, "type": "integer", "description": "Max tile height (px).", "default": 560},
-          "max_tile_width": {"maximum": 1024, "minimum": 16, "type": "integer", "description": "Max tile width (px).", "default": 280},
-          "max_tiles": {"maximum": 16, "minimum": 1, "type": "integer", "description": "Max tiles.", "default": 16},
+          "include_tap_marker": {"type": "boolean", "default": false},
+          "max_tile_height": {"maximum": 1024, "minimum": 16, "type": "integer", "default": 560},
+          "max_tile_width": {"maximum": 1024, "minimum": 16, "type": "integer", "default": 280},
+          "max_tiles": {"maximum": 16, "minimum": 1, "type": "integer", "default": 16},
           "mode": {"enum": ["contact_sheet", "single", "tap_crop"], "type": "string", "description": "Contact sheet, single frame, or crop around a tap."},
           "start_frame": {"minimum": 0, "type": "integer", "description": "First frame (0-based)."},
           "tap_index": {"description": "Overview tap index (0-based).", "minimum": 0, "type": "integer"},
-          "tap_x": {"minimum": 0, "type": "integer", "description": "Tap x (video px).", "maximum": 4294967295},
-          "tap_y": {"minimum": 0, "type": "integer", "description": "Tap y (video px).", "maximum": 4294967295},
-          "include_images": {"type": "boolean", "description": "Add the image to content (contact_sheet: one JPEG).", "default": false},
+          "tap_x": {"minimum": 0, "type": "integer", "maximum": 4294967295},
+          "tap_y": {"minimum": 0, "type": "integer", "maximum": 4294967295},
+          "include_images": {"type": "boolean", "default": false},
           "image_format": {"enum": ["jpeg", "png"], "default": "jpeg", "description": "jpeg: long edge 1024 px, q80. png: lossless."}
         },
         "required": ["mode"],
@@ -221,20 +219,20 @@
       "annotations": {"title": "Inspect frames", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Export an exact range as MP4 (default) or a trimmed bundle; the source bundle is never modified.",
+      "description": "share_mp4: one MP4 via output_path or dest_dir; keep_bundle also saves the trim. bundle: trimmed directory in dest_dir with share.mp4 unless include_share_mp4:false. Creates missing parents (created_dest_dir).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
           "burn_taps": {"description": "Draw physical and injected (adbd) taps/swipes in distinct colors.", "type": "boolean", "default": false},
-          "dest_dir": {"description": "Parent directory.", "type": "string"},
-          "format": {"description": "Shared MP4 or edited bundle.", "enum": ["share_mp4", "bundle"], "type": "string", "default": "share_mp4"},
+          "dest_dir": {"type": "string"},
+          "format": {"enum": ["share_mp4", "bundle"], "type": "string", "default": "share_mp4"},
           "full_range": {"type":"boolean","description":"Export the whole recording without a range."},
           "in_time_ns": {"type": "integer", "minimum": 0, "description": "Start ns from the beginning (inclusive)."},
           "out_time_ns": {"type": "integer", "minimum": 1, "description": "End ns from the beginning (exclusive)."},
           "in_frame_index": {"minimum": 0, "type": "integer", "description": "First frame (inclusive)."},
-          "keep_bundle": {"description": "Also keep the trimmed bundle in dest_dir.", "type": "boolean", "default": false},
-          "include_share_mp4": {"description": "Add a share MP4 to the bundle (format=bundle; default true).", "type": "boolean"},
+          "keep_bundle": {"type": "boolean", "default": false},
+          "include_share_mp4": {"type": "boolean"},
           "out_frame_index": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
           "output_path": {"description": "Absolute MP4 path (omit dest_dir).", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
         },
@@ -254,14 +252,14 @@
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "Write one frame to a PNG file (to view frames use arb_inspect_frames).",
+      "description": "Export one PNG. Lifecycle hints may precede paint; verify with contact_sheet. Creates missing parents (created_dest_dir).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
           "frame_index": {"minimum": 0, "type": "integer", "description": "0-based frame index."},
-          "output_path": {"description": "Absolute output path. Fails if it exists.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
-          "output_dir": {"description": "Directory for an auto-named file.", "type": "string"}
+          "output_path": {"type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
+          "output_dir": {"type": "string"}
         },
         "required": ["frame_index"],
         "type": "object",
@@ -276,13 +274,13 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "duration_secs": {"type": "integer", "description": "Seconds to save. Default save_window_secs.", "minimum": 5, "maximum": 600},
-          "logs_only": {"type": "boolean", "description": "Save logs only.", "default": false},
+          "duration_secs": {"type": "integer", "minimum": 5, "maximum": 600},
+          "logs_only": {"type": "boolean", "default": false},
           "note": {"type": "string", "description": "Memo for the save and investigation."},
-          "dest_dir": {"type": "string", "description": "Parent directory (outside the managed area: not GC'd)."},
+          "dest_dir": {"type": "string", "description": "External dirs are not GC'd."},
           "drain_timeout_ms": {"type":"integer","minimum":0,"maximum":5000,"default":500,"description":"Save boundary wait (ms)."},
-          "max_errors": {"type": "integer", "description": "Return the newest N groups in time order.", "minimum": 1, "maximum": 200, "default": 20},
-          "package": {"description": "Exact package: filters error groups and noise_candidates; other rows get matches_package.", "type": "string"},
+          "max_errors": {"description":"Return newest groups in time order.","type": "integer", "minimum": 1, "maximum": 200, "default": 20},
+          "package": {"description": "Filter errors/noise; annotate other rows.", "type": "string"},
           "tag": {"description": "Tag substring (case-insensitive).", "type": "string"},
           "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
           "include_key_frame_links": {"type": "boolean", "description": "Link each screen's first frame. Default: detail is full."},
@@ -291,7 +289,7 @@
         },
         "additionalProperties": false
       },
-      "description": "Save the recent bug and get its arb_timeline_overview in one call; confirm with arb_inspect_frames and arb_query_logs.",
+      "description": "Save and inspect crashes, screens, input and errors.",
       "outputType": "Investigation",
       "errorTypes": ["InvestigationError","SaveError"],
       "annotations": {"title": "Save and inspect", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
@@ -597,6 +595,7 @@
         "t_ms": {"type": ["integer", "null"]},
         "tag": {"type": ["string", "null"]},
         "message": {"type": "string"},
+        "match_basis": {"description":"Representative row matched by recorded package, emitting PID or row reference. PID identifies the emitter only.","enum":["record_package","process_pid","row_reference"]},
         "crash_index": {"$ref": "#/$defs/UInt", "description": "Index into crashes for this AndroidRuntime row."}
       },
       "required": ["seq", "level", "frame_index_hint", "t_ms", "tag", "message"],
@@ -605,13 +604,17 @@
     "Export": {"type": "object", "oneOf": [{"$ref": "#/$defs/ExportTrimResponse"}, {"$ref": "#/$defs/ExportShareMp4Response"}]},
     "ExportPngResponse": {
       "type": "object",
-      "properties": {"output_path": {"type": "string"}, "report": {"$ref": "#/$defs/PngExportReport"}},
+      "properties": {"info_codes":{"$ref":"#/$defs/Strings"}, "output_path": {"type": "string"}, "report": {"$ref": "#/$defs/PngExportReport"}},
       "required": ["output_path", "report"],
       "additionalProperties": false
     },
     "ExportShareMp4Response": {
       "type": "object",
       "properties": {
+        "requested_duration_ns": {"$ref":"#/$defs/UInt"},
+        "actual_video_stream_duration_ns": {"$ref":"#/$defs/UInt"},
+        "actual_audio_stream_duration_ns": {"$ref":"#/$defs/UIntOrNull"},
+        "duration_verified": {"description":"Playable video sample deltas and their total verified against the selected span before publication.","type":"boolean"},
         "encoding_mode": {"enum": ["stream_copy", "reencode_overlay"]},
         "source_frame_count": {"$ref": "#/$defs/UInt"},
         "exported_frame_count": {"$ref": "#/$defs/UInt"},
@@ -651,6 +654,10 @@
     "ExportTrimResponse": {
       "type": "object",
       "properties": {
+        "requested_duration_ns": {"$ref":"#/$defs/UInt"},
+        "actual_video_stream_duration_ns": {"$ref":"#/$defs/UInt"},
+        "actual_audio_stream_duration_ns": {"$ref":"#/$defs/UIntOrNull"},
+        "duration_verified": {"description":"Playable video sample deltas and their total verified against the selected span before publication.","type":"boolean"},
         "encoding_mode": {"enum": ["stream_copy", "reencode_overlay"]},
         "source_frame_count": {"$ref": "#/$defs/UInt"},
         "exported_frame_count": {"$ref": "#/$defs/UInt"},
@@ -699,7 +706,8 @@
       "type": "object",
       "properties": {
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}},
-        "dropped_frame_indices": {"type": "array", "items": {"$ref": "#/$defs/UInt"}},
+        "dropped_frame_count": {"$ref":"#/$defs/UInt"},
+        "dropped_frame_ranges": {"description":"Inclusive [first,last] frame indices.","type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"$ref":"#/$defs/UInt"}}},
         "resource_links": {"$ref":"#/$defs/ResourceLinks"},
         "mode": {"$ref": "#/$defs/InspectFramesMode"},
         "bundle_id": {"type": "string"},
@@ -752,7 +760,7 @@
         "image_height": {"$ref":"#/$defs/UIntOrNull"},
         "tap_crop": {"description": "In tap_crop mode, the rendered rectangle (video px) regardless of include_images; null in other modes.", "anyOf":[{"$ref":"#/$defs/TapCropMeta"},{"type":"null"}]}
       },
-      "required": ["resource_links", "mode", "bundle_id", "frame_indices_rendered", "width", "height", "screens", "frames", "png_path", "png_bytes_len", "image_format", "image_bytes_len", "image_width", "image_height", "tap_crop"],
+      "required": ["dropped_frame_count", "dropped_frame_ranges", "mode", "bundle_id", "frame_indices_rendered", "width", "height", "screens", "frames", "png_path", "png_bytes_len", "image_format", "image_bytes_len", "image_width", "image_height", "tap_crop"],
       "additionalProperties": false
     },
     "InspectFramesMode": {"enum": ["contact_sheet", "single", "tap_crop"]},
@@ -773,7 +781,7 @@
         "noise_candidates": {"$ref": "#/$defs/NoiseCandidates"},
         "memo": {"type": ["string", "null"]}
       },
-      "required": ["bundle_id","detail_applied","summary_truncation","suggested_exclude_tags","input_capture","carried_in", "resource_links", "save", "summary", "screens", "crashes", "process_events", "package_filter", "warnings", "error_logs", "noise_candidates", "memo"],
+      "required": ["bundle_id","detail_applied","summary_truncation","suggested_exclude_tags","input_capture","carried_in", "save", "summary", "screens", "crashes", "process_events", "package_filter", "warnings", "error_logs", "noise_candidates", "memo"],
       "additionalProperties": false
     },
     "ListedBundle": {
@@ -1022,7 +1030,7 @@
       "required":["job_id","state","failure_class","recommended_action","last_error","pinned_chunk_count","destination_path"],
       "additionalProperties":false
     },
-    "SaveWithLinks": {"properties":{"resource_links":{"$ref":"#/$defs/ResourceLinks"}},"required":["resource_links"],"allOf":[{"$ref":"#/$defs/SaveFields"}],"unevaluatedProperties":false},
+    "SaveWithLinks": {"properties":{"resource_links":{"$ref":"#/$defs/ResourceLinks"}},"allOf":[{"$ref":"#/$defs/SaveFields"}],"unevaluatedProperties":false},
     "SaveOutcomeResponse": {"allOf":[{"$ref":"#/$defs/SaveFields"}],"unevaluatedProperties":false},
     "WarningDetail": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "details": {"type": "object"}}, "required": ["code", "message"], "additionalProperties": false},
     "SaveFields": {
@@ -1098,7 +1106,7 @@
         "captured_at_local": {"type": ["string", "null"]},
         "serial": {"type": "string"}
       },
-      "required": ["source","staleness_ms","resource_links", "file_uri", "path", "width", "height", "sha256", "captured_at_unix_ms", "captured_at_utc", "serial"],
+      "required": ["source","staleness_ms", "file_uri", "path", "width", "height", "sha256", "captured_at_unix_ms", "captured_at_utc", "serial"],
       "additionalProperties": false
     },
     "CarriedIn": {"type":["object","null"],"properties":{"frame_index":{"$ref":"#/$defs/UInt"},"captured_boottime_ns":{"type":"integer"},"display_start_boottime_ns":{"type":"integer"},"evidence":{"const":"coverage"}},"required":["frame_index","captured_boottime_ns","display_start_boottime_ns","evidence"],"additionalProperties":false},
@@ -1150,7 +1158,7 @@
         "carried_in": {"type":"boolean"},
         "start_ns": {"type": "integer","description":"Device boottime ns."},
         "end_ns": {"type": "integer","description":"Device boottime ns."},
-        "start_frame_index": {"$ref":"#/$defs/UIntOrNull"},
+        "start_frame_index": {"description":"lifecycle_event hint: first indexed frame at or after the lifecycle event, or window start for carried-in foreground. Transitions may still show the previous activity. Check a contact_sheet before exporting a PNG.","$ref":"#/$defs/UIntOrNull"},
         "end_frame_index": {"$ref":"#/$defs/UIntOrNull"},
         "package_name": {"type": "string"},
         "activity_name": {"type": "string"},
@@ -1517,7 +1525,7 @@
             "NO_VIDEO",
             "DAEMON_UNAVAILABLE",
             "FAILED_RETRYABLE",
-            "OUTPUT_DIR_UNUSABLE", "STORAGE_PRESSURE", "SAVE_NEEDS_RETARGET",
+            "OUTPUT_DIR_UNUSABLE", "STORAGE_PRESSURE", "SAVE_NEEDS_RETARGET", "VIDEO_DURATION_INTEGRITY",
             "OPERATION_FAILED",
             "CANCELLED"
           ]

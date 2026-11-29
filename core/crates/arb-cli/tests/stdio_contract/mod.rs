@@ -841,8 +841,8 @@ fn registry(c: &mut Client) {
         let description = screenshot["description"].as_str().unwrap();
         for word in [
             "adb screencap",
-            "~67 ms",
-            "zero device load",
+            "~25-70 ms",
+            "~250-400 ms",
             "fallback_reason",
         ] {
             assert!(description.contains(word), "{description}");
@@ -1376,7 +1376,11 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         assert_eq!(shot["source"], "screencap");
         assert_eq!(shot["fallback_reason"].is_string(), inline != Some(true));
         assert_eq!(shot["staleness_ms"], 0);
-        assert_eq!(shot["resource_links"], json!([link]));
+        if link_blocks.is_empty() {
+            assert_eq!(shot["resource_links"], json!([link]));
+        } else {
+            assert!(shot.get("resource_links").is_none());
+        }
         assert_eq!(shot["path"], json!(public_out));
         // Every version returns the same `file_uri` as the link.
         assert_eq!(
@@ -1483,12 +1487,15 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             let result = c.result("tools/call", json!({"name":tool,"arguments":args}));
             let blocks = result["content"].as_array().unwrap();
             let body = tool_body(&result);
-            let links = body["resource_links"]
-                .as_array()
-                .expect("body resource_links");
+            let modern = version >= ProtocolVersion::V2025_06_18.as_str();
+            let links = if modern {
+                assert!(body.get("resource_links").is_none());
+                &blocks[1..]
+            } else {
+                body["resource_links"].as_array().unwrap().as_slice()
+            };
             assert_ne!(links.len(), 0);
             assert_eq!(blocks.iter().filter(|b| b["type"] == "text").count(), 1);
-            let modern = version >= ProtocolVersion::V2025_06_18.as_str();
             assert_eq!(result.get("structuredContent").is_some(), modern);
             assert_eq!(blocks.len(), if modern { links.len() + 1 } else { 1 });
             for (i, link) in links.iter().enumerate() {
@@ -3004,6 +3011,7 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
         // Results with daemon warnings (log shortfall, package_not_seen) and full log rows.
         let mut sizes = BTreeMap::new();
         for (i, (tool, args)) in [
+            ("arb_inspect_frames", json!({"bundle_id":bundle,"mode":"contact_sheet","frame_indices":[0,1,2,3,4],"max_tiles":2})),
             ("arb_status", json!({})),
             ("arb_timeline_overview", json!({"bundle_id":bundle})),
             (

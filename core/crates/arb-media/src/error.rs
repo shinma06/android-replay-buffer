@@ -16,6 +16,10 @@ pub enum MediaError {
     #[error("invalid mp4 container: {0}")]
     InvalidContainer(String),
 
+    /// The staged video failed its playable sample-duration check.
+    #[error("video duration verification failed: {0}")]
+    VideoDurationIntegrity(String),
+
     /// Operation requires a media feature that is explicitly rejected to avoid silent corruption.
     #[error("unsupported media feature: {0}")]
     UnsupportedFeature(String),

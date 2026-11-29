@@ -24,7 +24,7 @@ use arb_media::contact_sheet::{
     select_contact_sheet_indices_with_anchors,
 };
 use arb_media::mp4::Mp4VideoTrack;
-use arb_media::mux_av::mux_share_mp4;
+use arb_media::mux_av::mux_share_mp4_for_span;
 use arb_media::playback::GopLruCache;
 use arb_storage::bundle_io::{BundleReader, TimeRange, open_bundle};
 use arb_storage::catalog::{BundleEntry, Catalog};
@@ -36,11 +36,11 @@ use crate::media_engine::{
     required_video_path,
 };
 use crate::protocol::{
-    DEFAULT_OVERVIEW_ERROR_LOGS, ErrorLogHighlight, ExportShareMp4Params, ExportShareMp4Response,
-    ExportTrimParams, InspectFramesMode, InspectImageFormat, InspectJpegTile,
-    MAX_OVERVIEW_ERROR_LOGS, MediaDecodeAudioPcmResponse, MediaInspectFramesParams,
-    MediaInspectFramesResponse, NoiseCandidate, OverviewTapItem, TapCropMeta,
-    TimelineOverviewResponse, TimelineQueryParams, WarningDetail,
+    DEFAULT_OVERVIEW_ERROR_LOGS, ErrorLogHighlight, ExportDurations, ExportShareMp4Params,
+    ExportShareMp4Response, ExportTrimParams, InspectFramesMode, InspectImageFormat,
+    InspectJpegTile, MAX_OVERVIEW_ERROR_LOGS, MediaDecodeAudioPcmResponse,
+    MediaInspectFramesParams, MediaInspectFramesResponse, NoiseCandidate, OverviewTapItem,
+    TapCropMeta, TimelineOverviewResponse, TimelineQueryParams, WarningDetail,
 };
 use crate::time_util::next_id;
 
@@ -275,6 +275,7 @@ pub fn export_share_mp4(
 
     warnings.extend(range.frame_warning(params.in_frame_index, params.out_frame_index));
     Ok(ExportShareMp4Response {
+        durations: ExportDurations::from_mux(range.end - range.start, &av_mux_report),
         encoding,
         burned_tap_count: burned.total,
         burned_physical_tap_count: burned.total - burned.injected,
@@ -451,6 +452,7 @@ fn mux_selected_media(
         None
     };
     let selected = video_guard.as_ref().map_or(source, |g| g.0.as_path());
+    let requested_duration_ns = range.end - range.start;
     let range = trimmed.then_some(range);
     let audio = range
         .map(|bounds| crate::media_engine::trim_source_audio(reader, bounds, &tmp, &job))
@@ -472,7 +474,13 @@ fn mux_selected_media(
     };
     let warnings = burn_warnings(reader, params.burn_taps.then_some(burned.total))?;
     Ok((
-        mux_share_mp4(selected, audio_path.as_deref(), offset, output)?,
+        mux_share_mp4_for_span(
+            selected,
+            audio_path.as_deref(),
+            offset,
+            output,
+            Some(requested_duration_ns),
+        )?,
         burned,
         warnings,
     ))
@@ -2526,6 +2534,11 @@ fn build_error_log_highlights(
         slot.insert(Some(out.len()));
         let (t_ms, frame_index_hint) = coordinates.locate(log);
         out.push(ErrorLogHighlight {
+            match_basis: filter
+                .package
+                .as_ref()
+                .and_then(|(pkg, r)| r.match_basis(log, pkg))
+                .map(str::to_owned),
             repeat_count: 1,
             first_offset_ms: t_ms,
             last_offset_ms: t_ms,

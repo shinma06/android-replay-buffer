@@ -121,6 +121,11 @@ pub fn error_guidance(label: &str) -> (&'static str, &'static str, bool) {
         return guidance;
     }
     match label {
+        "VIDEO_DURATION_INTEGRITY" => (
+            "media",
+            "詳細で映像トラックのサンプル尺を確認してください。",
+            false,
+        ),
         "NO_VIDEO" => (
             "invalid_params",
             "映像を含むバンドルを指定してください。",

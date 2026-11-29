@@ -2849,16 +2849,18 @@ impl CapturePipeline {
         let Some(first_idx) = chunks.iter().position(overlaps) else {
             return Vec::new();
         };
-        let mut selected: Vec<String> = chunks
+        let mut selected: std::collections::BTreeSet<usize> = chunks
             .iter()
-            .filter(|c| overlaps(c))
-            .map(|c| c.chunk_id.clone())
+            .enumerate()
+            .filter(|(_, c)| overlaps(c))
+            .map(|(index, _)| index)
             .collect();
         let mut need_keyframe = mode == SaveMode::Full;
         let mut need_config = mode == SaveMode::Full;
         let mut need_heartbeat = true;
         let mut need_screen = true;
-        for chunk in chunks[..first_idx].iter().rev() {
+        let mut screen_index = None;
+        for (index, chunk) in chunks[..first_idx].iter().enumerate().rev() {
             if !(need_keyframe || need_config || need_heartbeat || need_screen) {
                 break;
             }
@@ -2875,11 +2877,28 @@ impl CapturePipeline {
                     need_config &= !content.video_config;
                 }
                 need_heartbeat &= !content.heartbeat;
-                need_screen &= !content.screen_transition;
-                selected.insert(0, chunk.chunk_id.clone());
+                if need_screen && content.screen_transition {
+                    screen_index = Some(index);
+                    need_screen = false;
+                }
+                selected.insert(index);
             }
         }
+        // The preceding lifecycle row can be minutes older than the selected window.
+        // Replay its local bracketing clock evidence so it can actually be anchored.
+        if let Some(i) = screen_index {
+            let heartbeat = |index: &usize| {
+                self.chunk_contents
+                    .get(&chunks[*index].chunk_id)
+                    .is_some_and(|c| c.heartbeat)
+            };
+            selected.extend((0..i).rev().find(heartbeat));
+            selected.extend((i + 1..first_idx).find(heartbeat));
+        }
         selected
+            .into_iter()
+            .map(|index| chunks[index].chunk_id.clone())
+            .collect()
     }
 
     /// Coverage intervals that intersect the window's ingest range, persisted with the job.

@@ -6,6 +6,25 @@ use serde_json::{Value, json};
 
 /// Projects `media.inspect_frames` metadata. Frames keep their order, indices, times and taps.
 pub(in crate::mcp) fn frames(mut meta: Value) -> Value {
+    let dropped = meta
+        .as_object_mut()
+        .and_then(|m| m.remove("dropped_frame_indices"));
+    let indices = dropped
+        .as_ref()
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut ranges: Vec<[u64; 2]> = Vec::new();
+    for index in indices.iter().filter_map(Value::as_u64) {
+        if let Some(last) = ranges.last_mut()
+            && last[1].checked_add(1) == Some(index)
+        {
+            last[1] = index;
+        } else {
+            ranges.push([index, index]);
+        }
+    }
+    meta["dropped_frame_count"] = json!(indices.len());
+    meta["dropped_frame_ranges"] = json!(ranges);
     let mut screens: Vec<Value> = Vec::new();
     for frame in meta["frames"].as_array_mut().into_iter().flatten() {
         let screen = frame
