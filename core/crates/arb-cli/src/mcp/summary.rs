@@ -382,7 +382,7 @@ fn status(b: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SUMMARY_BYTES, summarize_error, summarize_tool_result};
+    use super::{MAX_ERROR_BYTES, MAX_SUMMARY_BYTES, summarize_error, summarize_tool_result};
     use serde_json::json;
 
     #[test]
@@ -404,6 +404,47 @@ mod tests {
                 assert!(!line.contains('\n'), "{name}");
                 assert!(serde_json::from_str::<serde_json::Value>(&line).is_err());
             }
+        }
+    }
+
+    /// Multibyte values at every byte offset against the cut never split a character.
+    #[test]
+    fn multibyte_values_are_cut_on_char_boundaries_in_every_branch() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/specs/mcp-tools-table.json"
+        ))
+        .unwrap();
+        for pad in 0..4 {
+            let v = format!("{}{}", "a".repeat(pad), "山田🎥é".repeat(40));
+            let body = json!({
+                "bundle_id":v,"path":v,"output_path":v,"share_mp4_path":v,"png_path":v,
+                "serial":v,"state":v,"warning":v,"reason":v,"bundle_ids":[v],
+                "devices":[{"serial":v,"state":v,"model":v}],
+                "daemon":{"version":v},
+                "capture":{"active":true,"serial":v,"buffer":{"state":v}},
+                "jobs":[{"job_id":v,"state":v,"bundle_id":v,"error":v}],
+                "job":{"job_id":v,"state":v,"bundle_id":v},
+                "bundles":[{"bundle_id":v,"note":v}],
+                "save":{"bundle_id":v,"path":v},
+                "frames":[{"path":v}],"warnings":[v],
+                "error_code":v,"message":v,"hint":v,
+            });
+            for tool in table["tools"].as_array().unwrap() {
+                let name = tool["name"].as_str().unwrap();
+                let line = summarize_tool_result(name, &body);
+                let max = if matches!(name, "arb_gc_bundles" | "arb_forget_bundle") {
+                    MAX_ERROR_BYTES
+                } else {
+                    MAX_SUMMARY_BYTES
+                };
+                assert!(line.len() <= max, "{line}");
+                assert!(line.ends_with("See structuredContent."), "{line}");
+            }
+            let line = summarize_error(&body);
+            assert!(
+                line.len() <= MAX_ERROR_BYTES && !line.contains('\n'),
+                "{line}"
+            );
         }
     }
 

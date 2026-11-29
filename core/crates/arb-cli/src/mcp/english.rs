@@ -109,6 +109,9 @@ pub(super) fn error_message(label: &str, message: &str) -> Cow<'static, str> {
     if !has_japanese(message) {
         return Cow::Owned(message.to_owned());
     }
+    if let Some(text) = known_text(message).filter(|t| !has_japanese(t)) {
+        return Cow::Owned(text);
+    }
     let text = match label {
         "OUTPUT_DIR_UNUSABLE" => "The output directory cannot be used.",
         "SAVE_NEEDS_RETARGET" => "Save failed: the destination is unusable.",
@@ -132,6 +135,12 @@ pub(super) fn error_message(label: &str, message: &str) -> Cow<'static, str> {
         _ => "The operation failed.",
     };
     Cow::Borrowed(text)
+}
+
+/// English `details.cause` of a daemon error. Known daemon sentences are translated with their
+/// parameters; anything else (an OS error naming a recorded path) is data and passes through.
+pub(super) fn error_cause(cause: &str) -> String {
+    known_text(cause).unwrap_or_else(|| cause.to_owned())
 }
 
 /// English text for a structured warning, keyed by its stable `code`.
@@ -267,8 +276,9 @@ pub(super) fn project(body: &mut Value) {
     }
 }
 
-/// Daemon sentences with parameters, as `(Japanese template, English template)`; `{}` is the
-/// single parameter (a count, chunk ID or underlying error) carried over verbatim.
+/// Daemon sentences, as `(Japanese template, English template)`. Each `{}` is a parameter (a
+/// count, chunk ID, offset or underlying error) carried over verbatim, in order. Templates with
+/// parameters come before the fixed sentences they may contain.
 const TEMPLATES: &[(&str, &str)] = &[
     (
         "保存範囲の先頭の映像フレーム {} 枚は参照する IDR がリングから失われ復号できないため破棄しました",
@@ -294,27 +304,225 @@ const TEMPLATES: &[(&str, &str)] = &[
         "書き出しは完了しましたが、元の録画をゴミ箱に移せませんでした ({})",
         "Export completed, but the source bundle could not be moved to trash ({}).",
     ),
+    (
+        "start_offset_ms ({}) は end_offset_ms ({}) 以下にしてください。",
+        "start_offset_ms ({}) must be <= end_offset_ms ({}).",
+    ),
+    (
+        "録画フレームを取得できません（{}）。source: \"screencap\" を指定してください。",
+        "No recorded frame is available ({}). Use source: \"screencap\".",
+    ),
+    (
+        "保存先ディレクトリに書き込めません。",
+        "The output directory cannot be used.",
+    ),
+    (
+        "保存ジョブの pin がリング予算を超えます。",
+        "Pinned ring chunks of failed save jobs exceed their budget.",
+    ),
+    (
+        "対象の ADB 端末が接続されていません。",
+        "Device not found or not online.",
+    ),
+    (
+        "このバンドルには映像トラックがありません。",
+        "The bundle has no video.",
+    ),
+    (
+        "保存先に同名のファイルがあります。",
+        "The output file already exists.",
+    ),
+    (
+        "このデーモンは指定された操作に対応していません。",
+        "This arbd does not support the requested operation.",
+    ),
+    ("指定された対象が見つかりません。", "Target not found."),
+    (
+        "指定された保存ジョブが見つかりません。",
+        "Save job not found.",
+    ),
+    ("指定されたリースが見つかりません。", "Lease not found."),
+    (
+        "指定されたビューポートが見つかりません。",
+        "Viewport not found.",
+    ),
+    (
+        "指定されたタップ番号が範囲外です。",
+        "tap_index is out of range.",
+    ),
+    (
+        "端末での記録に必要な JAR が見つかりません。",
+        "The device-side capture JAR is missing.",
+    ),
+    (
+        "保存に必要な内部データが見つかりません。",
+        "Data required for the save is missing.",
+    ),
+    ("指定された引数を確認してください。", "Invalid arguments."),
+    (
+        "このバンドルは既にごみ箱にあります。",
+        "The bundle is already in trash.",
+    ),
+    (
+        "このバンドルは既に復元されています。",
+        "The bundle is already active.",
+    ),
+    (
+        "現在の状態ではこの操作を実行できません。",
+        "The request conflicts with the current state.",
+    ),
+    (
+        "保存データを読み書きできませんでした。",
+        "Could not read or write saved data.",
+    ),
+    (
+        "メディアを処理できませんでした。",
+        "Could not process the media.",
+    ),
+    (
+        "端末との通信に失敗しました。",
+        "Communication with the device failed.",
+    ),
+    (
+        "デーモンが操作を完了できませんでした。",
+        "arbd could not complete the operation.",
+    ),
+    (
+        "drain_timeout_ms は 0～5000 ミリ秒で指定してください",
+        "drain_timeout_ms must be 0..=5000 ms.",
+    ),
+    (
+        "動画のないバンドルには範囲を指定できません",
+        "A range cannot be given for a bundle without video.",
+    ),
+    (
+        "共有 MP4 の出力先を作成できません",
+        "The share MP4 output path cannot be created.",
+    ),
+    (
+        "開始・終了時刻には開始 < 終了を満たすペアを指定してください",
+        "Pass both start and end times with start < end.",
+    ),
+    (
+        "選択区間が動画の範囲外です",
+        "The selected range is outside the video.",
+    ),
+    (
+        "level と min_level は同時に指定できません。",
+        "level and min_level cannot be combined.",
+    ),
+    (
+        "min_level は V/D/I/W/E/F のいずれかで指定してください。",
+        "min_level must be one of V/D/I/W/E/F.",
+    ),
+    (
+        "フレーム番号が大きすぎます。",
+        "The frame index is too large.",
+    ),
+    (
+        "保存に必要な全チャンクが欠損または破損しています。",
+        "Every chunk required for the save is missing or corrupt.",
+    ),
+    (
+        "クラッシュ保存を起動回復へ引き継ぎました",
+        "The crash save was handed over to startup recovery.",
+    ),
+    (
+        "共有動画の検証結果がありません",
+        "The share video verification result is missing.",
+    ),
+    (
+        "音声キャプチャ方式の変更を反映するため再接続します",
+        "Reconnecting to apply the audio capture change.",
+    ),
+    (
+        "映像接続が切断されたため再接続します",
+        "Reconnecting because the video connection dropped.",
+    ),
+    (
+        "ARB のインストール構成が不完全です。再インストールしてください。",
+        "The ARB installation is incomplete. Reinstall it.",
+    ),
+    (
+        "ログレベルの下限を指定するには arbd の更新が必要です",
+        "min_level requires a newer arbd.",
+    ),
+    (
+        "ログのタグ除外には arbd の更新が必要です",
+        "exclude_tags requires a newer arbd.",
+    ),
+    (
+        "バンドル先頭からの ms で範囲を指定するには arbd の更新が必要です",
+        "start_offset_ms/end_offset_ms require a newer arbd.",
+    ),
+    (
+        "録画フレームには arbd の更新が必要です。source: \"screencap\" を指定できます。",
+        "source: \"capture\" requires a newer arbd; source: \"screencap\" works.",
+    ),
+    (
+        "GC プレビューには arbd の更新が必要です",
+        "GC preview (dry_run) requires a newer arbd.",
+    ),
+    (
+        "実時間トリムには arbd の更新が必要です",
+        "in_time_ns/out_time_ns trimming requires a newer arbd.",
+    ),
+    (
+        "共有 MP4 の出力方式を選ぶには arbd の更新が必要です",
+        "This share MP4 output mode requires a newer arbd.",
+    ),
 ];
 
-/// Translates a known daemon sentence, keeping its parameter and any English prefix
-/// (e.g. `"<fsync warning>. <trash failure>"`).
+/// Translates every known daemon sentence in `text`, keeping parameters and any surrounding
+/// text (e.g. an English prefix such as `"<fsync warning>. <trash failure>"`). `None` when no
+/// sentence is known.
 fn known_text(text: &str) -> Option<String> {
-    TEMPLATES.iter().find_map(|(ja, en)| {
-        let (head, tail) = ja.split_once("{}")?;
-        let start = text.find(head)?;
-        let rest = &text[start + head.len()..];
-        let param = if tail.is_empty() {
-            rest
-        } else {
-            &rest[..rest.rfind(tail)?]
+    let mut out = text.to_owned();
+    let mut matched = false;
+    // Every pass consumes one Japanese sentence; the bound guards against cycles.
+    for _ in 0..16 {
+        let Some(next) = TEMPLATES
+            .iter()
+            .find_map(|(ja, en)| translate_once(&out, ja, en))
+        else {
+            break;
         };
-        let after = &rest[param.len() + tail.len()..];
-        Some(format!(
-            "{}{}{after}",
-            &text[..start],
-            en.replace("{}", param)
-        ))
-    })
+        out = next;
+        matched = true;
+        if !has_japanese(&out) {
+            break;
+        }
+    }
+    matched.then_some(out)
+}
+
+/// Replaces the first occurrence of the template `ja` in `text` with `en`.
+fn translate_once(text: &str, ja: &str, en: &str) -> Option<String> {
+    let mut pieces = ja.split("{}");
+    let head = pieces.next()?;
+    let start = text.find(head)?;
+    let mut pos = start + head.len();
+    let rest: Vec<&str> = pieces.collect();
+    let mut params = Vec::with_capacity(rest.len());
+    for (i, piece) in rest.iter().enumerate() {
+        let tail = &text[pos..];
+        let at = if piece.is_empty() {
+            tail.len()
+        } else if i + 1 == rest.len() {
+            tail.rfind(piece)?
+        } else {
+            tail.find(piece)?
+        };
+        params.push(&tail[..at]);
+        pos += at + piece.len();
+    }
+    let mut parts = en.split("{}");
+    let mut english = parts.next().unwrap_or_default().to_owned();
+    for (part, param) in parts.zip(params) {
+        english.push_str(param);
+        english.push_str(part);
+    }
+    Some(format!("{}{english}{}", &text[..start], &text[pos..]))
 }
 
 /// A generic English sentence followed by the ASCII facts (numbers, IDs, OS errors) of the
@@ -399,7 +607,7 @@ fn free_text(key: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{error_hint, error_message, has_japanese, project};
+    use super::{TEMPLATES, error_cause, error_hint, error_message, has_japanese, project};
     use serde_json::json;
 
     /// Every public error code has a concise English hint and message.
@@ -420,6 +628,31 @@ mod tests {
             assert!(!has_japanese(&message), "{code}: {message}");
             assert_eq!(error_message(code, "plain english"), "plain english");
         }
+    }
+
+    /// Every daemon sentence translates to English and keeps each parameter in order.
+    #[test]
+    fn every_daemon_sentence_translates_with_its_parameters() {
+        for (ja, en) in TEMPLATES {
+            assert!(has_japanese(ja) && !has_japanese(en), "{ja} -> {en}");
+            assert_eq!(ja.matches("{}").count(), en.matches("{}").count(), "{ja}");
+            let mut pieces = ja.split("{}");
+            let mut daemon = pieces.next().unwrap_or_default().to_owned();
+            let mut n = 0;
+            for piece in pieces {
+                daemon.extend(["p", &n.to_string(), "x", piece]);
+                n += 1;
+            }
+            let english = error_cause(&daemon);
+            assert!(!has_japanese(&english), "{daemon} -> {english}");
+            for i in 0..n {
+                assert!(english.contains(&format!("p{i}x")), "{daemon} -> {english}");
+            }
+        }
+        assert_eq!(
+            error_cause("open /data/山田/a.json: No such file or directory (os error 2)"),
+            "open /data/山田/a.json: No such file or directory (os error 2)"
+        );
     }
 
     /// Translated daemon sentences keep their parameters (counts, chunk IDs, errors).

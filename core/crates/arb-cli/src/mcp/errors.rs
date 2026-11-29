@@ -116,6 +116,11 @@ impl Failure {
         body["error_code"] = json!(self.label);
         body["rpc_code"] = json!(self.rpc_code);
         body["message"] = json!(super::english::error_message(self.label, &self.message));
+        if let Some(cause) = body.pointer_mut("/details/cause")
+            && let Some(text) = cause.as_str()
+        {
+            *cause = json!(super::english::error_cause(text));
+        }
         super::output::error(body, version)
     }
 }
@@ -127,5 +132,69 @@ impl From<String> for Failure {
 impl From<&str> for Failure {
     fn from(s: &str) -> Self {
         Self::invalid(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, ProtocolVersion};
+    use crate::rpc::RpcClientError;
+    use serde_json::json;
+
+    /// Daemon error sentences in `message` and `details.cause` reach MCP clients in English,
+    /// with their parameters, on every protocol revision.
+    #[test]
+    fn daemon_error_message_and_cause_are_english_with_their_facts() {
+        let daemon = |message: &str, details| {
+            Failure::from_rpc(RpcClientError::Rpc {
+                code: -32602,
+                message: message.into(),
+                error_code: Some("INVALID_PARAMS".into()),
+                details: Some(details),
+            })
+        };
+        let reason = "start_offset_ms (5000) は end_offset_ms (10) 以下にしてください。";
+        let failure = daemon(
+            &format!("指定された引数を確認してください。 {reason}"),
+            json!({"cause": reason}),
+        );
+        let text = "start_offset_ms (5000) must be <= end_offset_ms (10).";
+        for version in ProtocolVersion::ALL {
+            let result = failure.result(version);
+            let body = result.get("structuredContent").cloned().unwrap_or_else(|| {
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+            });
+            assert!(
+                !super::super::english::has_japanese(&result.to_string()),
+                "{result}"
+            );
+            assert_eq!(body["details"]["cause"], text, "{version:?}");
+            assert_eq!(body["message"], format!("Invalid arguments. {text}"));
+        }
+        let path = daemon(
+            "保存データを読み書きできませんでした。",
+            json!({"cause": "remove_staging_dir /home/山田/x: Permission denied (os error 13)"}),
+        )
+        .result(ProtocolVersion::V2025_11_25);
+        assert_eq!(
+            path["structuredContent"]["details"]["cause"],
+            "remove_staging_dir /home/山田/x: Permission denied (os error 13)",
+            "a recorded path is data, not daemon prose"
+        );
+        assert_eq!(
+            path["structuredContent"]["message"],
+            "Could not read or write saved data."
+        );
+        let stale = Failure::from_rpc(RpcClientError::Rpc {
+            code: -32601,
+            message: "GC プレビューには arbd の更新が必要です".into(),
+            error_code: None,
+            details: None,
+        })
+        .result(ProtocolVersion::V2025_11_25);
+        assert_eq!(
+            stale["structuredContent"]["message"],
+            "GC preview (dry_run) requires a newer arbd."
+        );
     }
 }
