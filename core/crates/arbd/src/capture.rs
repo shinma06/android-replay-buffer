@@ -2344,6 +2344,25 @@ impl CapturePipeline {
         )
     }
 
+    /// Rejects a manual save with `CaptureNotRunning` when no save window can be anchored.
+    pub(super) fn ensure_save_window_available(&self) -> Result<(), DaemonError> {
+        self.resolve_window_anchor(self.host_clock_anchor())
+            .map(|_| ())
+    }
+
+    fn resolve_window_anchor(
+        &self,
+        host_clock_anchor: Option<HostClockAnchor>,
+    ) -> Result<SaveWindowAnchor, DaemonError> {
+        resolve_save_window_anchor(
+            self.is_active(),
+            host_clock_anchor.map(|sample| sample.trigger_pc_cont_ns),
+            self.latest_pc_cont_ns,
+            self.buffer_span().map(|(_, newest)| newest),
+        )
+        .map_err(|_| DaemonError::CaptureNotRunning)
+    }
+
     pub(super) fn pin_request(
         &mut self,
         duration_sec: u64,
@@ -2354,13 +2373,7 @@ impl CapturePipeline {
         note: Option<String>,
     ) -> Result<PendingSave, DaemonError> {
         let host_clock_anchor = self.host_clock_anchor();
-        let anchor = resolve_save_window_anchor(
-            self.is_active(),
-            host_clock_anchor.map(|sample| sample.trigger_pc_cont_ns),
-            self.latest_pc_cont_ns,
-            self.buffer_span().map(|(_, newest)| newest),
-        )
-        .map_err(|_| DaemonError::CaptureNotRunning)?;
+        let anchor = self.resolve_window_anchor(host_clock_anchor)?;
         let window =
             self.build_save_window(duration_sec, self.trigger_point(anchor.anchor_pc_cont_ns));
         self.pin_window(

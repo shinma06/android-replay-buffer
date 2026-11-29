@@ -1352,12 +1352,15 @@ impl DaemonState {
                 "drain_timeout_ms は 0～5000 ミリ秒で指定してください".into(),
             ));
         }
-        let (dest_dir, created) = self.resolve_output_dir(
+        let dest_dir = self.validate_output_dir(
             dest_dir.as_deref(),
             user_cfg.output_dir_override.as_deref(),
-            self.catalog.managed_bundles_root(),
             None,
         )?;
+        // A request with nothing to save must not create its destination directory.
+        self.lock_capture()?.ensure_save_window_available()?;
+        let (dest_dir, created) =
+            self.probe_output_dir(dest_dir, self.catalog.managed_bundles_root())?;
         let limits = SelectionPolicy::default();
         policy.unanchored_ingest_margin_ns = policy
             .unanchored_ingest_margin_ns
@@ -2080,6 +2083,16 @@ impl DaemonState {
         fallback: &Path,
         source: Option<&Path>,
     ) -> Result<(PathBuf, bool), DaemonError> {
+        let dir = self.validate_output_dir(explicit, configured, source)?;
+        self.probe_output_dir(dir, fallback)
+    }
+
+    fn validate_output_dir<'p>(
+        &self,
+        explicit: Option<&'p Path>,
+        configured: Option<&'p Path>,
+        source: Option<&Path>,
+    ) -> Result<Option<&'p Path>, DaemonError> {
         if let Some((dir, name)) = explicit
             .map(|p| (p, "dest_dir"))
             .or_else(|| configured.map(|p| (p, "output_dir_override")))
@@ -2099,6 +2112,18 @@ impl DaemonState {
                     }
                     other => other,
                 })?;
+            Ok(Some(dir))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn probe_output_dir(
+        &self,
+        dir: Option<&Path>,
+        fallback: &Path,
+    ) -> Result<(PathBuf, bool), DaemonError> {
+        if let Some(dir) = dir {
             let created =
                 !self.catalog.is_managed_root(dir) && save_policy::probe_output_root(dir)?;
             Ok((public_path(dir), created))
@@ -3314,6 +3339,23 @@ mod supervisor_hardening_tests {
             assert_eq!(err.code, "CAPTURE_NOT_RUNNING");
         }
         assert_eq!(server.state.catalog.list_save_jobs().unwrap().len(), 0);
+        server.shutdown();
+    }
+
+    #[test]
+    fn empty_stopped_capture_rejects_saves_before_creating_dest_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = DaemonServer::start(DaemonConfig::new(test_paths(&tmp))).unwrap();
+        for method in ["save.trigger", "save.logs"] {
+            let dest = tmp.path().join(method).join("new");
+            let err = server
+                .state
+                .dispatch(method, json!({"dest_dir": dest}))
+                .unwrap_err()
+                .classify();
+            assert_eq!(err.code, "CAPTURE_NOT_RUNNING");
+            assert!(!tmp.path().join(method).exists());
+        }
         server.shutdown();
     }
 
