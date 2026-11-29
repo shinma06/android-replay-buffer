@@ -29,6 +29,12 @@ RENAME_ALLOWED = {"arb-os/src/fs.rs"}
 RPC_EXCLUDED: dict[str, str] = {}
 # Strings in client sources that look like RPC names but are not.
 CLIENT_NON_RPC = {"timeline.sqlite"}
+# Shared state that only the human surfaces (IDE, arb-tray, arb-cli) change. MCP must never call
+# these, so an agent and a human on the same arbd never interfere (Item #21, RS-5).
+HUMAN_MANAGED_RPC = {
+    "capture.start", "capture.stop", "config.update", "bundle.trash", "bundle.restore",
+    "bundle.gc", "bundle.forget", "save.list_jobs", "save.retry", "save.retarget", "save.discard",
+}
 
 OS_CFG = re.compile(r"\bcfg(?:_attr)?!?\(.*\b(?:target_os|target_family|unix|windows)\b")
 CORE_IMPURE = re.compile(
@@ -188,14 +194,19 @@ def main() -> int:
         clients |= set(RPC_NAME.findall(kt.read_text(encoding="utf-8")))
     for rs in (CRATES / "arb-cli" / "src").rglob("*.rs"):
         clients |= set(RPC_NAME.findall(rs.read_text(encoding="utf-8")))
-    # The catalog reconciliation and purge operations are required on each surface.
+    # The catalog reconciliation and purge operations are human-managed: required on the GUI and
+    # CLI surfaces, and absent from MCP (shared-daemon non-interference, Item #21).
     for source in (
         next((REPO / "ide-plugin").rglob("src/main/kotlin/**/ArbdRpcClient.kt")),
         CRATES / "arb-cli/src/main.rs",
-        CRATES / "arb-cli/src/mcp/tools/library.rs",
     ):
         for method in sorted({"bundle.gc", "bundle.forget"} - set(RPC_NAME.findall(source.read_text(encoding="utf-8")))):
             fail("RS-5", f"{source.name} lacks catalog RPC `{method}`")
+    for rs in [CRATES / "arb-cli/src/mcp.rs", *(CRATES / "arb-cli/src/mcp").rglob("*.rs")]:
+        if rs.name == "tests.rs":
+            continue
+        for method in sorted(HUMAN_MANAGED_RPC & set(RPC_NAME.findall(rs.read_text(encoding="utf-8")))):
+            fail("RS-5", f"MCP {rs.relative_to(CRATES)} calls human-managed RPC `{method}`")
     clients -= CLIENT_NON_RPC
     for method in sorted(rpc_dispatched - clients - set(RPC_EXCLUDED)):
         fail("RS-5", f"arbd RPC `{method}` has no GUI (ArbdRpcClient) / CLI / MCP caller")

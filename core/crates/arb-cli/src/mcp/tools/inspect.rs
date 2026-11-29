@@ -14,7 +14,8 @@ impl McpServer {
         let bundle_id = require_bundle_target(args)?;
         let params = project::overview::params(json!(bundle_id), args.get("max_error_logs"), args);
         let mut resp = self.call_daemon("timeline.overview", &params)?;
-        project::overview::project(&mut resp, self.version, Zone::from_args(args));
+        let detail = project::overview::Detail::from_args(args);
+        project::overview::project(&mut resp, self.version, Zone::from_args(args), detail);
         Ok(ToolOutput::new(resp))
     }
 
@@ -24,10 +25,14 @@ impl McpServer {
     ) -> Result<ToolOutput, Failure> {
         let bundle_id = require_bundle_target(args)?;
         let mut params = args.clone();
-        params.insert("bundle_id_or_path".to_owned(), Value::String(bundle_id));
+        params.insert(
+            "bundle_id_or_path".to_owned(),
+            Value::String(bundle_id.clone()),
+        );
         for local in ["bundle_id", "fields", "time_zone"] {
             params.remove(local);
         }
+        let applied = self.noise_exclusions(&bundle_id, &mut params)?;
         // The existing MCP schema advertises Android's legacy ASSERT abbreviation.
         if params
             .get("level")
@@ -40,11 +45,38 @@ impl McpServer {
         params.entry("bucket").or_insert(json!("main"));
         let page = self.call_daemon("bundle.query_logs", &Value::Object(params))?;
         let fields = Fields::from_args(args);
-        Ok(ToolOutput::new(project::logs::project(
-            page,
-            fields,
-            Zone::from_args(args),
-        )))
+        let mut body = project::logs::project(page, fields, Zone::from_args(args));
+        if let Some(tags) = applied {
+            body["applied_exclude_tags"] = json!(tags);
+        }
+        Ok(ToolOutput::new(body))
+    }
+
+    /// Opt-in noise exclusion (#574 keeps it off by default). With `exclude_noise_candidates:
+    /// true` the flag is consumed here: the bundle's `noise_candidates` for the same
+    /// `package`/`tag`/`exclude_tags` are merged into `exclude_tags`. Candidates never include a
+    /// tag with an F row or a crash origin, so no Fatal or crash row is hidden. Returns every tag
+    /// the page excludes, or `None` when the flag is absent or false.
+    pub(in crate::mcp) fn noise_exclusions(
+        &mut self,
+        bundle: &str,
+        params: &mut Map<String, Value>,
+    ) -> Result<Option<Vec<String>>, Failure> {
+        if params.remove("exclude_noise_candidates") != Some(Value::Bool(true)) {
+            return Ok(None);
+        }
+        let request = project::overview::params(json!(bundle), Some(&json!(0)), params);
+        let overview = self.call_daemon("timeline.overview", &request)?;
+        let candidates = overview["noise_candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["tag"].as_str());
+        let tags = project::overview::merge_tags(params.get("exclude_tags"), candidates);
+        if !tags.is_empty() {
+            params.insert("exclude_tags".into(), json!(tags));
+        }
+        Ok(Some(tags))
     }
 
     /// Metadata comes first and is never replaced; `include_images` only adds the rendered image:

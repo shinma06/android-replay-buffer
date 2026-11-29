@@ -57,7 +57,10 @@ impl Failure {
             ("arb_screenshot", Some("overwrite")) => "Pass a different output_path.".into(),
             ("arb_export_frame_png", Some("overwrite")) => EXPORT_PNG_CONFLICT.into(),
             ("arb_export_trim", Some("trash_original")) => {
-                "To move the source bundle to trash, call arb_trash_bundle.".into()
+                "Exports never trash the source; moving bundles to trash is managed by the human in Android Studio or arb-cli.".into()
+            }
+            ("arb_screenshot", Some("serial")) => {
+                "Remove serial: device selection is managed by the human. arb_screenshot follows the recording device, then the configured device, then the single online device.".into()
             }
             _ => violation.hint,
         };

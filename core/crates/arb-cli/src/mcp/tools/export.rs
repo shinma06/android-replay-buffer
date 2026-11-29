@@ -80,11 +80,10 @@ impl McpServer {
         resp["output_path"] = resp[path_field].clone();
         let explicit_destination = args.contains_key("dest_dir")
             || (format == "share_mp4" && args.contains_key("output_path"));
-        resp["info_codes"] = if explicit_destination {
-            json!([])
-        } else {
-            json!(["default_export_dir"])
-        };
+        merge_info_codes(
+            &mut resp,
+            (!explicit_destination).then_some("default_export_dir"),
+        );
         Ok(ToolOutput::new(resp).with_links(vec![link]))
     }
 
@@ -108,5 +107,46 @@ impl McpServer {
             }),
         )?;
         Ok(ToolOutput::new(resp))
+    }
+}
+
+/// The daemon's own `info_codes` stay in order; MCP only adds its code (`default_export_dir`
+/// when the caller named no destination), each code once.
+fn merge_info_codes(resp: &mut Value, added: Option<&str>) {
+    let mut codes: Vec<Value> = resp["info_codes"].as_array().cloned().unwrap_or_default();
+    if let Some(code) = added
+        && !codes.iter().any(|c| c == code)
+    {
+        codes.push(json!(code));
+    }
+    resp["info_codes"] = Value::Array(codes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_info_codes;
+    use serde_json::json;
+
+    #[test]
+    fn daemon_info_codes_survive_the_mcp_destination_code() {
+        for (daemon, explicit, expected) in [
+            (json!({}), false, json!(["default_export_dir"])),
+            (json!({}), true, json!([])),
+            (
+                json!({"info_codes":["overlay_split_held_frames"]}),
+                false,
+                json!(["overlay_split_held_frames", "default_export_dir"]),
+            ),
+            (
+                json!({"info_codes":["default_export_dir","x"]}),
+                false,
+                json!(["default_export_dir", "x"]),
+            ),
+            (json!({"info_codes":["x"]}), true, json!(["x"])),
+        ] {
+            let mut resp = daemon;
+            merge_info_codes(&mut resp, (!explicit).then_some("default_export_dir"));
+            assert_eq!(resp["info_codes"], expected);
+        }
     }
 }

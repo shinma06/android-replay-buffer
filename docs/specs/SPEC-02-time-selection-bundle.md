@@ -47,7 +47,7 @@ satisfies:
 
 隔離の既定は PC 受信窓の前後 2 秒、50,000 件、16 MiB。境界ドレインは有効なストリームの水位到達または既定 500 ms まで。`drain_timeout_ms` は整数 0〜5000 ms（両端を含む）。範囲外は RPC・MCP とも `-32602`。末尾の到達を裏付けられない場合は `tail_may_be_incomplete` を立てる。窓より前の時刻は表示しない。窓外の時計アンカーや IDR は時刻変換・復号だけに使う。例外は次節の引き継ぎフレームで、窓先頭 `W0` から表示が始まるので、この原則を守る。[選別・ドレイン](../../core/crates/arb-core/src/selection.rs)・[保存経路](../../core/crates/arbd/src/capture.rs)
 
-管理域（データディレクトリ配下の bundles）外への保存（dest_dir、output_dir_override）は unmanaged で arb_gc_bundles の物理削除対象外です。実体を手動で移動・削除し、元の保存先が missing になったら arb_forget_bundle で登録を解除します。
+管理域（データディレクトリ配下の bundles）外への保存（dest_dir、output_dir_override）は unmanaged で、GC（IDE の整理、`arb-cli bundles gc`）の物理削除対象外です。保存結果は `storage_scope: "unmanaged"` と `info_codes` の `not_gc_managed` でこれを示します。実体を手動で移動・削除し、元の保存先が missing になったら IDE または `arb-cli bundles forget <id>` で登録を解除します。バンドルの退避・復元・GC・forget は人間が管理し、MCP からは行いません。
 
 ### クラッシュ後の保存窓
 
@@ -129,7 +129,7 @@ satisfies:
 
 リースは所有 PID が終了するか、最後の更新から 600 秒以上経過すると失効する。削除前にマニフェスト ID・作成時刻・親 ID をカタログと照合する。公開パスが別の実体に置換された場合はその実体を保持する。
 
-一覧は読み取り専用。ゴミ箱の `missing` は保護・猶予条件を満たせば GC がカタログ行だけを掃除する。`dry_run: true` は候補・スキップ理由・推定バイト・期限切れリースを返し、行・実体・リースを書き換えない。`preview.candidate_bundle_ids` と `counts` はその時点の予測で、実行は再判定する。CLI／MCP は同じ接続で `system.hello` の `gc_dry_run` を確認するまでプレビュー要求を送らない。[GC とディスク判定](../../core/crates/arb-storage/src/catalog.rs)
+一覧は読み取り専用。ゴミ箱の `missing` は保護・猶予条件を満たせば GC がカタログ行だけを掃除する。`dry_run: true` は候補・スキップ理由・推定バイト・期限切れリースを返し、行・実体・リースを書き換えない。`preview.candidate_bundle_ids` と `counts` はその時点の予測で、実行は再判定する。CLI は同じ接続で `system.hello` の `gc_dry_run` を確認するまでプレビュー要求を送らない（MCP は GC を公開しない）。[GC とディスク判定](../../core/crates/arb-storage/src/catalog.rs)
 
 旧保存形式 schema 3 は `session.json`、schema 4 は `replay.json`（ログ単体を含む）から開く。閲覧・再生・新規トリム出力で元フォルダを移行・上書き・物理削除してはならない。元を退避する指定を旧形式に付けた書き出しは拒否する。[旧形式フィクスチャ](../../fixtures)・[REQ-07](../requirements/REQ-07.md)
 

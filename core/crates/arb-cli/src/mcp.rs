@@ -17,6 +17,7 @@ use crate::CliError;
 use crate::rpc::{AutoStartMode, RpcClient, RpcClientError};
 
 mod args;
+mod boundary;
 mod catalog;
 mod english;
 #[cfg(test)]
@@ -44,13 +45,13 @@ const JSONRPC_INVALID_REQUEST: i32 = -32_600;
 const JSONRPC_METHOD_NOT_FOUND: i32 = -32_601;
 const JSONRPC_INVALID_PARAMS: i32 = -32_602;
 
-const SERVER_INSTRUCTIONS: &str = "ARB saves recent Android screen, logcat and input as bundles.
-arb_devices -> arb_capture_start({serial}) -> arb_status. Pass wait_connected:true if you need connected:true before returning.
-After a crash, check arb_status.crash_autosave.last_bundle_id before creating a duplicate manual save. Use arb_save_and_inspect for a new save or arb_timeline_overview for a saved bundle.
-Inspect frame_index_hint with arb_inspect_frames(include_images:true) for JPEG tiles (~45 KB); arb://bundles/{id}/frame/{n} is raw PNG (~500 KB base64). Query nearby logs with start_frame/end_frame and next_cursor.
-Defaults: fields:compact, include_image:false, include_images:false, GC dry_run:true. Output schemas: arb://schemas/{tool}. Failed saves: arb_jobs.
-2025-06-18+ returns structuredContent and a one-line text summary; older versions return JSON text. 2025-11-25: For task-augmented calls (task:{}), poll tasks/get until completed and fetch output via tasks/result (tasks are scoped to the current stdio session).
-taps are physical; injected_inputs are adbd commands (success unconfirmed). burn_taps draws both.";
+const SERVER_INSTRUCTIONS: &str = "ARB is a passive Android flight recorder: save the replay buffer (screen, logcat, input), investigate bugs, crashes and UI, export exact MP4 clips or PNG frames. Anyone may drive the device (human, Android CLI, any tool). ARB never controls the device, toggles recording, edits settings or deletes bundles: the human does that in Android Studio, arb-tray or arb-cli, so human and agent never interfere.
+Live bug/crash: arb_status (crash_autosave.last_bundle_id first; if capture.buffer.can_save is false ask the human to enable recording, or use arb_list_bundles) -> arb_save_and_inspect -> arb_query_logs / arb_inspect_frames -> arb_export_trim / arb_export_frame_png. If buffer.state is retained_after_stop, saves end at the stopped buffer tail.
+Saved bundle / clip: arb_list_bundles -> arb_timeline_overview -> arb_inspect_frames(mode:contact_sheet) -> arb_export_trim.
+Live screen: arb_screenshot beats adb screencap while ARB records (~67 ms from the ring, zero device load, synced metadata, file URI).
+Cost: contact_sheet include_images:true is ONE composite JPEG (~65-105 KB base64, ~5 frames); a raw frame PNG resource ~250-350 KB; arb_screenshot include_image:true ~500-750 KB. Start with images off and detail:summary for compact triage.
+Tasks (2025-11-25: arb_save, arb_save_and_inspect, arb_export_trim): tools/call params.task:{} -> poll tasks/get {taskId} until completed/failed/cancelled -> tasks/result {taskId}.
+2025-06-18+: one-line content[0].text, full JSON in structuredContent; older: full JSON text. Schemas: arb://schemas/{tool}.";
 
 /// Runs the blocking stdio MCP JSON-RPC 2.0 loop until stdin reaches EOF.
 ///
@@ -277,6 +278,9 @@ impl McpServer {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        if let Some(message) = boundary::removed_tool(name) {
+            return rpc_error(req_id, JSONRPC_INVALID_PARAMS, message);
+        }
         let canonical = match args::tool_name(name, &mut args) {
             Ok(name) => name,
             Err(e) => {
@@ -301,8 +305,7 @@ impl McpServer {
             .filter(|t| t.is_string() || t.is_number())
             .cloned();
         let long = catalog::long_running(canonical);
-        let progress = long && (canonical != "arb_capture_start" || args["wait_connected"] == true);
-        let activity = Activity::new(canonical, token.filter(|_| progress));
+        let activity = Activity::new(canonical, token.filter(|_| long));
         if let Some(task) = params.get("task") {
             if !self.version.supports_tasks() || !long {
                 return rpc_error(
@@ -336,7 +339,7 @@ impl McpServer {
         self.activity.check(&self.session)?;
         self.activity.notify(&self.session, method);
         // A request that may already have reached the daemon is only replayed when the method is
-        // read-only; mutating methods (save/export/trash/capture) are never retried automatically.
+        // read-only; mutating methods (save/export/screenshot) are never retried automatically.
         let retry_safe = is_retry_safe_method(method);
         for attempt in 0..2 {
             if self.client.is_none() {
@@ -401,7 +404,6 @@ fn is_retry_safe_method(method: &str) -> bool {
         method,
         "system.hello"
             | "system.status"
-            | "device.list"
             | "config.get"
             | "bundle.list"
             | "timeline.summary"

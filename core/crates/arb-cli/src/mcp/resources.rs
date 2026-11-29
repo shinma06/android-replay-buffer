@@ -20,19 +20,20 @@ const TEMPLATES: &[(&str, &str)] = &[
     ),
     (
         "frame/{frame_index}",
-        "Raw PNG (~500 KB base64). Use arb_inspect_frames(include_images:true) for JPEG tiles (~45 KB).",
+        "Raw PNG (~250-350 KB base64). arb_inspect_frames(include_images:true) returns one composite JPEG (~65-105 KB).",
     ),
 ];
 
 /// RFC 6570 form-style query expansion: with no variables it is the plain `logs` URI (#586-D).
-const LOGS_TEMPLATE: &str = "logs{?min_level,package,cursor,limit}";
+const LOGS_TEMPLATE: &str = "logs{?min_level,package,cursor,limit,exclude_noise_candidates}";
 /// Rows per logs resource page when `limit` is omitted (the `arb_query_logs` default).
 const LOGS_DEFAULT_LIMIT: u64 = 100;
 
 /// Validated `arb://bundles/{id}/logs` query variables as `bundle.query_logs` parameters.
 ///
 /// Every variable may appear once: `min_level` (`V`/`D`/`I`/`W`/`E`/`F`), `package` (non-blank),
-/// `cursor` (a previous `next_cursor`) and `limit` (`1..=500`). Anything else is `-32602`.
+/// `cursor` (a previous `next_cursor`), `limit` (`1..=500`) and `exclude_noise_candidates`
+/// (`true`/`false`, as in `arb_query_logs`). Anything else is `-32602`.
 fn log_query(query: Option<&str>) -> Result<serde_json::Map<String, Value>, Failure> {
     use super::project::logs::MAX_PAGE_ROWS;
     let mut params = serde_json::Map::new();
@@ -40,7 +41,7 @@ fn log_query(query: Option<&str>) -> Result<serde_json::Map<String, Value>, Fail
         let mut failure = Failure::invalid(format!("invalid logs resource {field}: {cause}"));
         failure.detail = Some(json!({"details": {"field": field, "got": got}}));
         failure.hint = Some(format!(
-            "Use arb://bundles/{{bundle_id}}/{LOGS_TEMPLATE} with min_level V/D/I/W/E/F, limit 1..={MAX_PAGE_ROWS} and cursor = a previous next_cursor."
+            "Use arb://bundles/{{bundle_id}}/{LOGS_TEMPLATE} with min_level V/D/I/W/E/F, limit 1..={MAX_PAGE_ROWS}, cursor = a previous next_cursor and exclude_noise_candidates true/false."
         ));
         failure
     };
@@ -74,7 +75,10 @@ fn log_query(query: Option<&str>) -> Result<serde_json::Map<String, Value>, Fail
                     ));
                 }
             },
-            "min_level" | "package" | "cursor" => {
+            "exclude_noise_candidates" if matches!(value.as_str(), "true" | "false") => {
+                json!(value == "true")
+            }
+            "min_level" | "package" | "cursor" | "exclude_noise_candidates" => {
                 return Err(invalid(&key, &value, "bad value"));
             }
             _ => return Err(invalid(&key, &value, "unknown variable")),
@@ -108,12 +112,12 @@ fn query_component(raw: &str) -> Option<String> {
 /// The same resource URI with `cursor` set to `next`, the other variables kept in order.
 fn next_logs_uri(base: &str, params: &serde_json::Map<String, Value>, next: &str) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
-    for key in ["min_level", "package", "limit"] {
+    for key in ["min_level", "package", "limit", "exclude_noise_candidates"] {
         match params.get(key) {
             Some(Value::String(v)) => {
                 query.append_pair(key, v);
             }
-            Some(v @ Value::Number(_)) => {
+            Some(v @ (Value::Number(_) | Value::Bool(_))) => {
                 query.append_pair(key, &v.to_string());
             }
             _ => {}
@@ -256,8 +260,74 @@ fn prompts() -> Value {
     json!([
         {"name":"investigate_crash","description":"Investigate a crash in a saved bundle","arguments":[{"name":"package","description":"Target package","required":false},{"name":"bundle_id","description":"Bundle ID to investigate","required":false}]},
         {"name":"triage_recent_bug","description":"Save and investigate the bug that just happened","arguments":[{"name":"package","description":"Target package","required":false},{"name":"duration_secs","description":"Seconds to save (5-600)","required":false},{"name":"keyword","description":"Log search keyword","required":false}]},
-        {"name":"safe_cleanup_review","description":"Review trash cleanup candidates before deleting","arguments":[{"name":"ignore_grace","description":"Include bundles still in the grace period (true/false)","required":false}]}
+        {"name":"export_evidence_clip","description":"Find a span in a saved bundle, verify its boundaries and export an exact MP4 clip or PNG frame","arguments":[{"name":"bundle_id","description":"Bundle ID to export from","required":false},{"name":"goal","description":"What the clip must show","required":false}]}
     ])
+}
+
+/// Where an agent finds evidence without changing the human's recording: the crash autosave,
+/// then a fresh save of the live or retained buffer, else a saved bundle or the human.
+const FIND_BUNDLE: &str = "Call arb_status({}). Use crash_autosave.last_bundle_id if set; otherwise pick a bundle with arb_list_bundles({}). If there is none and capture.buffer.can_save is false, ask the human to enable recording (Android Studio, arb-tray or arb-cli) and reproduce it.";
+
+fn investigate_crash(args: &Value) -> String {
+    let id = args["bundle_id"].as_str().unwrap_or("<bundle_id>");
+    let prefix = if args["bundle_id"].is_null() {
+        format!("0. {FIND_BUNDLE}\n")
+    } else {
+        String::new()
+    };
+    let mut overview = json!({"bundle_id":id,"max_error_logs":20});
+    if let Some(package) = args["package"].as_str() {
+        overview["package"] = json!(package);
+    }
+    let frame = json!({"bundle_id":id,"mode":"single","frame_index":45});
+    let logs =
+        json!({"bundle_id":id,"start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
+    format!(
+        "{prefix}1. Call arb_timeline_overview({overview}).\n2. Read crashes[0] stack_top, first_app_frame, caused_by, and process_events.\n3. Open the frame at frame_index_hint, e.g. (hint=45) arb_inspect_frames({frame}).\n4. Read the logs before it with arb_query_logs({logs}): start = max(0, hint-30), end = hint. Without a hint, pick a frame from screens."
+    )
+}
+
+fn triage_recent_bug(args: &Value) -> Result<String, Failure> {
+    let mut save = json!({"duration_secs":60});
+    if let Some(package) = args["package"].as_str() {
+        save["package"] = json!(package);
+    }
+    if let Some(secs) = args["duration_secs"].as_str() {
+        let secs = secs
+            .parse::<u64>()
+            .ok()
+            .filter(|v| (5..=600).contains(v))
+            .ok_or("duration_secs must be an integer in 5..=600")?;
+        save["duration_secs"] = json!(secs);
+    }
+    let mut logs = json!({"bundle_id":"<bundle_id>","start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
+    if let Some(word) = args["keyword"].as_str() {
+        logs["keyword"] = json!(word);
+    }
+    Ok(format!(
+        "1. Call arb_status({{}}). If crash_autosave.last_bundle_id is set, investigate it with arb_timeline_overview first. If capture.buffer.can_save is false, ask the human to enable recording (Android Studio, arb-tray or arb-cli) and reproduce the bug, or inspect saved bundles with arb_list_bundles({{}}).\n2. Save with arb_save_and_inspect({save}) (add \"detail\":\"summary\" for a compact first view) and read save.warning_codes.\n3. Pick a frame from crashes, process_events, screens, taps or injected_inputs (e.g. 45), then compare screen and logs with arb_inspect_frames({{\"bundle_id\":\"<bundle_id>\",\"mode\":\"single\",\"frame_index\":45}}) and arb_query_logs({logs})."
+    ))
+}
+
+fn export_evidence_clip(args: &Value) -> String {
+    let id = args["bundle_id"].as_str().unwrap_or("<bundle_id>");
+    let mut text = String::new();
+    if let Some(goal) = args["goal"].as_str() {
+        let _ = writeln!(text, "Goal: {goal}");
+    }
+    if args["bundle_id"].is_null() {
+        let _ = writeln!(text, "0. {FIND_BUNDLE}");
+    }
+    let overview = json!({"bundle_id":id,"detail":"summary"});
+    let sheet = json!({"bundle_id":id,"mode":"contact_sheet","start_frame":"<in>","end_frame":"<out>","include_images":false});
+    let trim =
+        json!({"bundle_id":id,"in_frame_index":"<in>","out_frame_index":"<out>","burn_taps":true});
+    let png = json!({"bundle_id":id,"frame_index":"<n>","output_dir":"<dir>"});
+    let _ = write!(
+        text,
+        "1. Find the span with arb_timeline_overview({overview}): crashes, process_events, screens and taps give frame indices.\n2. Check the candidate frames with arb_inspect_frames({sheet}); repeat with include_images:true for ONE composite JPEG and verify visually that the first and last tiles bound the evidence.\n3. Export the clip with arb_export_trim({trim}) (or in_time_ns/out_time_ns from the frames' offset_ns for exact time; output_path or dest_dir for the destination). Read encoding_mode, source_frame_count and exported_frame_count.\n4. For a still, use arb_export_frame_png({png}). Exports never modify the source bundle."
+    );
+    text
 }
 
 fn prompt_get(p: &Value) -> Result<Value, Failure> {
@@ -266,7 +336,14 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
     let def = defs
         .as_array()
         .and_then(|defs| defs.iter().find(|d| d["name"] == name))
-        .ok_or("unknown prompt")?;
+        .ok_or_else(|| {
+            Failure::invalid(
+                super::boundary::removed_prompt(name).map_or_else(
+                    || format!("unknown prompt {name}: use investigate_crash, triage_recent_bug or export_evidence_clip"),
+                    str::to_owned,
+                ),
+            )
+        })?;
     if let Some(arguments) = p.get("arguments") {
         for (key, v) in arguments.as_object().ok_or("arguments must be an object")? {
             if !v.is_string()
@@ -280,61 +357,10 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
     }
     let args = &p["arguments"];
     let guide = match name {
-        "investigate_crash" => {
-            let id = args["bundle_id"].as_str().unwrap_or("<bundle_id>");
-            let prefix = if args["bundle_id"].is_null() {
-                "0. Pick a bundle with arb_list_bundles({}).\n"
-            } else {
-                ""
-            };
-            let mut overview = json!({"bundle_id":id,"max_error_logs":20});
-            if let Some(package) = args["package"].as_str() {
-                overview["package"] = json!(package);
-            }
-            let frame = json!({"bundle_id":id,"mode":"single","frame_index":45});
-            let logs = json!({"bundle_id":id,"start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
-            format!(
-                "{prefix}1. Call arb_timeline_overview({overview}).\n2. Read crashes[0] stack_top, first_app_frame, caused_by, and process_events.\n3. Open the frame at frame_index_hint, e.g. (hint=45) arb_inspect_frames({frame}).\n4. Read the logs before it with arb_query_logs({logs}): start = max(0, hint-30), end = hint. Without a hint, pick a frame from screens."
-            )
-        }
-        "triage_recent_bug" => {
-            let mut save = json!({"duration_secs":60});
-            if let Some(package) = args["package"].as_str() {
-                save["package"] = json!(package);
-            }
-            if let Some(secs) = args["duration_secs"].as_str() {
-                let secs = secs
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|v| (5..=600).contains(v))
-                    .ok_or("duration_secs must be an integer in 5..=600")?;
-                save["duration_secs"] = json!(secs);
-            }
-            let mut logs = json!({"bundle_id":"<bundle_id>","start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
-            if let Some(word) = args["keyword"].as_str() {
-                logs["keyword"] = json!(word);
-            }
-            format!(
-                "1. Check capture state and input_capture with arb_status({{}}).\n2. Save with arb_save_and_inspect({save}) and read save.warning_codes.\n3. Pick a frame from crashes, process_events, screens, taps or injected_inputs (e.g. 45), then compare screen and logs with arb_inspect_frames({{\"bundle_id\":\"<bundle_id>\",\"mode\":\"single\",\"frame_index\":45}}) and arb_query_logs({logs})."
-            )
-        }
-        _ => {
-            let ignore = args["ignore_grace"]
-                .as_str()
-                .unwrap_or("false")
-                .parse::<bool>()
-                .map_err(|_| Failure::invalid("ignore_grace must be true or false"))?;
-            let preview = if ignore {
-                json!({"ignore_grace":true})
-            } else {
-                json!({})
-            };
-            let mut execute = preview.clone();
-            execute["dry_run"] = json!(false);
-            format!(
-                "1. Preview with arb_gc_bundles({preview}) (dry_run defaults to true).\n2. Review candidates, protection reasons and estimated_reclaim_bytes.\n3. Once confirmed, run arb_gc_bundles({execute}). If failed jobs remain, check arb_jobs({{\"action\":\"list\"}})."
-            )
-        }
+        "investigate_crash" => investigate_crash(args),
+        "triage_recent_bug" => triage_recent_bug(args)?,
+        "export_evidence_clip" => export_evidence_clip(args),
+        other => return Err(Failure::invalid(format!("unknown prompt {other}"))),
     };
     Ok(
         json!({"description":def["description"],"messages":[{"role":"user","content":{"type":"text","text":guide}}]}),
@@ -464,19 +490,22 @@ impl McpServer {
             .find(|known| *known == name)
             .and_then(|known| catalog::tool_output_schema(self.version, known))
             .ok_or_else(|| {
-                Failure::invalid(format!(
-                    "{SCHEMA_PREFIX}<tool> needs a tool name from tools/list: {uri}"
-                ))
+                Failure::invalid(super::boundary::removed_tool(name).unwrap_or_else(|| {
+                    format!("{SCHEMA_PREFIX}<tool> needs a tool name from tools/list: {uri}")
+                }))
             })?;
         Ok(json!({"contents":[{"uri":uri,"mimeType":SCHEMA_MIME,"text":schema.to_string()}]}))
     }
 
-    /// `arb://bundles/{id}/logs{?min_level,package,cursor,limit}`: the `arb_query_logs` page for
-    /// the same variables (main timeline, compact rows, 100 rows and 48 KB by default). A page
-    /// with more rows names the next one in `next_uri`.
+    /// `arb://bundles/{id}/logs{?min_level,package,cursor,limit,exclude_noise_candidates}`: the
+    /// `arb_query_logs` page for the same variables (main timeline, compact rows, 100 rows and
+    /// 48 KB by default). A page with more rows names the next one in `next_uri`.
     fn read_logs(&mut self, uri: &str, id: &str, query: Option<&str>) -> Result<Value, Failure> {
         let variables = log_query(query)?;
         let mut params = variables.clone();
+        let applied = self
+            .noise_exclusions(id, &mut params)
+            .map_err(|e| resource_error(e, uri))?;
         params.insert("bundle_id_or_path".into(), json!(id));
         params.entry("limit").or_insert(json!(LOGS_DEFAULT_LIMIT));
         params.insert("bucket".into(), json!("main"));
@@ -484,6 +513,9 @@ impl McpServer {
             .call_daemon("bundle.query_logs", &Value::Object(params))
             .map_err(|e| resource_error(e, uri))?;
         let mut body = logs_resource_body(page, uri.split('?').next().unwrap_or(uri), &variables);
+        if let Some(tags) = applied {
+            body["applied_exclude_tags"] = json!(tags);
+        }
         super::english::project(&mut body);
         Ok(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":body.to_string()}]}))
     }
@@ -620,16 +652,16 @@ mod tests {
         assert_eq!(log_query(None).unwrap(), serde_json::Map::new());
         assert_eq!(log_query(Some("")).unwrap(), serde_json::Map::new());
         let params = log_query(Some(
-            "min_level=E&package=+com.example.app+&cursor=41&limit=500",
+            "min_level=E&package=+com.example.app+&cursor=41&limit=500&exclude_noise_candidates=true",
         ))
         .unwrap();
         assert_eq!(
             serde_json::Value::Object(params.clone()),
-            json!({"min_level":"E","package":"com.example.app","cursor":"41","limit":500})
+            json!({"min_level":"E","package":"com.example.app","cursor":"41","limit":500,"exclude_noise_candidates":true})
         );
         assert_eq!(
             next_logs_uri("arb://bundles/b1/logs", &params, "99"),
-            "arb://bundles/b1/logs?min_level=E&package=com.example.app&limit=500&cursor=99"
+            "arb://bundles/b1/logs?min_level=E&package=com.example.app&limit=500&exclude_noise_candidates=true&cursor=99"
         );
         // Percent-encoded package names decode like any form value.
         assert_eq!(
@@ -658,6 +690,8 @@ mod tests {
             ("min_level=%E", "min_level"),
             ("cursor=4%31%", "cursor"),
             ("%FFlimit=1", "query"),
+            ("exclude_noise_candidates=yes", "exclude_noise_candidates"),
+            ("exclude_noise_candidates=", "exclude_noise_candidates"),
         ] {
             let failure = log_query(Some(query)).unwrap_err();
             assert_eq!(failure.rpc_code, -32602, "{query}");

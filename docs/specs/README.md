@@ -18,7 +18,7 @@
 | 書き出し | `arbd::media_engine` と `inspect_export` が RPC 別に生成・公開 | Studio の完全バンドル／CLI・MCP の単独 MP4 | 同じ `[IN, OUT)` を映像・音声・ログ・入力に適用。Studio の共有動画は新規バンドル内、単独共有の既定ではカタログ増分 0 | K9・K13、G3、S4、四ストリーム統合試験、Miri M2（MP4 パーサ） |
 | 音声・端末 API | `arb-core::audio_policy` と音声方針表、端末の AAC ハンドシェイク | 起動時の希望／観測結果、非対応 API／実行時失敗 | API 28〜32 は既定で音声なし。33〜37 を含む 33 以上は端末出力を維持して試行。互換方式は 30 以上で明示選択。方式の自動切替なし | K11、G8、S3、KON-6、TCB-17 |
 | 入力・描画 | 端末 getevent、`arbd` の軸校正、保存座標の読取投影 | 注入操作／観測、端末軸／画面ピクセル、オーバーレイ／焼き込み | 校正済み軸と既知寸法では範囲外を端に制限。概要・クロップ・Studio・焼き込みは同じ位置。応答は端末ピクセル（`x_display`）と映像ピクセル（`x_video`）を名前で分け、概要と調査の映像ピクセルは一致する。クロップ矩形はメタデータと描画で同じ純関数。確定済み入力は書き換えない | K6・K7・K21、軸・読取の回帰、G3、TCB-08、注入要求の K17・TCB-22 |
-| RPC・CLI・MCP | `arbd` のディスパッチと構造化結果、MCP ツール表と交渉版（`version.rs` の能力述語）、MCP の応答投影（`mcp/project`） | デーモン業務エラー／伝送断、RPC 名／公開ツール名、デーモン RPC の形／MCP の投影 | 同一要求は同じ結果。4 版とも 21 ツールを 1 応答（30,000 バイト以下、`outputSchema` は `arb://schemas/{tool}` で個別取得）で列挙し、軽量既定（`fields: compact`・`include_image: false`）、別名の同値併用許容・異値の全キー details、本文の resource_links を共有。`arb_query_logs` は MCP だけ `limit` 1〜500 と本文 48 KB の分割で、cursor で辿ると全行がちょうど 1 回ずつ返る。GC・forget は全非空区分と件数、保存成功は共有判定から投影。保存して調査と概要は同じ条件で同じエラー集約。ノイズ候補・軽量行・ローカル時刻は行を減らさない。`package` はエラー集約・ノイズ候補だけを絞り、クラッシュ・プロセス終了・画面・タップ・アプリログは全行に注釈を付け、どこにも現れなければ `package_not_seen` を返す。ログのリソースは同じ変数の `arb_query_logs` と同じ行を返す。一覧は `(created_at_utc, bundle_id)` 降順のカーソルで全行を 1 回ずつ返し、デーモンの全件一覧は変えない。退避・復元は既定 4 項目、表示 `path` だけ拡張長プレフィックスを外し、インライン画像は既定 JPEG（長辺 1,024 px）。2025-06-18 以降は本体を `structuredContent` に 1 回だけ載せ `content[0].text` は英語の 1 行要約、旧 2 版は完全な JSON テキスト。MCP の表示文（説明・指示・プロンプト・エラー・警告）は構造化コードから英語へ投影し、IDE・CLI の日本語表示とは独立 | RS-1〜6、KON-1〜7、実 stdio・スキーマ検査、ノイズ候補・別名組・48 KB 分割・package 注釈の proptest、TCB-19・TCB-21 |
+| RPC・CLI・MCP | `arbd` のディスパッチと構造化結果、MCP ツール表と交渉版（`version.rs` の能力述語）、MCP の応答投影（`mcp/project`） | デーモン業務エラー／伝送断、RPC 名／公開ツール名、デーモン RPC の形／MCP の投影 | 同一要求は同じ結果。MCP は人間と同じ `arbd` を共有するので非干渉の 10 ツールだけを公開し、録画制御・端末選択・設定変更・バンドルの削除と整理・保存ジョブの操作を持たない（撤去した名前は `-32602` で人間側の入口を案内、全ツール `destructiveHint: false`）。4 版とも 10 ツールを 1 応答（15,000 バイト以下、`outputSchema` は `arb://schemas/{tool}` で個別取得）で列挙し、軽量既定（`fields: compact`・`include_image: false`）、別名の同値併用許容・異値の全キー details、本文の resource_links を共有。`arb_query_logs` は MCP だけ `limit` 1〜500 と本文 48 KB の分割で、cursor で辿ると全行がちょうど 1 回ずつ返る。GC・forget（IDE・CLI）は全非空区分と件数、保存成功は共有判定から投影。保存して調査と概要は同じ条件で同じエラー集約と同じ `detail` 投影。ノイズ候補・軽量行・ローカル時刻は行を減らさない。既定の `detail: "full"` と `exclude_noise_candidates: false` は証跡の行を落とさず、行を減らすのは明示指定の `detail: "summary"`（同じ項目名のまま一覧を最新側で切り詰め、`summary_truncation` で件数を明示）と `exclude_noise_candidates: true`（候補タグを `applied_exclude_tags` で明示し、F 行・クラッシュ元のタグは除外しない）だけ。`package` はエラー集約・ノイズ候補だけを絞り、クラッシュ・プロセス終了・画面・タップ・アプリログは全行に注釈を付け、どこにも現れなければ `package_not_seen` を返す。ログのリソースは同じ変数の `arb_query_logs` と同じ行を返す。一覧は `(created_at_utc, bundle_id)` 降順のカーソルで全行を 1 回ずつ返し、デーモンの全件一覧は変えない。表示 `path` だけ拡張長プレフィックスを外し、インライン画像は既定 JPEG（長辺 1,024 px）。2025-06-18 以降は本体を `structuredContent` に 1 回だけ載せ `content[0].text` は英語の 1 行要約、旧 2 版は完全な JSON テキスト。MCP の表示文（説明・指示・プロンプト・エラー・警告）は構造化コードから英語へ投影し、IDE・CLI の日本語表示とは独立 | RS-1〜6、KON-1〜7、実 stdio・スキーマ検査、ノイズ候補・別名組・48 KB 分割・package 注釈の proptest、TCB-19・TCB-21 |
 
 <a id="impact"></a>
 
@@ -27,7 +27,7 @@
 | 変更の入口 | 同時に読む SPEC | 他層へ辿る順序と回帰の観測点 | 対応する証明・試験 |
 | --- | --- | --- | --- |
 | 録画開始・停止、リング上限、親終了 | 01・02・05・06・07 | device-agent → `live_adb.rs`・`capture.rs` → ring／catalog → CLI・MCP・IDE 状態。再接続・保存中に端末や pin を失わないか。明示 serial の開始は失敗時に設定・取得要求・世代を変えず、接続予約を黙って上書きしないか | K4・K5、S1〜S3・S3b・S5、G2・G5、共有表 `capture_intent_rows` |
-| 保存先・失敗ジョブの救出 | 02・06 | 出力先の事前検査 → 捕捉ロック下の pin 予算 → catalog の失敗分類・救出済みフラグ → RPC・MCP・IDE の復旧操作 | K5・K16、S2、SV-08、実 IPC・4 版の stdio 試験 |
+| 保存先・失敗ジョブの救出 | 02・06 | 出力先の事前検査 → 捕捉ロック下の pin 予算 → catalog の失敗分類・救出済みフラグ → RPC・CLI・IDE の復旧操作（MCP は `arb_status.save.failed_jobs` で件数と復旧先を示すだけ） | K5・K16、S2、SV-08、実 IPC・4 版の stdio 試験 |
 | アンカー、ドレイン、ログ検索・概要 | 02・03・06・07 | 端末統計 → wire → 選別・保存 → RPC → CLI／MCP・Studio。スリープ、チャンク破損、静止中の同じログで所属・欠落数・表示フレームを比較。端末時計のずれは状態・manifest・概要で同じ規則（ライブ・`host_clock_anchor`・`trigger_estimate`）を使い、タップとログの `offset_ms` は複数 boot でも同じ原点 | K1〜K3・K10・K22、S3、G4・G6、操作結果表、ログ検索試験 |
 | 被覆台帳・引き継ぎ・保存の警告 | 02・03・06・07 | ビーコン・フレーム・ログ・ギャップ → `capture.rs` の台帳 → ジョブパラメータ → 選別・MP4 の末尾長 → `display_frames` → RPC・CLI／MCP・IDE。静止・切断・録画開始直後・両端に行がない保存で、`carried_in`・各被覆時間・警告の 1 対 1 を比較 | K14、G3、`capture_evidence_rows`、MCP 実 stdio、`PddContractTablesTest` |
 | クラッシュ詳細・プロセス終了・`package` 注釈 | 02・06・07 | 保存ログ（`AndroidRuntime`・`ActivityManager`・lmkd・events の UID）→ `arb-core::analytics` の読取時導出 → `timeline.overview` の注釈・警告 → `arb_timeline_overview`・`arb_save_and_inspect`。既存 WORM バンドル、偽装 UID、am_crash だけのクラッシュ、存在しないパッケージで、行数・順序・`package_not_seen` を比較 | K18、G9、`crash-detail-table.json`、実 stdio・スキーマ検査、TCB-23 |
@@ -64,10 +64,10 @@
 | [端末選択](device-selection-policy-table.json) | serial の検証、開始・停止時の録画意図と端末の永続化（明示 serial は接続後に確定、CI-01〜09）、再起動後の候補選択（S3・S3b） |
 | [操作結果](ui-feedback-contract-table.json) | GC・登録解除・保存・実体状態・RPC エラー等の期待値 |
 | [調査・書き出しの警告](ui-feedback-contract-table.json) | `silent_success_rows` を RPC・CLI・MCP・IDE で照合。K19 がコンタクトシートの両端・重要フレーム・除外集合を検証 |
-| [MCP ツール](mcp-tools-table.json) | 公開 21 ツールの別名（全組 `allowEqual`）・排他・入力・出力型・注釈・タスク対応 |
+| [MCP ツール](mcp-tools-table.json) | 公開する非干渉 10 ツールの別名（全組 `allowEqual`）・排他・入力・出力型・注釈・タスク対応 |
 | [再生トレース](playback-s6-traces.json) | S6 の時計、遅延応答、再取得、タブの解放 |
 | [トリムトレース](studio-trim-s7-traces.json) | S7 の三状態・確定境界・中断・遅延応答。Kotlin 本番と 22 ケース・122 ステップを共有 |
-| [スキーマ検査](../../core/scripts/check-mcp-trim-schema.py)・[表示名ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ide/ArbBrandingGuardTest.kt) | 交渉版別の 21 ツールと実書き出し、IDE と仕様書の表示名 |
+| [スキーマ検査](../../core/scripts/check-mcp-trim-schema.py)・[表示名ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ide/ArbBrandingGuardTest.kt) | 交渉版別の 10 ツール・撤去名の拒否と実書き出し、IDE と仕様書の表示名 |
 | [クラッシュ詳細・プロセス終了](crash-detail-table.json) | 固定ログ列から `stack_top`・`first_app_frame`・`caused_by` と `process_events`（偽装 UID 10xxx の拒否、複数プロセスを含む force-stop の統合、クラッシュ・kill 直後の has died の抑止、ANR 後の死亡の保持）を引く。K18・G9・TCB-23 |
 | [TCB 公理台帳](../proofs/tcb-axioms.md) | K1〜K24、S1〜S7、G1〜G9、M1〜M2、構造ガードと実機・外部実装への依存 |
 
@@ -142,6 +142,7 @@
 | 同じ主ログで概要と検索の表示フレームが異なる | バグ | 同一 boot の ns 時刻・同一 VFR 表を使う。UTC の表示精度はミリ秒。 | [SPEC-03](SPEC-03-protocol-media.md) |
 | ログに影響するチャンク破損後も欠落 0・完全と報告 | バグ | 行数不明は null。送信キューのフレーム欠落数もログ行数に換算しない。 | [SPEC-02](SPEC-02-time-selection-bundle.md) |
 | 2025-06-18 以降の MCP のスクリーンショットにインライン画像がない | 仕様 | 既定は保存パスとメタデータ。旧 2 版の既定と異なり PNG 本体は明示指定する。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
+| MCP から録画の開始・停止、端末選択、設定変更、バンドルの削除・整理、保存ジョブの回復ができない | 仕様 | 人間とエージェントが同じ `arbd` を使うための非干渉境界。人間が Android Studio・`arb-tray`・`arb-cli` で操作し、撤去したツール名は `-32602` で入口を案内する。エージェントが人間の共有状態を変えられればバグ。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
 | Task 非対応ツール、または不正な taskId で引数エラー | 仕様 | ID の欠落・型違い・未知／期限切れには個別の理由を返す。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
 | API 37 の軸外タップが画面端に出た | 仕様 | 端へクランプする。校正前の現行形式の記録も既知寸法なら読取時に補正する。 | [SPEC-07](SPEC-07-device-capture-audio-input.md) |
 

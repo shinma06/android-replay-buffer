@@ -1,6 +1,8 @@
 # Android Replay Buffer (ARB)
 
-Android 端末の画面・logcat・タップ・時刻情報を常時バッファし、不具合を見つけた瞬間の「直近 N 秒」をバンドルとして保存する開発者向けツールです。Android Studio（IntelliJ）プラグイン、CLI、MCP サーバー、トレイが同じ常駐デーモンと同じ保存処理を共有し、GUI・CLI・MCP の挙動は同一です。
+Android 端末の画面・logcat・タップ・時刻情報を常時バッファし、不具合を見つけた瞬間の「直近 N 秒」をバンドルとして保存する開発者向けツールです。Android Studio（IntelliJ）プラグイン、CLI、MCP サーバー、トレイが同じ常駐デーモンと同じ保存処理を共有します。端末を操作するのは人間でも Android CLI などの別ツールでもよく、ARB は端末を操作せずに記録だけを行います。
+
+MCP サーバーは AI エージェント向けの**非干渉の 10 ツール**（状態確認・バンドル一覧・保存・保存して調査・スクリーンショット・概要・ログ検索・フレーム確認・MP4 トリム書き出し・フレーム PNG 書き出し）を提供し、不具合の原因調査と高精度な証跡（MP4 クリップ・PNG）の書き出しに特化します。録画の開始・停止、端末選択、設定、バンドルの削除・整理、失敗した保存ジョブの回復は人間が Android Studio・`arb-tray`・`arb-cli` で管理し、MCP からは変更できません。人間とエージェントが同じデーモンを同時に使っても互いの操作に干渉しません。
 
 Android Replay Buffer（ARB）は Rust コア・Android 端末エージェント・Compose / Jewel プラグインの 3 層で構成されます。製品の要件・仕様・検証記録は [`docs/`](docs/) にあります。
 
@@ -8,7 +10,7 @@ Android Replay Buffer（ARB）は Rust コア・Android 端末エージェント
 
 | ディレクトリ | 内容 |
 | --- | --- |
-| [`core/`](core/) | Rust ワークスペース。`arbd`（常駐デーモン）、`arb-cli`（CLI と 21 ツールの MCP サーバー）、`arb-tray`（トレイ）、`arb-core` / `arb-os` / `arb-adb` / `arb-media` / `arb-storage`（共有ライブラリ） |
+| [`core/`](core/) | Rust ワークスペース。`arbd`（常駐デーモン）、`arb-cli`（CLI と非干渉 10 ツールの MCP サーバー）、`arb-tray`（トレイ）、`arb-core` / `arb-os` / `arb-adb` / `arb-media` / `arb-storage`（共有ライブラリ） |
 | [`device-agent/`](device-agent/) | 端末側 Companion（Java、`arb-companion.dex.jar`）と、パッチ済み scrcpy 音声取得 DEX |
 | [`ide-plugin/`](ide-plugin/) | Android Studio / IntelliJ プラグイン（Kotlin、Compose / Jewel）。`arbd` / `arb-cli` / `arb-tray` と DEX を同梱した自己完結 ZIP（zsh 不要） |
 | [`docs/`](docs/) | 要件（REQ）・仕様（SPEC）・検証記録（VER）。[`sara`](https://crates.io/crates/sara-cli) でトレーサビリティを検査 |
@@ -28,14 +30,14 @@ Android Replay Buffer（ARB）は Rust コア・Android 端末エージェント
 | **推奨（全機能）** | **Android 13（API 33）以上** | 上記すべて + 端末音声キャプチャ（端末側の再生音を止めない `audio_source=playback audio_dup=true`）・音声付き A/V 再生・音声付き `share.mp4` 出力 |
 | **非サポート** | **Android 8.1（API 27）以下** | 動作保証外（接続時に非ブロッキング警告を表示） |
 
-CLI は `arb-cli config set --audio-capture-mode output_compat`、MCP は `arb_config_update` の `audio_capture_mode` で切り替えます。既定に戻す値は `playback_dup` です。録画中に切り替えると、同じ端末へ再接続して選んだ方式を試します。
+Android Studio の設定、または `arb-cli config set --audio-capture-mode output_compat` で切り替えます（MCP は `arb_status.config_summary` で現在値を読むだけです）。既定に戻す値は `playback_dup` です。録画中に切り替えると、同じ端末へ再接続して選んだ方式を試します。
 
 ### Android Studio プラグイン / 他 IDE
 
 | 区分 | 対象環境 | 利用方法 |
 | --- | --- | --- |
 | **Android Studio プラグイン対応** | **Android Studio Rabbit（2026.2 / IntelliJ Platform `262.9437.185`〜`262.*`）** | 現行安定版の IntelliJ / Java 25 + JetBrains Jewel `composeUI()` 世代に追従。`arb-ide-plugin-<version>.zip` を導入 |
-| **旧 Android Studio（Panda / Quail 等）・他 IDE（VS Code / Cursor 等）** | Linux / macOS / Windows | IDE 非依存のネイティブ **`arb-tray` + `arb-cli` + MCP** で全機能を利用可能（`arb-<OS>-<arch>.zip`） |
+| **旧 Android Studio（Panda / Quail 等）・他 IDE（VS Code / Cursor 等）** | Linux / macOS / Windows | IDE 非依存のネイティブ **`arb-tray` + `arb-cli`** で全機能、MCP で調査・書き出しを利用可能（`arb-<OS>-<arch>.zip`） |
 
 ## 使う
 
