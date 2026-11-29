@@ -10,12 +10,64 @@
 //! dots or spaces, `/`, reserved device names, empty components, invalid characters) or that is
 //! too long for the classic `MAX_PATH` limit keeps its prefix.
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Longest display path without the extended-length prefix (`MAX_PATH` minus the terminator).
 pub const MAX_PLAIN_PATH_CHARS: usize = 259;
 
 const VERBATIM: &str = r"\\?\";
+
+/// Canonicalizes the longest existing ancestor of `path` and re-appends the rest, so paths
+/// that do not exist yet can still be compared against canonical directories.
+#[must_use]
+pub fn canonicalize_lenient(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut cursor = path;
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(if cursor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            cursor
+        }) {
+            let mut out = canon;
+            for part in missing.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (cursor.parent(), cursor.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                cursor = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Resolves existing ancestors, preserving missing suffixes and non-Unicode filenames.
+/// Windows extended-length prefixes are shortened only when the path still names the same file.
+#[must_use]
+pub fn public_path(path: &Path) -> PathBuf {
+    display_path_buf(canonicalize_lenient(path))
+}
+
+/// Resolves the parent of a file destination while leaving its final entry intact.
+/// Atomic creation or replacement must operate on the named entry even if it is a symlink.
+#[must_use]
+pub fn public_output_file(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => display_path_buf(canonicalize_lenient(dir).join(name)),
+        _ => path.to_owned(),
+    }
+}
+
+fn display_path_buf(resolved: PathBuf) -> PathBuf {
+    match resolved.to_str() {
+        Some(text) => PathBuf::from(display_path_str(text).as_ref()),
+        None => resolved,
+    }
+}
 
 /// The display text of `path`: [`display_path_str`] applied to its lossy UTF-8 rendering.
 #[must_use]
@@ -194,11 +246,38 @@ mod tests {
         assert_eq!(display_path(Path::new(r"\\?\C:\x")), r"C:\x");
     }
 
+    #[test]
+    fn public_paths_resolve_directory_links_even_for_missing_descendants() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_dir;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as link_dir;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let alias = tmp.path().join("alias");
+        std::fs::create_dir(&root).unwrap();
+        link_dir(&root, &alias).unwrap();
+        let expected = std::path::PathBuf::from(display_path(&root.canonicalize().unwrap()));
+        // An explicit output file can be atomically replaced. Never redirect that
+        // operation to a symlink target, including when the leaf names a directory.
+        assert_eq!(
+            super::public_output_file(&alias),
+            super::public_path(tmp.path()).join("alias")
+        );
+        for suffix in ["", "new", "new/child"] {
+            assert_eq!(
+                super::public_path(&alias.join(suffix)),
+                expected.join(suffix)
+            );
+        }
+    }
+
     fn component() -> impl Strategy<Value = String> {
         "[A-Za-z0-9 ._$¹-]{1,12}"
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
         /// The result is either the input or the input without the prefix, never anything else,
         /// and a stripped drive path re-prefixed is the original text.
         #[test]

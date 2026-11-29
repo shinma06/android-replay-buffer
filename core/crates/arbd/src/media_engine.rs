@@ -23,6 +23,7 @@ use arb_media::playback::{
 };
 use arb_media::timeline::{end_ns, viewport_timestamps};
 use arb_media::trim::{PngExportMetadata, export_frame_png_with_metadata};
+use arb_os::display::public_path;
 use arb_os::shm::{FrameDescriptor, PixelFormat as ShmPixelFormat, ShmFrameRingWriter};
 use arb_storage::bundle_io::{
     BundleReader, ClockAnchorRecord, MediaPayload, SHARE_MP4_FILE, SHARE_TAPS_MP4_FILE,
@@ -864,6 +865,13 @@ pub fn export_trim(
     );
 
     Ok(ExportTrimResponse {
+        encoding: crate::protocol::ExportVideoEncoding::from_counts(
+            burn_taps_applied.into(),
+            trim_report.output_frame_count,
+            av_mux_report
+                .as_ref()
+                .map_or(trim_report.output_frame_count, |mux| mux.video_frame_count),
+        ),
         warnings,
         burned_tap_count,
         burned_physical_tap_count: burned_tap_count - burned_injected_tap_count,
@@ -1714,7 +1722,7 @@ pub fn build_timeline_summary(
 
     Ok(crate::protocol::TimelineSummaryResponse {
         bundle_id: summary.bundle_id.clone(),
-        path: bundle_dir.to_path_buf(),
+        path: public_path(bundle_dir),
         format: summary.format,
         bundle_kind: summary.bundle_kind,
         is_legacy: reader.is_legacy(),
@@ -1732,8 +1740,8 @@ pub fn build_timeline_summary(
         tap_main_count: main_taps.len(),
         tap_unanchored_count: unanchored_taps.len(),
         discontinuity_count: discs.len(),
-        video_path: reader.video_path(),
-        audio_path: reader.audio_path(),
+        video_path: reader.video_path().as_deref().map(public_path),
+        audio_path: reader.audio_path().as_deref().map(public_path),
         app_logs: summary.app_logs.clone(),
     })
 }

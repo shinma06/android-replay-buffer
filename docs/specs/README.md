@@ -10,7 +10,7 @@
 | --- | --- | --- | --- | --- |
 | 録画・リング | `arbd` が取得世代を所有し、`arb-storage` がチャンクと pin を管理 | 設定の録画意図／接続中の取得、プロジェクト窓／共有の子 | 旧世代の遅延通知は新世代を変えない。停止・再開の引継ぎは同じ serial・boot・保持窓内。pin 中は追い出さない | K4・K5、S1〜S3・S3b、クラッシュ時の S5 と永続 ID の仮定 TCB-16、クラッシュ前後の窓 K20 と待機中の pin 回復 G5 |
 | 被覆台帳 | `arbd` の `CapturePipeline` が `arb-core::coverage` の台帳を所有し、保存ジョブのパラメータに区間を永続化 | フレーム・ログ行の出現幅／ストリームが動いていた被覆、静止／切断 | 映像はフレームで開始し、ビーコンが途絶前に続く間だけ静止として延長。ギャップ・切断・停止・boot 変化・映像セッション再生成・世代交代で閉じ、古い世代は延長しない。引き継ぎは 1 本の被覆区間が窓前の最終フレームから `W0` までを含むときだけ。撮影時刻は書き換えず `video.carried_in` に記録 | K14、G3、保存の端から端までの試験（`capture_coverage_tests.rs`）、共有表 `capture_evidence_rows` |
-| 時計・窓 | `arb-core::time` と `selection`、端末ビーコン／ホスト時計 | 壁時計／経過時間、確定／不確実、保存の閉区間／実時間トリムの半開区間 | 同一 boot の Anchored は誤差区間の交差、Bounded は窓への完全包含で採用。部分交差する Bounded は不確実。未同期を確定列へ混ぜない。端末時計とホスト時計のずれ（`device_clock_offset`）は開示だけで、時刻を補正しない。ホスト時計の組は `manifest.json` に置き `clock_anchors` 表の種類を増やさない | K1〜K3・K22、G4、Miri M2、TCB-24 |
+| 時計・窓 | `arb-core::time` と `selection`、端末ビーコン／ホスト時計 | 壁時計／経過時間、確定／不確実、保存の閉区間／実時間トリムの半開区間 | 同一 boot の Anchored は誤差区間の交差、Bounded は窓への完全包含で採用。部分交差する Bounded は不確実。未同期を確定列へ混ぜない。端末時計とホスト時計のずれ（`device_clock_offset`）は開示だけで、時刻を補正しない。ホスト時計の組は `manifest.json` に置き `clock_anchors` 表の種類を増やさない | K1〜K3・K22・K24、G4、Miri M2、TCB-24 |
 | 映像のコミット | `arbd` の `mux_selected_video` が書き出すフレーム列、`arb-core::video_commit` の判定、`arb-storage` の確定前検査 | 窓内で選んだフレーム／`video.mp4` に書いたフレーム、先頭が欠けた `partial`／映像なしの `absent` | IDR がリングから失われた先頭の P フレームは最初の IDR まで破棄し、残りを `partial` で書く。復号できる IDR がなければ `absent`・0 枚・`frames` 0 行・`video.mp4` なし。`video.mp4` のない映像宣言、`frames` 行数と `frame_count` の不一致は確定させない | K15、保存の端から端までの試験（`capture_coverage_tests.rs` の W3B 再現 A・B）、`video_commit_properties.rs`、ストレージの確定前検査 |
 | 保存物・GC | `arb-storage` の確定 manifest と外部カタログ、公開は `arbd` | WORM 本体／編集・リース・退避、媒体切断／恒久欠損 | 実体削除には管理内・現行形式・退避済み・猶予条件・リース 0・対象ジョブ 0・同一性が必要。登録解除は実体に触れない | K5、S2、G1・G2、RS-4、KON-7、TCB-03・TCB-04 |
 | IDE アイコン | 操作の意味ごとの `ArbIcons` | Swing の Icon／Jewel の IconKey／XML の静的フィールド | 同じ操作は全画面で同じアイコンを使い、デザイン変更は正本 1 箇所に集約する | アイコン構造テスト・XML の解決試験 |
@@ -69,7 +69,7 @@
 | [トリムトレース](studio-trim-s7-traces.json) | S7 の三状態・確定境界・中断・遅延応答。Kotlin 本番と 22 ケース・122 ステップを共有 |
 | [スキーマ検査](../../core/scripts/check-mcp-trim-schema.py)・[表示名ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ide/ArbBrandingGuardTest.kt) | 交渉版別の 21 ツールと実書き出し、IDE と仕様書の表示名 |
 | [クラッシュ詳細・プロセス終了](crash-detail-table.json) | 固定ログ列から `stack_top`・`first_app_frame`・`caused_by` と `process_events`（偽装 UID 10xxx の拒否、複数プロセスを含む force-stop の統合、クラッシュ・kill 直後の has died の抑止、ANR 後の死亡の保持）を引く。K18・G9・TCB-23 |
-| [TCB 公理台帳](../proofs/tcb-axioms.md) | K1〜K22、S1〜S7、G1〜G9、M1〜M2、構造ガードと実機・外部実装への依存 |
+| [TCB 公理台帳](../proofs/tcb-axioms.md) | K1〜K24、S1〜S7、G1〜G9、M1〜M2、構造ガードと実機・外部実装への依存 |
 
 ## 症状から判定する
 

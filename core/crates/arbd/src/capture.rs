@@ -50,6 +50,7 @@ use arb_core::coverage::{
 use arb_core::gesture::{GestureKind, TouchPoint, classify_stroke, touch_slop};
 use arb_core::input_capture::PhysicalStatus;
 use arb_core::save_failure::{SaveFailureClass, SaveFailureStage};
+use arb_core::save_window::{SaveWindowAnchor, resolve_save_window_anchor, save_window_bounds};
 use arb_core::selection::{SelectionPolicy, WindowSpec, select_records};
 use arb_core::state::{RingBudgetPolicy, SaveJobState, SaveTriggerKind};
 use arb_core::time::{
@@ -310,6 +311,8 @@ pub struct CrashAutoSaveNotice {
 /// so `save.retry` / `save.retarget` can rematerialize identically even across restarts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SaveJobMaterializeParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window_anchor: Option<SaveWindowAnchor>,
     #[serde(default)]
     post_roll_ms: u64,
     #[serde(default)]
@@ -498,6 +501,7 @@ impl CrashWindow {
 }
 
 struct SaveIntent {
+    window_anchor: Option<SaveWindowAnchor>,
     job_id: Option<String>,
     post_roll_ms: u64,
     host_clock_anchor: Option<HostClockAnchor>,
@@ -1858,6 +1862,7 @@ impl CapturePipeline {
             dest,
             SelectionPolicy::default(),
             SaveIntent {
+                window_anchor: None,
                 host_clock_anchor: self.host_clock_anchor(),
                 mode,
                 job_id: Some(notice.job_id.clone()),
@@ -2339,6 +2344,25 @@ impl CapturePipeline {
         )
     }
 
+    /// Rejects a manual save with `CaptureNotRunning` when no save window can be anchored.
+    pub(super) fn ensure_save_window_available(&self) -> Result<(), DaemonError> {
+        self.resolve_window_anchor(self.host_clock_anchor())
+            .map(|_| ())
+    }
+
+    fn resolve_window_anchor(
+        &self,
+        host_clock_anchor: Option<HostClockAnchor>,
+    ) -> Result<SaveWindowAnchor, DaemonError> {
+        resolve_save_window_anchor(
+            self.is_active(),
+            host_clock_anchor.map(|sample| sample.trigger_pc_cont_ns),
+            self.latest_pc_cont_ns,
+            self.buffer_span().map(|(_, newest)| newest),
+        )
+        .map_err(|_| DaemonError::CaptureNotRunning)
+    }
+
     pub(super) fn pin_request(
         &mut self,
         duration_sec: u64,
@@ -2349,12 +2373,15 @@ impl CapturePipeline {
         note: Option<String>,
     ) -> Result<PendingSave, DaemonError> {
         let host_clock_anchor = self.host_clock_anchor();
-        let window = self.build_save_window(duration_sec, self.trigger_point(host_clock_anchor));
+        let anchor = self.resolve_window_anchor(host_clock_anchor)?;
+        let window =
+            self.build_save_window(duration_sec, self.trigger_point(anchor.anchor_pc_cont_ns));
         self.pin_window(
             duration_sec,
             dest_parent_dir,
             policy,
             SaveIntent {
+                window_anchor: Some(anchor),
                 job_id: None,
                 post_roll_ms: 0,
                 host_clock_anchor,
@@ -2375,6 +2402,7 @@ impl CapturePipeline {
         window: WindowSpec,
     ) -> Result<PendingSave, DaemonError> {
         let SaveIntent {
+            window_anchor,
             job_id,
             post_roll_ms,
             host_clock_anchor,
@@ -2414,6 +2442,7 @@ impl CapturePipeline {
         let extra_discontinuities = self.carried_discontinuities_for(&window, &policy);
         let drain_trigger_boottime_ns = window.end_boottime_ns();
         let params = SaveJobMaterializeParams {
+            window_anchor,
             post_roll_ms,
             post_roll_deadline_boottime_ns: (post_roll_ms > 0).then(|| {
                 window
@@ -2754,16 +2783,16 @@ impl CapturePipeline {
             })
     }
 
-    /// `T_trigger` (R3 S1): the latest ingest time (or, for a live session, the host clock now)
-    /// and the device boottime extrapolated from the latest heartbeat to that instant.
-    fn trigger_point(&self, host: Option<HostClockAnchor>) -> TriggerPoint {
-        let observed = self.latest_pc_cont_ns.unwrap_or(0);
-        let pc_cont_ns = host.map_or(observed, |s| s.trigger_pc_cont_ns.max(observed));
+    /// Project the chosen host endpoint onto device boottime using the latest heartbeat.
+    fn trigger_point(&self, pc_cont_ns: i64) -> TriggerPoint {
         let boottime_ns = match (
             self.latest_heartbeat_boottime_ns,
             self.latest_heartbeat_pc_cont_ns,
         ) {
-            (Some(bt), Some(hb_pc)) => bt.saturating_add(pc_cont_ns.saturating_sub(hb_pc).max(0)),
+            (Some(bt), Some(hb_pc)) => {
+                let projected = i128::from(bt) + i128::from(pc_cont_ns) - i128::from(hb_pc);
+                i64::try_from(projected).unwrap_or(if projected < 0 { i64::MIN } else { i64::MAX })
+            }
             (Some(bt), None) => bt,
             (None, _) => pc_cont_ns,
         };
@@ -2774,20 +2803,17 @@ impl CapturePipeline {
     }
 
     fn build_save_window(&self, duration_sec: u64, trigger: TriggerPoint) -> WindowSpec {
-        let effective_sec = duration_sec.max(1);
-        let duration_ns = i64::try_from(effective_sec)
-            .unwrap_or(30)
-            .saturating_mul(NANOS_PER_SEC);
+        let duration_ns = duration_sec.max(1).saturating_mul(1_000_000_000);
         let boot_id = self
             .timeline
             .current_boot_id()
             .or(self.recovered_boot_id.as_deref())
             .unwrap_or("unknown")
             .to_owned();
-        let end_boottime_ns = trigger.boottime_ns;
-        let start_boottime_ns = end_boottime_ns.saturating_sub(duration_ns);
-        let ingest_end_cont_ns = trigger.pc_cont_ns;
-        let ingest_start_cont_ns = ingest_end_cont_ns.saturating_sub(duration_ns);
+        let (start_boottime_ns, end_boottime_ns) =
+            save_window_bounds(trigger.boottime_ns, duration_ns);
+        let (ingest_start_cont_ns, ingest_end_cont_ns) =
+            save_window_bounds(trigger.pc_cont_ns, duration_ns);
 
         WindowSpec::RealElapsed {
             boot_id,
@@ -3364,6 +3390,9 @@ pub fn phase2_materialize(
             let _ = plan.pin_journal.unpin(job_id);
             let _ = remove_job_params(&plan.data_dir, job_id);
             Ok(SaveOutcomeResponse {
+                window_anchor: params.window_anchor.map(|a| a.kind),
+                retained_buffer_age_ms: params.window_anchor.and_then(|a| a.retained_buffer_age_ns).map(|ns| ns / 1_000_000),
+                storage_scope: None,
                 evidence: materialized.evidence,
                 post_roll_ms: params.post_roll_ms,
                 actual_post_roll_ms: materialized.actual_post_roll_ms,
@@ -3404,6 +3433,12 @@ fn fail_job(
 ) -> Result<SaveOutcomeResponse, DaemonError> {
     let failed = catalog.mark_failed_classified(job_id, message, class, &utc_now_iso8601())?;
     Ok(SaveOutcomeResponse {
+        window_anchor: params.and_then(|p| p.window_anchor).map(|a| a.kind),
+        retained_buffer_age_ms: params
+            .and_then(|p| p.window_anchor)
+            .and_then(|a| a.retained_buffer_age_ns)
+            .map(|ns| ns / 1_000_000),
+        storage_scope: None,
         evidence: crate::protocol::SaveEvidence {
             note: params.and_then(|p| p.note.clone()),
             ..Default::default()
@@ -7254,6 +7289,7 @@ mod tests {
             extra_discontinuities: Vec::new(),
             uid_packages: BTreeMap::new(),
             coverage: None,
+            window_anchor: None,
             host_clock_anchor: None,
         }
     }

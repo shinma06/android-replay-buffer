@@ -1030,6 +1030,10 @@
     "ExportShareMp4Response": {
       "type": "object",
       "properties": {
+        "encoding_mode": {"enum": ["stream_copy", "reencode_overlay"]},
+        "source_frame_count": {"$ref": "#/$defs/UInt"},
+        "exported_frame_count": {"$ref": "#/$defs/UInt"},
+        "frame_count_note": {"const": "overlay_split_held_frames"},
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}},
         "burned_tap_count": {"$ref": "#/$defs/UInt"},
         "burned_physical_tap_count": {"$ref":"#/$defs/UInt"}, "burned_injected_tap_count": {"$ref":"#/$defs/UInt"},
@@ -1065,6 +1069,10 @@
     "ExportTrimResponse": {
       "type": "object",
       "properties": {
+        "encoding_mode": {"enum": ["stream_copy", "reencode_overlay"]},
+        "source_frame_count": {"$ref": "#/$defs/UInt"},
+        "exported_frame_count": {"$ref": "#/$defs/UInt"},
+        "frame_count_note": {"const": "overlay_split_held_frames"},
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}},
         "burned_tap_count": {"$ref": "#/$defs/UInt"},
         "burned_physical_tap_count": {"$ref":"#/$defs/UInt"}, "burned_injected_tap_count": {"$ref":"#/$defs/UInt"},
@@ -1461,6 +1469,9 @@
       "type": "object",
       "description": "Warning arrays share one order. Coverage is active time (static holds included).",
       "properties": {
+        "window_anchor": {"enum": ["live_now", "retained_buffer_end"]},
+        "retained_buffer_age_ms": {"$ref": "#/$defs/UInt"},
+        "storage_scope": {"enum": ["managed", "unmanaged"]},
         "post_roll_ms": {"$ref":"#/$defs/UInt"},
         "actual_post_roll_ms": {"$ref":"#/$defs/UInt"},
         "post_roll_truncated": {"type":"boolean"},
@@ -1910,6 +1921,7 @@
             "SAVE_FAILED",
             "DEVICE_NOT_FOUND",
             "CONFLICT",
+            "CAPTURE_NOT_RUNNING",
             "ALREADY_TRASHED",
             "ALREADY_ACTIVE",
             "NO_VIDEO",

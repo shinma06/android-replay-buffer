@@ -778,6 +778,29 @@ fn external_staging_recovery_requires_a_matching_owner_and_no_completion_marker(
 }
 
 #[test]
+fn save_scope_resolves_an_alias_of_the_managed_root() {
+    use arb_storage::catalog::StorageScope;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link_dir;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as link_dir;
+    let tmp = TempDir::new().unwrap();
+    let managed = tmp.path().join("bundles");
+    let alias = tmp.path().join("alias");
+    let catalog = Catalog::open(tmp.path().join("db"), &managed).unwrap();
+    link_dir(&managed, &alias).unwrap();
+    assert!(catalog.is_managed_root(&alias));
+    assert_eq!(
+        catalog.storage_scope(&alias.join("new")),
+        StorageScope::Managed
+    );
+    assert_eq!(
+        catalog.storage_scope(&tmp.path().join("external")),
+        StorageScope::Unmanaged
+    );
+}
+
+#[test]
 fn p1_unmarked_staging_survives_recovery() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("bundles");

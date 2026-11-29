@@ -16,6 +16,7 @@
 //! 10. Disk pressure -> `StoragePressureStop` protects saved & pinned data
 //! 11. Legacy Schema 4 real repo fixture opened & inspected cleanly with zero directory mutation
 
+use arb_os::display::public_path;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::BufReader;
@@ -694,13 +695,7 @@ fn verify_frame_png_destinations(
     let default = export(client, &frame);
     assert_eq!(
         default.parent(),
-        Some(
-            tmp.path()
-                .join("data/screenshots")
-                .canonicalize()
-                .expect("default screenshot directory")
-                .as_path()
-        ),
+        Some(public_path(&tmp.path().join("data/screenshots")).as_path()),
         "default screenshot folder"
     );
     let shots = tmp.path().join("custom-shots");
@@ -711,12 +706,12 @@ fn verify_frame_png_destinations(
     let second = export(client, &frame);
     assert_eq!(
         first.parent(),
-        Some(shots.as_path()),
+        Some(public_path(&shots).as_path()),
         "configured screenshot folder"
     );
     assert_eq!(
         second.parent(),
-        Some(shots.as_path()),
+        Some(public_path(&shots).as_path()),
         "configured screenshot folder"
     );
     assert_ne!(first, second, "repeated saves must have unique paths");
@@ -725,7 +720,7 @@ fn verify_frame_png_destinations(
     ide["output_dir"] = json!(ide_dir);
     assert_eq!(
         export(client, &ide).parent(),
-        Some(ide_dir.as_path()),
+        Some(public_path(&ide_dir).as_path()),
         "IDE folder takes precedence"
     );
     ide["output_dir"] = json!(shots.join("..").join("escape"));
@@ -1426,9 +1421,17 @@ fn scenario_08_save_failure_unwritable_dest_pin_preserved_retarget_succeeds() {
             .is_empty(),
         "completed job must release ring chunk pins"
     );
+    assert_eq!(recovered["storage_scope"], "unmanaged");
+    assert_eq!(recovered["window_anchor"], "live_now");
+    assert!(
+        recovered["info_codes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("not_gc_managed"))
+    );
     let recovered_path = PathBuf::from(recovered["bundle_path"].as_str().expect("bundle_path"));
     assert!(
-        recovered_path.starts_with(&good_dest),
+        recovered_path.starts_with(public_path(&good_dest)),
         "retargeted bundle must land in new destination"
     );
     V2BundleReader::open(&recovered_path)
@@ -1911,6 +1914,9 @@ fn r3_m1_crash_and_catalog_error_after_register_retry_idempotently() {
     );
     let job_a = failed["job"]["job_id"].as_str().expect("job_a").to_owned();
     let retried_a = client.call("save.retry", &json!({ "job_id": job_a }));
+    assert_eq!(retried_a["storage_scope"], "managed");
+    assert_eq!(retried_a["window_anchor"], "live_now");
+    assert!(retried_a.get("retained_buffer_age_ms").is_none());
     assert_eq!(
         retried_a["job"]["state"], "completed",
         "idempotent retry after post-register failure must complete: {retried_a}"
@@ -2589,6 +2595,8 @@ fn w11_audio_m4a_muxed_trimmed_and_sha256_verified() {
         summary["streams"]["audio"]["status"], "present",
         "gap-free AAC-LC capture must report audio.status == present"
     );
+    assert_eq!(summary["path"], saved["bundle_path"]);
+    assert_eq!(summary["video_path"], json!(bundle_path.join("video.mp4")));
     assert_eq!(
         summary["audio_path"].as_str(),
         m4a_path.to_str(),
@@ -3041,6 +3049,7 @@ fn startup_purge_failure_and_reided_managed_bundle_gc_e2e() {
             }),
         );
         let copy_id = opened["bundle_id"].as_str().expect("copy id").to_owned();
+        assert_eq!(opened["summary"]["path"], opened["path"]);
         assert!(
             copy_id.starts_with("ext-"),
             "expected ext-* id, got {copy_id}"

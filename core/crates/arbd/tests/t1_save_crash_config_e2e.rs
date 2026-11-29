@@ -525,7 +525,7 @@ fn t1_save_screenshot_atomic_validation_and_overwrite_guard() {
     assert!(!error["message"].as_str().unwrap().contains("overwrite"));
     assert_eq!(
         error["data"]["details"],
-        json!({"path":explicit, "reason":"already_exists"})
+        json!({"path":arb_os::display::public_path(&explicit), "reason":"already_exists"})
     );
 
     let shot3 = client.call(

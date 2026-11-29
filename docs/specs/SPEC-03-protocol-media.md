@@ -107,3 +107,5 @@ K13 の 5 ハーネスは区間・時間保存・表示同値・不正入力・�
 ## 調査・書き出しの明示指定と警告
 
 フレーム調査 RPC で単一フレームまたは直接座標の対象を省略すると、従来どおり 0 を使い、構造化警告 `frame_index_defaulted` を返す。コンタクトシートの範囲指定では両端、クラッシュのヒント、画面区間の先頭の順に優先し、残りを等間隔の候補から補う。メタデータと画像は同じ選択と `dropped_frame_indices` を返し、省略時に `contact_sheet_sampled` で要求・描画・上限・除外件数を示す。ログの同じ側に ns とフレームを指定した RPC は交差を取り `range_intersected` を返す。共有動画・トリムバンドルは実際に描画した物理操作数 `burned_physical_tap_count`、注入操作数 `burned_injected_tap_count`、その合計 `burned_tap_count` を返す。焼き込み指定で 0 件なら `no_taps_to_burn` に元記録の `input_capture` を添える。Studio の書き出し完了表示には従来の警告と構造化警告のメッセージを併記する。
+
+`export.trim` と `export.share_mp4` は焼き込み前の選択枚数 `source_frame_count` と、公開した動画のサンプル数 `exported_frame_count` を返す。`encoding_mode` は焼き込みで再エンコードした場合に `reencode_overlay`、それ以外は `stream_copy`。静止フレームを操作の開始・終了時刻で分割して枚数が変わった場合だけ `frame_count_note: overlay_split_held_frames` が付く。共有 MP4 を生成しないトリムでは、バンドルの動画の枚数を返す。

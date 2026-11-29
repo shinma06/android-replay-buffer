@@ -78,7 +78,8 @@ impl McpServer {
                 || resp["hint"].is_string();
             let mut hint = "Review the candidates and estimated_reclaim_bytes, then call again with dry_run: false.".to_owned();
             if unmanaged {
-                hint.push_str(" Unmanaged bundles are never collected: delete their files manually, then run arb_forget_bundle (CLI: arb-cli bundles forget <id>).");
+                hint.push(' ');
+                hint.push_str(crate::mcp::english::UNMANAGED_GC_HINT);
             }
             resp["hint"] = json!(hint);
         }

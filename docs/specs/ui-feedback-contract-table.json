@@ -18,7 +18,7 @@
     "reaped_lease_ids": "期限切れLease解放="
   },
   "save_destination_info": {"code":"created_dest_dir","message":"保存先ディレクトリを新規作成しました。"},
-  "unmanaged_gc_actions": ["arb-cli bundles forget <id>", "arb_forget_bundle"],
+  "unmanaged_gc_actions": ["arb-cli bundles forget <id>"],
   "silent_success_rows": [
     {"id": "mp4_extension", "tool": "arb_export_trim", "arguments": {"output_path": "wrong.mov", "full_range": true}, "error": "INVALID_PARAMS", "details": {"field": "output_path", "allowed_extensions": [".mp4"], "got": ".mov"}},
     {"id": "single_conflict", "warning": "frame_selection_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [0, 1], "frame_index": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
@@ -1162,6 +1162,24 @@
         "ide_stale_daemon_banner": false,
         "ide_action_error_notified": true,
         "mcp_error_code": "CONFLICT"
+      }
+    },
+    {
+      "id": "ER-C1",
+      "description": "録画停止後に保持データがない場合も接続を維持して操作エラーを通知する",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32002,
+        "error_code": "CAPTURE_NOT_RUNNING"
+      },
+      "expected": {
+        "cli_exit_code": 5,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "CAPTURE_NOT_RUNNING",
+        "retryable": false
       }
     },
     {
