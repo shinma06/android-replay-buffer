@@ -47,7 +47,7 @@ const JSONRPC_INVALID_PARAMS: i32 = -32_602;
 const SERVER_INSTRUCTIONS: &str = "ARB saves recent Android screen, logcat and input as bundles.
 arb_devices -> arb_capture_start({serial}) -> arb_status. Pass wait_connected:true if you need connected:true before returning.
 After a crash, check arb_status.crash_autosave.last_bundle_id before creating a duplicate manual save. Use arb_save_and_inspect for a new save or arb_timeline_overview for a saved bundle.
-Inspect frame_index_hint with arb_inspect_frames (JPEG tiles ~45 KB); arb://bundles/{id}/frame/{n} is raw PNG (~500 KB base64). Query nearby logs with start_frame/end_frame and next_cursor.
+Inspect frame_index_hint with arb_inspect_frames(include_images:true) for JPEG tiles (~45 KB); arb://bundles/{id}/frame/{n} is raw PNG (~500 KB base64). Query nearby logs with start_frame/end_frame and next_cursor.
 Defaults: fields:compact, include_image:false, include_images:false, GC dry_run:true. Output schemas: arb://schemas/{tool}. Failed saves: arb_jobs.
 2025-06-18+ returns structuredContent and a one-line text summary; older versions return JSON text. 2025-11-25: For task-augmented calls (task:{}), poll tasks/get until completed and fetch output via tasks/result (tasks are scoped to the current stdio session).
 taps are physical; injected_inputs are adbd commands (success unconfirmed). burn_taps draws both.";

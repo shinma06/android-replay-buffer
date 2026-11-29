@@ -50,10 +50,10 @@ pub struct CrashStackDetail {
 /// marker without its app-side block is never given a stack.
 #[must_use]
 pub fn crash_stack_rows(marker: &CrashMarker, logs: &[LogRecord]) -> Vec<usize> {
-    let Some(pid) = super::resolved_crash_pid(marker, logs).filter(|&p| p > 0) else {
+    let Some(source) = logs.iter().position(|l| l.seq == marker.source_log_seq) else {
         return Vec::new();
     };
-    let Some(source) = logs.iter().position(|l| l.seq == marker.source_log_seq) else {
+    let Some(pid) = super::resolved_crash_pid_at(marker, logs, source).filter(|&p| p > 0) else {
         return Vec::new();
     };
     let boot = log_boot_id_hint(&logs[source]);
@@ -73,7 +73,17 @@ pub fn crash_stack_rows(marker: &CrashMarker, logs: &[LogRecord]) -> Vec<usize> 
     };
     let starts_block = |log: &LogRecord| log.message.trim_start().starts_with("FATAL EXCEPTION:");
     let Some(start) = (lo..hi)
-        .filter(|&i| member(&logs[i]) && starts_block(&logs[i]))
+        .filter(|&i| {
+            member(&logs[i])
+                && starts_block(&logs[i])
+                && super::parse_fatal_exception_at(logs, i).is_some_and(|fatal| {
+                    fatal.pid == Some(pid)
+                        && (fatal.process_name == "unknown"
+                            || marker.process_name.is_empty()
+                            || marker.process_name == "unknown"
+                            || fatal.process_name == marker.process_name)
+                })
+        })
         .min_by_key(|&i| (i.abs_diff(source), i))
     else {
         return Vec::new();

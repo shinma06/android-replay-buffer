@@ -20,7 +20,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ),
     (
         "frame/{frame_index}",
-        "Raw PNG (~500 KB base64). Use arb_inspect_frames for JPEG tiles (~45 KB).",
+        "Raw PNG (~500 KB base64). Use arb_inspect_frames(include_images:true) for JPEG tiles (~45 KB).",
     ),
 ];
 

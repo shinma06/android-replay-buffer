@@ -479,16 +479,19 @@ struct ParsedFatalFallback {
 fn parse_am_crash_at(logs: &[LogRecord], idx: usize) -> Option<ParsedAmCrash> {
     let log = &logs[idx];
     let mut parsed = parse_am_crash_text_for_event_tag(log.tag.as_deref(), &log.message)?;
-    if parsed.user > 0
-        && parsed.pid > 0
-        && parsed.user != parsed.pid
-        && nearby_fatal_pid(logs, idx, &parsed.process_name, &parsed.package_name, |p| {
-            p == parsed.user || p == parsed.pid
-        }) == Some(parsed.user)
-    {
+    if corroborated_am_crash_pid(&parsed, logs, idx) == Some(parsed.user) {
         std::mem::swap(&mut parsed.user, &mut parsed.pid);
     }
     Some(parsed)
+}
+
+fn corroborated_am_crash_pid(event: &ParsedAmCrash, logs: &[LogRecord], idx: usize) -> Option<i32> {
+    if event.user <= 0 || event.pid <= 0 || event.user == event.pid {
+        return None;
+    }
+    nearby_fatal_pid(logs, idx, &event.process_name, &event.package_name, |p| {
+        p == event.user || p == event.pid
+    })
 }
 
 /// Corroborates a PID against app-side evidence in the same boot and time window.
@@ -530,23 +533,42 @@ fn nearby_fatal_pid(
         .map(|(_, _, pid)| pid)
 }
 
-/// Resolves an old zero-PID marker from nearby app-side evidence without modifying the bundle.
+/// Reconciles a stored marker with its own structured event and nearby app-side
+/// evidence. A FATAL block from a restarted process cannot override a known event PID.
 #[must_use]
 pub fn resolved_crash_pid(marker: &CrashMarker, logs: &[LogRecord]) -> Option<i32> {
-    if marker.pid != Some(0) {
-        return marker.pid;
-    }
-    let Some(source) = logs.iter().position(|l| l.seq == marker.source_log_seq) else {
+    let Some(idx) = logs.iter().position(|l| l.seq == marker.source_log_seq) else {
         return marker.pid;
     };
-    nearby_fatal_pid(
-        logs,
-        source,
-        &marker.process_name,
-        &marker.package_name,
-        |_| true,
-    )
-    .or(marker.pid)
+    resolved_crash_pid_at(marker, logs, idx)
+}
+
+fn resolved_crash_pid_at(marker: &CrashMarker, logs: &[LogRecord], idx: usize) -> Option<i32> {
+    let source = &logs[idx];
+    if is_system_server_uid(source.uid)
+        && let Some(event) =
+            parse_am_crash_text_for_event_tag(source.tag.as_deref(), &source.message)
+        && event.process_name == marker.process_name
+    {
+        if marker.pid == Some(0) && event.user == 0 && event.pid > 0 {
+            return Some(event.pid);
+        }
+        if marker.pid == Some(0) || marker.pid == Some(event.pid) || marker.pid == Some(event.user)
+        {
+            return corroborated_am_crash_pid(&event, logs, idx).or(marker.pid);
+        }
+    }
+    if marker.pid == Some(0) {
+        return nearby_fatal_pid(
+            logs,
+            idx,
+            &marker.process_name,
+            &marker.package_name,
+            |_| true,
+        )
+        .or(marker.pid);
+    }
+    marker.pid
 }
 
 fn parse_fatal_exception_at(logs: &[LogRecord], idx: usize) -> Option<ParsedFatalFallback> {

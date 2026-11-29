@@ -125,6 +125,25 @@ fn round5_output_path_contract() {
 }
 
 #[test]
+fn round5_export_with_two_artifacts_still_requires_one_destination() {
+    let path = std::env::temp_dir().join("clip.mp4");
+    for mut args in [
+        json!({"format":"bundle"}),
+        json!({"format":"share_mp4","keep_bundle":true}),
+    ] {
+        args["bundle_id"] = json!("sample");
+        args["full_range"] = json!(true);
+        args["dest_dir"] = json!(std::env::temp_dir());
+        args["output_path"] = json!(path);
+        let error = round5_args("arb_export_trim", args).unwrap_err();
+        assert_eq!(
+            error.details["conflicts"],
+            json!(["output_path", "dest_dir"])
+        );
+    }
+}
+
+#[test]
 fn round5_argument_suggestions() {
     for (tool, wrong, right, mut args) in [
         ("arb_status", "verbse", "verbose", json!({})),
@@ -191,6 +210,9 @@ fn round5_save_summary_reflects_created_directory_and_visible_warnings() {
             saved.clone()
         };
         let summary = super::summary::summarize_tool_result(tool, &body);
+        if tool == "arb_save_and_inspect" {
+            assert!(summary.contains("warnings=0, save_warnings=1"), "{summary}");
+        }
         assert!(summary.contains("(created dest_dir)"), "{summary}");
         assert!(
             summary.contains(&format!(

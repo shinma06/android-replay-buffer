@@ -167,6 +167,21 @@ fn round5_legacy_marker_recovers_only_its_own_stack() {
         extract_process_events(&logs, std::slice::from_ref(&marker)),
         []
     );
+    let mut restarted = logs.clone();
+    restarted[0].pid = Some(2142);
+    restarted[0].message = restarted[0].message.replace("PID: 1142", "PID: 2142");
+    assert_eq!(
+        arb_core::analytics::resolved_crash_pid(&marker, &restarted),
+        Some(1142)
+    );
+    assert_eq!(
+        enrich_crash_marker(&marker, &restarted),
+        CrashStackDetail::default()
+    );
+    assert_eq!(
+        extract_process_events(&restarted, std::slice::from_ref(&marker)),
+        []
+    );
     for (from, to) in [
         ("PID: 1142", "PID: 1143"),
         ("com.android.settings,", "com.android.settings:worker,"),
