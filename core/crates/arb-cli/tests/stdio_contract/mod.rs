@@ -1012,6 +1012,83 @@ fn injected_inputs_are_first_class_in_frame_inspection() {
     }
 }
 
+/// An adb input received before the first frame (and faded by then) or after the last frame was
+/// never on screen: no frame gets its marker, and `tap_crop` cannot align it to a frame.
+#[test]
+fn injected_inputs_outside_the_video_mark_no_frame() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let _server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    let injected = |seq, frames: i64, command: &str| {
+        let mut row = fixture_log(
+            seq,
+            "I",
+            "adbd",
+            &format!("adbd service requested 'shell:input {command}'"),
+        );
+        let bt = BASE_BT_NS + frames * FRAME_STEP_NS;
+        row.uid = Some(2000);
+        row.device_read_boottime_ns = Some(bt);
+        row.pc_ingest_cont_ns = bt;
+        row.alignment = TimeAlignment::Anchored {
+            boot_id: "boot-mcp".into(),
+            boottime_ns: bt,
+            half_width_ns: 1_000_000,
+            semantics: TimestampSemantics::LogcatDeviceReadBoottime,
+        };
+        row
+    };
+    let bundle = seed_bundle_with_events(
+        root.path(),
+        root.path(),
+        "injected-outside",
+        vec![
+            injected(3, -600, "tap 10 10"),
+            injected(4, 600, "tap 50 50"),
+        ],
+        vec![],
+    );
+    let id = json!(bundle);
+    let mut c = Client::open(&paths);
+    c.init(ProtocolVersion::default().as_str());
+    c.load_schemas();
+    let overview = c.tool("arb_timeline_overview", json!({"bundle_id":id}));
+    let rows = overview["injected_inputs"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{overview}");
+    assert!(rows[1]["frame_index_hint"].is_null(), "{overview}");
+    // The fixture video has 18 frames.
+    for frame in [0, 17] {
+        let body = c.tool(
+            "arb_inspect_frames",
+            json!({"bundle_id":id,"mode":"single","frame_index":frame,"include_tap_marker":true,
+                "include_images":true,"image_format":"png"}),
+        );
+        assert_eq!(
+            body["drawn_injected_input_count"], 0,
+            "frame {frame}: {body}"
+        );
+        assert_eq!(injected_cyan_pixels(body["png_path"].as_str().unwrap()), 0);
+    }
+    let r = c.result(
+        "tools/call",
+        json!({"name":"arb_inspect_frames","arguments":{"bundle_id":id,"mode":"tap_crop","injected_index":1}}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    let body = tool_body(&r);
+    assert_eq!(body["error_code"], "INVALID_PARAMS", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be aligned to a video frame"),
+        "{body}"
+    );
+}
+
 fn assert_rejected(c: &mut Client, name: &str, args: &Value) {
     let r = c.result("tools/call", json!({"name":name,"arguments":args}));
     assert_eq!(r["isError"], true, "{name} {args}");

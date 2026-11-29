@@ -2068,7 +2068,8 @@ fn overview_injected_rows(
 
 /// Frames that display an injected tap, swipe or drag, using the `burn_taps` timing: from the
 /// frame on screen at receipt through the requested duration plus the overlay fade, and at
-/// least its `frame_index_hint` (the first frame at or after receipt).
+/// least its `frame_index_hint` (the first frame at or after receipt). An input received after
+/// the last frame, or faded before the first, is on no frame.
 fn injected_frames(
     coordinates: &LogCoordinates<'_>,
     row: &crate::protocol::OverviewInjectedInput,
@@ -2091,6 +2092,10 @@ fn injected_frames(
         .saturating_add(i64::from(duration_ms) * 1_000_000)
         .saturating_add(fade_ns);
     let last_pos = times.len() - 1;
+    // Received after the last frame, or faded before the first: no frame shows it.
+    if t > times[last_pos] || end < times[0] {
+        return Vec::new();
+    }
     let first = times.partition_point(|p| *p <= t).saturating_sub(1);
     let hint = times.partition_point(|p| *p < t).min(last_pos);
     let last = times

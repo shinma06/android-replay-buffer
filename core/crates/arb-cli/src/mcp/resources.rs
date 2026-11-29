@@ -296,14 +296,17 @@ fn prompt_arguments(def: &Value, given: Option<&Value>) -> Result<Value, Failure
                 })?
                 .to_string()
         } else {
-            value
-                .as_str()
-                .ok_or_else(|| {
-                    Failure::invalid(format!(
-                        "prompt argument {key} must be a string; got {value}."
-                    ))
-                })?
-                .to_owned()
+            let text = value.as_str().ok_or_else(|| {
+                Failure::invalid(format!(
+                    "prompt argument {key} must be a string; got {value}."
+                ))
+            })?;
+            if text.trim().is_empty() {
+                return Err(Failure::invalid(format!(
+                    "prompt argument {key} must be a non-empty string; omit it instead."
+                )));
+            }
+            text.to_owned()
         };
         out.insert(key.clone(), Value::String(text));
     }
@@ -798,6 +801,24 @@ mod tests {
                 "{bad}: {}",
                 failure.message
             );
+        }
+        for (prompt, key) in [
+            ("investigate_crash", "bundle_id"),
+            ("investigate_crash", "package"),
+            ("triage_recent_bug", "package"),
+            ("triage_recent_bug", "keyword"),
+            ("export_evidence_clip", "bundle_id"),
+            ("export_evidence_clip", "goal"),
+        ] {
+            for blank in ["", "  "] {
+                let failure =
+                    super::prompt_get(&json!({"name":prompt,"arguments":{key:blank}})).unwrap_err();
+                assert_eq!(failure.rpc_code, -32602, "{prompt} {key}");
+                assert_eq!(
+                    failure.message,
+                    format!("prompt argument {key} must be a non-empty string; omit it instead."),
+                );
+            }
         }
         let typed = get(json!({"keyword":7})).unwrap_err();
         assert_eq!(

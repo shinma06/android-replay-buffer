@@ -240,6 +240,13 @@ fn single_crop_target(args: &Value) -> Result<(), Violation> {
     if args.get("injected_index").is_none() {
         return Ok(());
     }
+    if let Some(mode) = args["mode"].as_str().filter(|m| *m != "tap_crop") {
+        return Err(Violation::new(
+            format!("injected_index selects a tap_crop target and is not used by mode {mode}."),
+            json!({"field":"injected_index","mode":mode}),
+            "Use mode tap_crop with injected_index, or drop it and pass include_tap_marker: true to draw injected inputs.".into(),
+        ));
+    }
     let present: Vec<&str> = ["injected_index", "tap_index", "tap_x", "tap_y"]
         .into_iter()
         .filter(|k| args.get(*k).is_some())

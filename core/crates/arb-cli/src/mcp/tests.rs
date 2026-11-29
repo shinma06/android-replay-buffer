@@ -789,6 +789,8 @@ fn mcp_lifecycle_requires_initialize_first() {
         Some(json!("2025-11-25")),
         Some(json!({"protocolVersion":null})),
         Some(json!({"protocolVersion":20_251_125})),
+        Some(json!({"protocolVersion":""})),
+        Some(json!({"protocolVersion":"  "})),
     ] {
         let mut request = json!({"jsonrpc":"2.0","id":"i","method":"initialize"});
         if let Some(params) = &params {
@@ -1261,4 +1263,22 @@ fn save_content_keeps_or_derives_warning_details_one_to_one() {
         details[1],
         serde_json::json!({"code": "window_shortfall", "message": "window_shortfall"})
     );
+}
+
+/// `injected_index` only selects a `tap_crop` target; `single` and `contact_sheet` must not
+/// silently drop it.
+#[test]
+fn injected_index_outside_tap_crop_is_rejected() {
+    let schema = input_schema(ProtocolVersion::default(), "arb_inspect_frames");
+    for args in [
+        json!({"bundle_id":"b","mode":"single","frame_index":3,"injected_index":0}),
+        json!({"bundle_id":"b","mode":"contact_sheet","injected_index":0}),
+    ] {
+        let error = super::args::normalize("arb_inspect_frames", schema, args.clone()).unwrap_err();
+        assert_eq!(error.details["field"], "injected_index", "{args}");
+        assert!(error.hint.contains("mode tap_crop"), "{}", error.hint);
+        assert!(error.hint.contains("include_tap_marker"), "{}", error.hint);
+    }
+    let crop = json!({"bundle_id":"b","mode":"tap_crop","injected_index":0});
+    assert!(super::args::normalize("arb_inspect_frames", schema, crop).is_ok());
 }

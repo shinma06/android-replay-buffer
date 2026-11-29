@@ -223,12 +223,13 @@ impl McpServer {
         }
         let req_id = id.unwrap_or(Value::Null);
         if method == "initialize" {
-            // Any string revision is negotiated (an unknown one gets the newest); the field
-            // itself is required.
+            // Any non-blank string revision is negotiated (an unknown one gets the newest); the
+            // field itself is required.
             let Some(requested) = obj
                 .get("params")
                 .and_then(|p| p.get("protocolVersion"))
                 .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
             else {
                 return Some(rpc_error(
                     &req_id,
