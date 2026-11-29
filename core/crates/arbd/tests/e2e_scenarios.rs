@@ -2595,6 +2595,8 @@ fn w11_audio_m4a_muxed_trimmed_and_sha256_verified() {
         summary["streams"]["audio"]["status"], "present",
         "gap-free AAC-LC capture must report audio.status == present"
     );
+    assert_eq!(summary["path"], saved["bundle_path"]);
+    assert_eq!(summary["video_path"], json!(bundle_path.join("video.mp4")));
     assert_eq!(
         summary["audio_path"].as_str(),
         m4a_path.to_str(),
@@ -3047,6 +3049,7 @@ fn startup_purge_failure_and_reided_managed_bundle_gc_e2e() {
             }),
         );
         let copy_id = opened["bundle_id"].as_str().expect("copy id").to_owned();
+        assert_eq!(opened["summary"]["path"], opened["path"]);
         assert!(
             copy_id.starts_with("ext-"),
             "expected ext-* id, got {copy_id}"
