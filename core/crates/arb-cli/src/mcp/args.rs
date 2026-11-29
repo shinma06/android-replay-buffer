@@ -118,6 +118,9 @@ pub(super) fn normalize(
         }
     }
     validate::normalize_integers(schema, &mut args);
+    if name == "arb_inspect_frames" {
+        single_crop_target(&args)?;
+    }
     if name == "arb_inspect_frames"
         && (args["mode"] == "single"
             || (args["mode"] == "tap_crop"
@@ -230,6 +233,24 @@ fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
         json!({"field":"frame_index","one_of_required":choices}),
         hint.into(),
     )
+}
+
+/// One `tap_crop` target: an injected input, an overview tap, or explicit video pixels.
+fn single_crop_target(args: &Value) -> Result<(), Violation> {
+    if args.get("injected_index").is_none() {
+        return Ok(());
+    }
+    let present: Vec<&str> = ["injected_index", "tap_index", "tap_x", "tap_y"]
+        .into_iter()
+        .filter(|k| args.get(*k).is_some())
+        .collect();
+    if present.len() > 1 {
+        let mut error = Violation::conflicts(&present);
+        error.hint =
+            "Pass injected_index alone, or drop it and pass tap_index or tap_x/tap_y.".into();
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Aliases of one argument were supplied with different values.

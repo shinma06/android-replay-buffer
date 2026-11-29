@@ -55,7 +55,7 @@ ADB の通常接続で映像・ログ・入力を取得し、root・対象アプ
 
 [観測制約 / TCB-08] `adb shell input tap` は Android Framework へ注入する。エミュレータの `emu event mouse` で位置を試すときは画面内座標を指定する。カーネル入力デバイスから `getevent` が受け取った操作だけがこの記録の対象で、注入で UI が変化してもタップ件数が増える保証はない。実機の物理タッチやエミュレータ画面の入力を使い、イベントの有無と描画位置を別々に照合する。
 
-座標と時刻が確定した adbd の tap・swipe・draganddrop 要求は共有動画で水色に描き、物理タップの黄色と区別する。
+座標と時刻が確定した adbd の tap・swipe・draganddrop 要求は共有動画で水色に描き、物理タップの黄色と区別する。`arb_inspect_frames` の `include_tap_marker` も同じ要求を同じ映像ピクセル（概要の `x_video`／`y_video`）と同じ表示期間（受信時刻に表示中のフレームから要求時間＋フェードまで）で水色のリング・矢印に描き、`tap_crop` は `injected_index` で概要の `injected_inputs[]` の行を選ぶ。座標のない要求（keyevent・text など）は切り出しの対象にならない（[SPEC-06](SPEC-06-mcp-cli-contracts.md)、Round 8 E1）。
 
 ## ログ・クラッシュ・画面遷移 [実装済み]
 

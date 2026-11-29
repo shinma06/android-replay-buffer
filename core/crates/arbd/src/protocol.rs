@@ -2135,11 +2135,16 @@ pub struct MediaInspectFramesParams {
     pub frame_index: Option<u64>,
     /// Zero-based tap index (matching `timeline.overview`) for `tap_crop`.
     pub tap_index: Option<usize>,
+    /// Zero-based index into `timeline.overview` `injected_inputs[]` for `tap_crop`. Exclusive
+    /// with `tap_index` and `tap_x`/`tap_y`.
+    #[serde(default)]
+    pub injected_index: Option<usize>,
     /// Explicit tap X coordinate in source-frame pixels for `tap_crop` or marker overlay.
     pub tap_x: Option<u32>,
     /// Explicit tap Y coordinate in source-frame pixels for `tap_crop` or marker overlay.
     pub tap_y: Option<u32>,
-    /// When `true`, overlays cyan tap markers on matching frames in `contact_sheet` / `single`.
+    /// When `true`, overlays physical tap markers and the adb-injected inputs shown on each frame
+    /// (the `burn_taps` cyan ring / swipe arrow) in `contact_sheet` / `single`.
     #[serde(default)]
     pub include_tap_marker: bool,
     /// Device display width in pixels; recorded taps are scaled from this space onto the video.
@@ -2240,4 +2245,10 @@ pub struct MediaInspectFramesResponse {
     /// JPEG tile of the same render, present only when `image_format` was `jpeg`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jpeg: Option<InspectJpegTile>,
+    /// Physical tap markers drawn into the rendered image.
+    #[serde(default)]
+    pub drawn_tap_count: usize,
+    /// adb-injected input markers (`injected_inputs[]`) drawn into the rendered image.
+    #[serde(default)]
+    pub drawn_injected_input_count: usize,
 }

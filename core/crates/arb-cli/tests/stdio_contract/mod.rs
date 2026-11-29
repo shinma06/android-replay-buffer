@@ -242,6 +242,8 @@ struct Client {
     events: Vec<Value>,
     schemas: BTreeMap<String, Value>,
     covered: BTreeSet<String>,
+    /// `(tool, uri)` of every resource link a successful tool call emitted.
+    links: Vec<(String, String)>,
 }
 
 impl Client {
@@ -267,6 +269,7 @@ impl Client {
             events: Vec::new(),
             schemas: BTreeMap::new(),
             covered: BTreeSet::new(),
+            links: Vec::new(),
         }
     }
     fn send(&mut self, method: &str, params: Value) -> u64 {
@@ -346,6 +349,28 @@ impl Client {
         validate::validate(&self.schemas[name]["outputSchema"], &body, name)
             .unwrap_or_else(|e| panic!("{e} ({}, {}): {body}", e.details, e.hint));
         self.covered.insert(name.to_owned());
+        let blocks = r["content"].as_array().into_iter().flatten();
+        let linked = body["resource_links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(blocks.filter(|b| b["type"] == "resource_link"));
+        let uris: Vec<String> = linked
+            .map(|link| link["uri"].as_str().expect("resource link uri").to_owned())
+            .collect();
+        // Round 8 (E4): every link is readable in this session as soon as it is emitted.
+        for uri in uris {
+            if !self.links.iter().any(|(_, seen)| *seen == uri) {
+                assert!(
+                    uri.starts_with("arb://") || uri.to_ascii_lowercase().ends_with(".png"),
+                    "{name}: {uri}"
+                );
+                let read = self.request("resources/read", json!({ "uri": uri }));
+                assert!(read.get("error").is_none(), "{name}: {uri}: {read}");
+                assert_eq!(read["result"]["contents"][0]["uri"], uri.as_str(), "{name}");
+            }
+            self.links.push((name.to_owned(), uri));
+        }
         body
     }
 }
@@ -752,6 +777,7 @@ fn tap_crop_reports_the_overview_range_on_every_version() {
                     error["details"],
                     json!({"field":"tap_index","got":got,
                     "overview_tap_count":count, "allowed_max": count.checked_sub(1),
+                    "injected_input_count": 0,
                     "cause":format!("tap_index {got} out of range (bundle has {count} overview taps)")})
                 );
                 let hint = error["hint"].as_str().unwrap();
@@ -768,6 +794,221 @@ fn tap_crop_reports_the_overview_range_on_every_version() {
                 assert_eq!(error["rpc_code"], -32001);
             }
         }
+    }
+}
+
+/// Round 8 (E5): on the real stdio, tools are refused until `initialize` succeeds, `ping` works
+/// before it, and `initialize` without `params.protocolVersion` is invalid.
+#[test]
+fn the_wire_requires_initialize_before_tools() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let mut c = Client::open(&paths);
+    let early = c.request("tools/call", json!({"name":"arb_status","arguments":{}}));
+    assert_eq!(early["error"]["code"], -32002, "{early}");
+    assert_eq!(
+        early["error"]["message"],
+        "Server not initialized; send initialize first."
+    );
+    let listed = c.request("tools/list", json!({}));
+    assert_eq!(listed["error"]["code"], -32002, "{listed}");
+    assert_eq!(c.request("ping", json!({}))["result"], json!({}));
+    for params in [json!({}), json!(null), json!({"protocolVersion":7})] {
+        let reply = c.request("initialize", params);
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            "initialize requires params with protocolVersion"
+        );
+    }
+    for version in ProtocolVersion::ALL {
+        assert_eq!(
+            c.init(version.as_str())["protocolVersion"],
+            version.as_str()
+        );
+    }
+    // Any string revision still negotiates the newest one.
+    assert_eq!(
+        c.init("2099-01-01")["protocolVersion"],
+        ProtocolVersion::V2025_11_25.as_str()
+    );
+    let tools = c.result("tools/list", json!({}));
+    assert_eq!(tools["tools"].as_array().unwrap().len(), TOOLS.len());
+}
+
+/// Pixels of a cached inspect PNG in the `burn_taps` injected cyan.
+fn injected_cyan_pixels(path: &str) -> usize {
+    let decoder = png::Decoder::new(fs::File::open(path).unwrap());
+    let mut reader = decoder.read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut data).unwrap();
+    let channels = info.color_type.samples();
+    data[..info.buffer_size()]
+        .chunks_exact(channels)
+        .filter(|px| px[..3] == [31, 240, 255])
+        .count()
+}
+
+/// Round 8 (E1): adb-injected inputs are first-class in `arb_inspect_frames`. A bundle with 0
+/// physical taps and three `injected_inputs` (tap, swipe, keyevent) gets cyan markers with
+/// `include_tap_marker`, `tap_crop` by `injected_index`, and actionable errors.
+#[test]
+fn injected_inputs_are_first_class_in_frame_inspection() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let _server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    let injected = |seq, command: &str| {
+        let mut row = fixture_log(
+            seq,
+            "I",
+            "adbd",
+            &format!("adbd service requested 'shell:input {command}'"),
+        );
+        row.uid = Some(2000);
+        row
+    };
+    let bundle = seed_bundle_with_events(
+        root.path(),
+        root.path(),
+        "injected-only",
+        vec![
+            injected(6, "tap 30 40"),
+            injected(9, "swipe 10 50 50 10 200"),
+            injected(11, "keyevent 4"),
+        ],
+        vec![],
+    );
+    let id = json!(bundle);
+    let mut c = Client::open(&paths);
+    for version in ProtocolVersion::ALL {
+        c.init(version.as_str());
+        c.load_schemas();
+        let overview = c.tool("arb_timeline_overview", json!({"bundle_id":id}));
+        assert_eq!(overview["taps"], json!([]));
+        let rows = overview["injected_inputs"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{overview}");
+        assert_eq!(rows[0]["frame_index_hint"], 6);
+        assert_eq!(
+            (rows[0]["x_video"].as_f64(), rows[0]["y_video"].as_f64()),
+            (Some(30.0), Some(40.0))
+        );
+
+        // `include_tap_marker` draws the injected tap; without it the frame is untouched.
+        let mut pixels = Vec::new();
+        for marker in [false, true] {
+            let body = c.tool(
+                "arb_inspect_frames",
+                json!({"bundle_id":id,"mode":"single","frame_index":6,"include_tap_marker":marker,
+                    "include_images":true,"image_format":"png"}),
+            );
+            assert_eq!(body["drawn_tap_count"], 0, "{body}");
+            assert_eq!(
+                body["drawn_injected_input_count"],
+                u64::from(marker),
+                "{body}"
+            );
+            let meta = c.tool(
+                "arb_inspect_frames",
+                json!({"bundle_id":id,"mode":"single","frame_index":6,"include_tap_marker":marker}),
+            );
+            assert_eq!(
+                meta["drawn_injected_input_count"],
+                body["drawn_injected_input_count"]
+            );
+            pixels.push(injected_cyan_pixels(body["png_path"].as_str().unwrap()));
+        }
+        assert_eq!(pixels[0], 0, "{version:?}");
+        assert!(pixels[1] > 20, "{version:?}: {pixels:?}");
+        // The swipe is drawn on its own frames, and a contact sheet marks both inputs.
+        let sheet = c.tool(
+            "arb_inspect_frames",
+            json!({"bundle_id":id,"mode":"contact_sheet","frame_indices":[6,9],"include_tap_marker":true}),
+        );
+        assert_eq!(sheet["drawn_injected_input_count"], 3, "{sheet}");
+
+        // tap_crop by injected_index crops around the injected point at its hint frame.
+        let crop = c.tool(
+            "arb_inspect_frames",
+            json!({"bundle_id":id,"mode":"tap_crop","injected_index":0,"include_images":true,"image_format":"png"}),
+        );
+        assert_eq!(crop["frame_indices_rendered"], json!([6]), "{crop}");
+        assert_eq!(
+            (
+                crop["tap_crop"]["tap_x"].clone(),
+                crop["tap_crop"]["tap_y"].clone()
+            ),
+            (json!(30), json!(40))
+        );
+        assert_eq!(crop["frames"][0]["tap"]["x_video"], 30);
+        assert_eq!(crop["frames"][0]["tap"]["x_display"], 30);
+        assert_eq!(crop["drawn_injected_input_count"], 1);
+        assert!(crop["warnings"].as_array().unwrap().is_empty(), "{crop}");
+        let swipe = c.tool(
+            "arb_inspect_frames",
+            json!({"bundle_id":id,"mode":"tap_crop","injected_index":1}),
+        );
+        assert_eq!(swipe["frames"][0]["frame_index"], 9);
+        assert_eq!(swipe["frames"][0]["tap"]["end_x_video"], 50);
+
+        let failure = |c: &mut Client, args: Value| {
+            let mut args = args;
+            args["bundle_id"] = id.clone();
+            args["mode"] = json!("tap_crop");
+            let r = c.result(
+                "tools/call",
+                json!({"name":"arb_inspect_frames","arguments":args}),
+            );
+            assert_eq!(r["isError"], true, "{r}");
+            let body = tool_body(&r);
+            assert_eq!(body["error_code"], "INVALID_PARAMS", "{body}");
+            assert_eq!(body["rpc_code"], -32602);
+            body
+        };
+        let key = failure(&mut c, json!({"injected_index":2}));
+        assert_eq!(key["details"]["kind"], "keyevent", "{key}");
+        assert_eq!(key["details"]["coordinate_indices"], json!([0, 1]));
+        let hint = key["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("injected_inputs[2] (kind: \"keyevent\")")
+                && hint.contains("[0, 1]")
+                && hint.contains("tap_x/tap_y"),
+            "{hint}"
+        );
+        assert!(
+            key["message"]
+                .as_str()
+                .unwrap()
+                .contains("has no screen coordinates"),
+            "{key}"
+        );
+        let far = failure(&mut c, json!({"injected_index":5}));
+        assert!(
+            far["message"]
+                .as_str()
+                .unwrap()
+                .contains("injected_index 5 out of range for 3 injected_inputs"),
+            "{far}"
+        );
+        assert!(far["hint"].as_str().unwrap().contains("0..=2"), "{far}");
+        let tap = failure(&mut c, json!({"tap_index":0}));
+        assert_eq!(tap["details"]["injected_input_count"], 3);
+        assert_eq!(
+            tap["hint"],
+            "This bundle has 0 physical taps and 3 injected_inputs (adb commands); pass injected_index (0..2) or tap_x/tap_y instead."
+        );
+        let both = failure(&mut c, json!({"injected_index":0,"tap_index":0}));
+        assert_eq!(
+            both["details"]["conflicts"],
+            json!(["injected_index", "tap_index"])
+        );
     }
 }
 
@@ -1045,6 +1286,38 @@ fn resources_and_prompts(c: &mut Client, id: &str) {
         assert!(
             c.result("prompts/get", json!({"name":p["name"]}))["messages"][0]["content"]["text"]
                 .is_string()
+        );
+    }
+    // Round 8 (E2): the natural JSON integer works like the MCP string; a bad value is a
+    // -32602 naming the type and range.
+    let listed = &prompts["prompts"][1]["arguments"][1];
+    assert_eq!(listed["name"], "duration_secs");
+    assert!(
+        listed["description"]
+            .as_str()
+            .unwrap()
+            .contains("5..600, string or integer")
+    );
+    for secs in [json!(30), json!("30")] {
+        let prompt = c.result(
+            "prompts/get",
+            json!({"name":"triage_recent_bug","arguments":{"duration_secs":secs}}),
+        );
+        let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.contains("\"duration_secs\":30"), "{secs}: {text}");
+    }
+    for secs in [json!(0), json!(999), json!("abc")] {
+        let reply = c.request(
+            "prompts/get",
+            json!({"name":"triage_recent_bug","arguments":{"duration_secs":secs}}),
+        );
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with(
+                "duration_secs must be an integer between 5 and 600 (JSON string or integer"
+            ),
+            "{message}"
         );
     }
     for (name, args, expected) in [
@@ -1648,6 +1921,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             "{r}"
         );
     }
+    every_link_is_readable(&mut c, &clip);
     resources_and_prompts(&mut c, id);
     // Trash, restore, GC and forget are the human's (IDE / arb-cli) on the same daemon.
     let trashed = rpc.call("bundle.trash", target.clone()).unwrap();
@@ -1719,6 +1993,42 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         drop(p.stdin.take());
         assert!(p.wait().unwrap().success());
     }
+}
+
+/// Round 8 (E4): every tool that emits links was exercised, and each link was read back when it
+/// was emitted ([`Client::check_tool`]); MP4 exports and bundle directories are never links.
+fn every_link_is_readable(c: &mut Client, clip: &Value) {
+    let tools: BTreeSet<&str> = c.links.iter().map(|(tool, _)| tool.as_str()).collect();
+    for tool in [
+        "arb_screenshot",
+        "arb_export_frame_png",
+        "arb_inspect_frames",
+        "arb_save",
+        "arb_save_and_inspect",
+        "arb_export_trim",
+    ] {
+        assert!(tools.contains(tool), "{tool} emitted no link: {tools:?}");
+    }
+    assert!(
+        c.links
+            .iter()
+            .any(|(tool, uri)| tool == "arb_export_trim" && uri.ends_with("/manifest")),
+        "a trimmed bundle links its manifest"
+    );
+    // The MP4 a share export wrote is a local file, with a reason when read anyway.
+    let mp4 = clip["file_uri"].as_str().expect("share export file_uri");
+    assert!(
+        mp4.starts_with("file://") && mp4.to_ascii_lowercase().ends_with(".mp4"),
+        "{mp4}"
+    );
+    let read = c.request("resources/read", json!({ "uri": mp4 }));
+    assert_eq!(read["error"]["code"], -32602, "{read}");
+    let message = read["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("arb_export_frame_png")
+            && message.contains("MP4 videos and bundle directories are local files"),
+        "{message}"
+    );
 }
 
 fn tasks(c: &mut Client) {
@@ -2275,6 +2585,46 @@ fn crash_detail_and_package_filter(c: &mut Client, work: &Path, paths: &ArbPaths
         padded["error_log_highlights"], own["error_log_highlights"],
         "trimmed"
     );
+
+    // Round 8 (E3): the same typo in arb_query_logs is never a silent empty page, and it carries
+    // the overview's known_packages_sample.
+    let typo = c.tool(
+        "arb_query_logs",
+        json!({"bundle_id":bundle,"package":" no.such.pkg "}),
+    );
+    assert_eq!(typo["total_matched"], 0);
+    assert_eq!(typo["warnings"][0]["code"], "package_not_seen", "{typo}");
+    assert_eq!(typo["warnings"][0]["details"]["package"], "no.such.pkg");
+    assert_eq!(
+        typo["warnings"][0]["details"]["known_packages_sample"],
+        *sample
+    );
+    assert!(
+        typo["warnings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("known_packages_sample")
+    );
+    // A seen package with no rows in a narrow range is not a false package_not_seen.
+    let narrow = c.tool(
+        "arb_query_logs",
+        json!({"bundle_id":bundle,"package":"com.example.demo","start_frame":0,"end_frame":0,
+            "keyword":"no-row-has-this-text"}),
+    );
+    assert_eq!(narrow["total_matched"], 0);
+    assert!(
+        narrow["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|w| w["code"] != "package_not_seen"),
+        "{narrow}"
+    );
+    let seen = c.tool(
+        "arb_query_logs",
+        json!({"bundle_id":bundle,"package":"com.example.demo"}),
+    );
+    assert!(seen["total_matched"].as_u64().unwrap() > 0, "{seen}");
 }
 
 fn log_fields(c: &mut Client, id: &str, version: &str) {

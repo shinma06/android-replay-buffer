@@ -133,7 +133,7 @@
       "annotations": {"title": "Timeline overview", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Search and page through saved logs.",
+      "description": "Search and page saved logs. package keeps app-attributed rows; system rows (ActivityManager force-stop) are in process_events or unfiltered queries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -179,7 +179,7 @@
       "annotations": {"title": "Query logs", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Verify lifecycle_event hints before PNG export: contact_sheet returns ONE composite JPEG (~70-190 KB wire, 5-8 tiles).",
+      "description": "Verify lifecycle_event hints before PNG export: contact_sheet returns ONE composite JPEG (~70-200 KB wire, 5-8 tiles).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -196,13 +196,14 @@
             "type": "array",
             "description": "Frame indices to show."
           },
-          "include_tap_marker": {"type": "boolean", "default": false},
+          "include_tap_marker": {"type": "boolean", "default": false, "description": "Mark physical and adb taps/swipes."},
           "max_tile_height": {"maximum": 1024, "minimum": 16, "type": "integer", "default": 560},
           "max_tile_width": {"maximum": 1024, "minimum": 16, "type": "integer", "default": 280},
           "max_tiles": {"maximum": 16, "minimum": 1, "type": "integer", "default": 16},
           "mode": {"enum": ["contact_sheet", "single", "tap_crop"], "type": "string", "description": "Contact sheet, single frame, or crop around a tap."},
           "start_frame": {"minimum": 0, "type": "integer", "description": "First frame (0-based)."},
           "tap_index": {"description": "Overview tap index (0-based).", "minimum": 0, "type": "integer"},
+          "injected_index": {"description": "Overview injected_inputs index (adb); not with tap_index/tap_x.", "minimum": 0, "type": "integer"},
           "tap_x": {"minimum": 0, "type": "integer", "maximum": 4294967295},
           "tap_y": {"minimum": 0, "type": "integer", "maximum": 4294967295},
           "include_images": {"type": "boolean", "default": false},
@@ -211,7 +212,7 @@
         "required": ["mode"],
         "type": "object",
         "if": {"properties": {"mode": {"const": "tap_crop"}}, "required": ["mode"]},
-        "then": {"anyOf": [{"required": ["tap_index"]}, {"required": ["tap_x", "tap_y", "frame_index"]}]},
+        "then": {"anyOf": [{"required": ["tap_index"]}, {"required": ["injected_index"]}, {"required": ["tap_x", "tap_y", "frame_index"]}]},
         "allOf": [{"if":{"properties":{"mode":{"const":"single"}},"required":["mode"]},"then":{"properties":{"frame_indices":{"maxItems":1}},"anyOf":[{"required":["frame_index"]},{"required":["frame_indices"]}]}}]
       },
       "name": "arb_inspect_frames",
@@ -219,7 +220,7 @@
       "annotations": {"title": "Inspect frames", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "share_mp4: one MP4 via output_path or dest_dir; keep_bundle also saves the trim. bundle: trimmed directory in dest_dir with share.mp4 unless include_share_mp4:false. Creates missing parents (created_dest_dir).",
+      "description": "share_mp4: one MP4 via output_path or dest_dir; keep_bundle also saves the trim. bundle: trimmed directory in dest_dir with share.mp4 unless include_share_mp4:false. Creates missing parents (created_dest_dir). Sync by default; task optional. Static spans are held VFR frames (exact stream durations).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -604,8 +605,8 @@
     "Export": {"type": "object", "oneOf": [{"$ref": "#/$defs/ExportTrimResponse"}, {"$ref": "#/$defs/ExportShareMp4Response"}]},
     "ExportPngResponse": {
       "type": "object",
-      "properties": {"info_codes":{"$ref":"#/$defs/Strings"}, "output_path": {"type": "string"}, "report": {"$ref": "#/$defs/PngExportReport"}},
-      "required": ["output_path", "report"],
+      "properties": {"info_codes":{"$ref":"#/$defs/Strings"}, "output_path": {"type": "string"}, "file_uri": {"type": "string", "format": "uri", "description": "Readable via resources/read in this session (image/png)."}, "resource_links": {"$ref": "#/$defs/ResourceLinks"}, "report": {"$ref": "#/$defs/PngExportReport"}},
+      "required": ["output_path", "file_uri", "report"],
       "additionalProperties": false
     },
     "ExportShareMp4Response": {
@@ -623,6 +624,7 @@
         "burned_tap_count": {"$ref": "#/$defs/UInt"},
         "burned_physical_tap_count": {"$ref":"#/$defs/UInt"}, "burned_injected_tap_count": {"$ref":"#/$defs/UInt"},
         "output_path": {"type": "string"},
+        "file_uri": {"type": "string", "format": "uri", "description": "Local output file; not a resources/read URI."},
         "resource_links": {"$ref": "#/$defs/ResourceLinks"},
         "info_codes": {"$ref": "#/$defs/Strings"},
         "in_time_ns": {"$ref":"#/$defs/UInt"},
@@ -666,6 +668,7 @@
         "burned_tap_count": {"$ref": "#/$defs/UInt"},
         "burned_physical_tap_count": {"$ref":"#/$defs/UInt"}, "burned_injected_tap_count": {"$ref":"#/$defs/UInt"},
         "output_path": {"type": "string"},
+        "file_uri": {"type": "string", "format": "uri", "description": "Local output file; not a resources/read URI."},
         "resource_links": {"$ref": "#/$defs/ResourceLinks"},
         "info_codes": {"$ref": "#/$defs/Strings"},
         "in_time_ns": {"$ref":"#/$defs/UInt"},
@@ -758,9 +761,11 @@
         "image_bytes_len": {"$ref":"#/$defs/UIntOrNull"},
         "image_width": {"$ref":"#/$defs/UIntOrNull"},
         "image_height": {"$ref":"#/$defs/UIntOrNull"},
-        "tap_crop": {"description": "In tap_crop mode, the rendered rectangle (video px) regardless of include_images; null in other modes.", "anyOf":[{"$ref":"#/$defs/TapCropMeta"},{"type":"null"}]}
+        "tap_crop": {"description": "In tap_crop mode, the rendered rectangle (video px) regardless of include_images; null in other modes.", "anyOf":[{"$ref":"#/$defs/TapCropMeta"},{"type":"null"}]},
+        "drawn_tap_count": {"description": "Physical tap markers in the rendered image (include_tap_marker, tap_crop).", "$ref":"#/$defs/UIntOrNull"},
+        "drawn_injected_input_count": {"description": "injected_inputs markers (burn_taps cyan) in the rendered image.", "$ref":"#/$defs/UIntOrNull"}
       },
-      "required": ["dropped_frame_count", "dropped_frame_ranges", "mode", "bundle_id", "frame_indices_rendered", "width", "height", "screens", "frames", "png_path", "png_bytes_len", "image_format", "image_bytes_len", "image_width", "image_height", "tap_crop"],
+      "required": ["dropped_frame_count", "dropped_frame_ranges", "mode", "bundle_id", "frame_indices_rendered", "width", "height", "screens", "frames", "png_path", "png_bytes_len", "image_format", "image_bytes_len", "image_width", "image_height", "tap_crop", "drawn_tap_count", "drawn_injected_input_count"],
       "additionalProperties": false
     },
     "InspectFramesMode": {"enum": ["contact_sheet", "single", "tap_crop"]},

@@ -24,7 +24,7 @@ impl McpServer {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
-        let (mut resp, path_field, mime) = match format {
+        let (mut resp, path_field) = match format {
             "share_mp4" => {
                 let resp = self.call_daemon(
                     "export.share_mp4",
@@ -42,7 +42,7 @@ impl McpServer {
                         "holder_pid": std::process::id(),
                     }),
                 )?;
-                (resp, "share_mp4_path", "video/mp4")
+                (resp, "share_mp4_path")
             }
             "bundle" => {
                 let resp = self.call_daemon(
@@ -61,7 +61,7 @@ impl McpServer {
                         "holder_pid": std::process::id(),
                     }),
                 )?;
-                (resp, "bundle_path", "inode/directory")
+                (resp, "bundle_path")
             }
             other => {
                 return Err(Failure::invalid(format!(
@@ -76,7 +76,14 @@ impl McpServer {
         );
         let uri = url::Url::from_file_path(path)
             .map_err(|()| Failure::unavailable("the export path is not absolute"))?;
-        let link = crate::mcp::resources::ResourceLink::file(path, uri, mime);
+        resp["file_uri"] = json!(uri.as_str());
+        // MP4 files and bundle directories are local outputs, not `resources/read` streams; only
+        // a new bundle's manifest is a readable resource.
+        let links: Vec<_> = ["bundle_id", "trimmed_bundle_id"]
+            .into_iter()
+            .filter(|key| resp[*key].is_string())
+            .map(|key| crate::mcp::resources::bundle_link(&resp[key], "manifest"))
+            .collect();
         resp["output_path"] = resp[path_field].clone();
         let explicit_destination = args.contains_key("dest_dir")
             || (format == "share_mp4" && args.contains_key("output_path"));
@@ -84,7 +91,7 @@ impl McpServer {
             &mut resp,
             (!explicit_destination).then_some("default_export_dir"),
         );
-        Ok(ToolOutput::new(resp).with_links(vec![link]))
+        Ok(ToolOutput::new(resp).with_links(links))
     }
 
     pub(in crate::mcp) fn tool_export_frame_png(
@@ -97,7 +104,7 @@ impl McpServer {
             .and_then(Value::as_u64)
             .ok_or_else(|| "arb_export_frame_png requires integer `frame_index`".to_owned())?;
         // Exactly one destination (schema `oneOf`). Neither form replaces an existing file.
-        let resp = self.call_daemon(
+        let mut resp = self.call_daemon(
             "export.png",
             &json!({
                 "bundle_id_or_path": bundle_id,
@@ -106,7 +113,22 @@ impl McpServer {
                 "output_dir": optional_abs_path(args, "output_dir")?,
             }),
         )?;
-        Ok(ToolOutput::new(resp))
+        let path = std::path::PathBuf::from(
+            resp["output_path"]
+                .as_str()
+                .ok_or_else(|| Failure::unavailable("the export response has no output path"))?,
+        );
+        let uri = url::Url::from_file_path(&path)
+            .map_err(|()| Failure::unavailable("the export path is not absolute"))?;
+        resp["file_uri"] = json!(uri.as_str());
+        // Like a screenshot, the written PNG is readable through `resources/read` in this
+        // session, for exactly the bytes written now.
+        let mut links = Vec::new();
+        if let Some(digest) = crate::mcp::resources::png_digest(&path) {
+            self.remember_png(&uri, &digest);
+            links.push(crate::mcp::resources::ResourceLink::png(&path, uri));
+        }
+        Ok(ToolOutput::new(resp).with_links(links))
     }
 }
 

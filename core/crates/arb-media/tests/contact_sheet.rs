@@ -2,9 +2,9 @@
 
 use arb_media::MediaError;
 use arb_media::contact_sheet::{
-    ContactSheetOptions, ContactSheetTile, MAX_CONTACT_SHEET_TILES, TapCropOptions,
-    render_contact_sheet_png, render_tap_crop_png, select_contact_sheet_indices,
-    select_contact_sheet_indices_with_anchors,
+    ContactSheetOptions, ContactSheetTile, InjectedMarker, MAX_CONTACT_SHEET_TILES, TapCropOptions,
+    render_contact_sheet_png, render_single_frame_png, render_single_frame_png_with_inputs,
+    render_tap_crop_png, select_contact_sheet_indices, select_contact_sheet_indices_with_anchors,
 };
 
 const CYAN: [u8; 3] = [0, 255, 255];
@@ -61,6 +61,7 @@ fn tile(index: u64, ts_ms: i64, w: u32, h: u32, color: [u8; 3]) -> ContactSheetT
         height: h,
         rgba: solid_rgba(w, h, color),
         tap_point: None,
+        injected_markers: Vec::new(),
     }
 }
 
@@ -281,6 +282,7 @@ fn contact_sheet_box_filter_averages_and_accepts_rgb() {
         height: 1,
         rgba: vec![0, 0, 0, 255, 255, 255],
         tap_point: None,
+        injected_markers: Vec::new(),
     };
     let opts = ContactSheetOptions::default();
     // Tiny frames are never upscaled and render 1:1.
@@ -304,6 +306,7 @@ fn contact_sheet_box_filter_averages_and_accepts_rgb() {
         height: 16,
         rgba,
         tap_point: None,
+        injected_markers: Vec::new(),
     };
     let small = ContactSheetOptions {
         max_tile_width: 16,
@@ -630,6 +633,7 @@ fn emit_contact_sheet_samples_for_visual_inspection() {
             height: fh,
             rgba: ui(u32::try_from(i).expect("i")),
             tap_point: (i == 7).then_some((270, 570)),
+            injected_markers: Vec::new(),
         })
         .collect();
     let sheet = render_contact_sheet_png(&tiles, &ContactSheetOptions::default()).expect("sheet");
@@ -648,4 +652,75 @@ fn emit_contact_sheet_samples_for_visual_inspection() {
         )
     );
     std::fs::write(out_dir.join("tap_crop.png"), crop.png_bytes).expect("write crop");
+}
+
+/// The `burn_taps` cyan of adb-injected inputs.
+const INJECTED_CYAN: [u8; 3] = [31, 240, 255];
+
+fn count_color(img: &DecodedPng, color: [u8; 3]) -> usize {
+    (0..img.height)
+        .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| img.px(x, y) == color)
+        .count()
+}
+
+/// Round 8 (E1): inspect markers draw adb-injected taps and swipes in the `burn_taps` cyan, so a
+/// frame with only injected input is visibly different with markers on.
+#[test]
+fn injected_inputs_are_drawn_in_the_burn_taps_cyan() {
+    let (w, h) = (360_u32, 640_u32);
+    let frame = solid_rgba(w, h, [90, 90, 90]);
+    let plain = render_single_frame_png(&frame, w, h, None).expect("plain");
+    let unchanged = render_single_frame_png_with_inputs(&frame, w, h, None, &[]).expect("none");
+    assert_eq!(plain, unchanged, "no marker, identical bytes");
+    let tap = InjectedMarker {
+        start: (180, 320),
+        end: None,
+    };
+    let marked = render_single_frame_png_with_inputs(&frame, w, h, None, &[tap]).expect("tap");
+    assert_ne!(plain, marked);
+    let img = decode(&marked);
+    let ring = count_color(&img, INJECTED_CYAN);
+    assert!(ring > 50, "cyan ring drawn: {ring}");
+    assert_eq!(img.px(180, 320), [90, 90, 90], "the ring is hollow");
+    assert_eq!(count_color(&img, CYAN), 0, "no physical crosshair");
+
+    let swipe = InjectedMarker {
+        start: (100, 500),
+        end: Some((100, 150)),
+    };
+    let stroked =
+        decode(&render_single_frame_png_with_inputs(&frame, w, h, None, &[swipe]).unwrap());
+    assert!(
+        count_color(&stroked, INJECTED_CYAN) > ring,
+        "stroke and arrowhead"
+    );
+    assert_eq!(
+        stroked.px(100, 300),
+        INJECTED_CYAN,
+        "the stroke joins start and end"
+    );
+    // A point outside the frame is rejected like a tap point.
+    let outside = InjectedMarker {
+        start: (w, 0),
+        end: None,
+    };
+    assert!(matches!(
+        render_single_frame_png_with_inputs(&frame, w, h, None, &[outside]),
+        Err(MediaError::InvalidArgument(_))
+    ));
+
+    // Contact-sheet tiles carry the same markers, scaled into the tile.
+    let mut sheet_tile = tile(3, 100, w, h, [90, 90, 90]);
+    let bare = render_contact_sheet_png(
+        std::slice::from_ref(&sheet_tile),
+        &ContactSheetOptions::default(),
+    )
+    .expect("bare");
+    sheet_tile.injected_markers = vec![tap, swipe];
+    let sheet =
+        render_contact_sheet_png(&[sheet_tile], &ContactSheetOptions::default()).expect("sheet");
+    assert_ne!(bare, sheet);
+    assert!(count_color(&decode(&sheet), INJECTED_CYAN) > 20);
+    assert_eq!(count_color(&decode(&bare), INJECTED_CYAN), 0);
 }

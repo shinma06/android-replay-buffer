@@ -64,6 +64,8 @@ pub(in crate::mcp) fn frames(mut meta: Value) -> Value {
             "image_width",
             "image_height",
             "tap_crop",
+            "drawn_tap_count",
+            "drawn_injected_input_count",
         ],
     );
     meta["screens"] = Value::Array(screens);

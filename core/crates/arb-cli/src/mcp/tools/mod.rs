@@ -2,7 +2,7 @@ use super::{Failure, McpServer, ToolOutput};
 use serde_json::{Map, Value};
 pub(in crate::mcp) mod capture;
 mod export;
-mod inspect;
+pub(in crate::mcp) mod inspect;
 mod library;
 pub(in crate::mcp) mod save;
 impl McpServer {

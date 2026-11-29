@@ -120,6 +120,10 @@
 | API 33 実機の音声開始失敗に「音声非対応」と出た | バグ | 対応 API での失敗は実行時の原因を表示する。 | [SPEC-07](SPEC-07-device-capture-audio-input.md) |
 | output_compat で端末スピーカーが消音 | 仕様 | 消音を伴う明示オプトイン方式。 | [SPEC-07](SPEC-07-device-capture-audio-input.md) |
 | adb shell input tap が映像に反応してもタップ件数は 0 | 観測制約 | Framework 注入はカーネルの getevent に現れる保証がない。 | [SPEC-07](SPEC-07-device-capture-audio-input.md) |
+| 注入操作だけのバンドルで `include_tap_marker` の画像が変わらない、`tap_crop` が 0 taps で失敗する | バグ（Round 8） | 注入の tap・swipe は `burn_taps` と同じ水色で描き、`drawn_injected_input_count` に数える。`tap_crop` は `injected_index` で選び、`tap_index` の失敗は `injected_index` を案内する。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
+| `arb_query_logs` に存在しない `package` を渡すと無警告の 0 件 | バグ（Round 8） | 概要と同じ判定で `package_not_seen` と `known_packages_sample` を返す。現れるパッケージの 0 件は警告しない。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
+| `resource_link` の URI を `resources/read` すると拒否される | バグ（Round 8） | どのリンクも同じセッションで読める。MP4 とディレクトリはリンクにせず本文のパスで返す。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
+| `initialize` 前の `tools/call` が `-32002` | 仕様（Round 8） | `initialize`（文字列の `protocolVersion` が必須）が成功するまでは `initialize`・`ping`・通知だけを受け付ける。 | [SPEC-06](SPEC-06-mcp-cli-contracts.md) |
 | ログのパッケージ名の大小文字だけが異なり一方が上書きされた | バグ | 出力相対パスは大小文字を区別しない FS でも衝突を避ける。 | [SPEC-07](SPEC-07-device-capture-audio-input.md) |
 | Studio の「共有用 MP4」でトリムバンドルも登録された | 仕様 | 同じバンドル内に `share.mp4` または `share-taps.mp4` を同梱する。 | [SPEC-03](SPEC-03-protocol-media.md) |
 | ハンドル操作中に Space・矢印・I／O が効かず、Escape で中断 | 仕様 | 入力欄以外のドラッグ・プレビュー中はキーを抑止する。中断後に古い境界画像が戻ればバグ。 | [SPEC-05](SPEC-05-ide-studio-ux.md) |

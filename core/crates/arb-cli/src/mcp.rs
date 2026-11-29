@@ -44,13 +44,15 @@ const JSONRPC_PARSE_ERROR: i32 = -32_700;
 const JSONRPC_INVALID_REQUEST: i32 = -32_600;
 const JSONRPC_METHOD_NOT_FOUND: i32 = -32_601;
 const JSONRPC_INVALID_PARAMS: i32 = -32_602;
+/// A request other than `initialize` or `ping` before `initialize` succeeded.
+const JSONRPC_SERVER_NOT_INITIALIZED: i32 = -32_002;
 
 const SERVER_INSTRUCTIONS: &str = "ARB is a passive Android flight recorder. Save screen, logs and input to investigate bugs and export MP4 or PNG evidence. ARB never controls the device. Humans drive it externally and manage recording, settings and cleanup via Android Studio, arb-tray or arb-cli.
 Live bug: arb_status (check crash_autosave.last_bundle_id first). If capture.buffer.can_save, arb_save_and_inspect -> arb_query_logs / arb_inspect_frames -> arb_export_trim. Saves after retained_after_stop end at the stopped buffer tail.
 Saved clip: arb_list_bundles -> arb_timeline_overview -> arb_inspect_frames(mode:contact_sheet) -> arb_export_trim. Bundle IDs support completion/complete.
 Live screen: arb_screenshot include_image:false ~25-70 ms/1.2 KB from the active ring; true ~250-400 ms encode/300-750 KB wire. Static >2s falls back to adb screencap (capture_frame_stale) unless source:capture.
-Media: ONE composite JPEG ~70-190 KB wire for 5-8 tiles; raw PNG ~300-700 KB base64 wire depending on resolution/complexity. Start with images off and detail:summary. Check lifecycle_event boundary frames visually before exporting a PNG.
-Tasks (2025-11-25: arb_save, arb_save_and_inspect, arb_export_trim): tools/call params.task:{} -> poll tasks/get {taskId} until completed/failed/cancelled -> tasks/result {taskId}.
+Media: ONE composite JPEG ~70-200 KB wire for 5-8 tiles; raw PNG frame ~300-850 KB base64 wire depending on resolution/complexity. Start with images off and detail:summary. Check lifecycle_event boundary frames visually before exporting a PNG.
+arb_save, arb_save_and_inspect and arb_export_trim run synchronously by default (most local calls take 1-2 s). Optional on 2025-11-25 for long runs: tools/call params.task:{} -> poll tasks/get {taskId} until completed/failed/cancelled -> tasks/result {taskId}.
 2025-06-18+: summary in content[0].text, JSON in structuredContent, native resource links. Older: full JSON text. Schemas: arb://schemas/{tool}.";
 
 /// Runs the blocking stdio MCP JSON-RPC 2.0 loop until stdin reaches EOF.
@@ -83,10 +85,13 @@ struct McpServer {
     paths: ArbPaths,
     client: Option<RpcClient>,
     version: ProtocolVersion,
+    /// `initialize` succeeded; until then only `initialize`, `ping` and notifications are served.
+    initialized: bool,
     session: Arc<Session>,
     activity: Activity,
     external_bundles: std::collections::BTreeMap<String, String>,
-    screenshots: std::collections::VecDeque<(url::Url, String)>,
+    /// `file://` PNG URIs issued by `arb_screenshot` / `arb_export_frame_png`, with their SHA-256.
+    issued_pngs: std::collections::VecDeque<(url::Url, String)>,
 }
 
 impl McpServer {
@@ -95,10 +100,11 @@ impl McpServer {
             paths,
             client: None,
             version: ProtocolVersion::default(),
+            initialized: false,
             session: Arc::default(),
             activity: Activity::default(),
             external_bundles: std::collections::BTreeMap::new(),
-            screenshots: std::collections::VecDeque::new(),
+            issued_pngs: std::collections::VecDeque::new(),
         }
     }
 
@@ -210,26 +216,43 @@ impl McpServer {
             });
         };
 
-        let params = obj
-            .get("params")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new()));
-
         if is_notification {
             // Notifications (e.g. `notifications/initialized`, `notifications/cancelled`)
             // MUST NOT emit a response frame.
             return None;
         }
         let req_id = id.unwrap_or(Value::Null);
+        if method == "initialize" {
+            // Any string revision is negotiated (an unknown one gets the newest); the field
+            // itself is required.
+            let Some(requested) = obj
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(Value::as_str)
+            else {
+                return Some(rpc_error(
+                    &req_id,
+                    JSONRPC_INVALID_PARAMS,
+                    "initialize requires params with protocolVersion",
+                ));
+            };
+            self.version = ProtocolVersion::parse(requested).unwrap_or_default();
+            self.initialized = true;
+            return Some(rpc_ok(&req_id, &handle_initialize(self.version)));
+        }
+        if !self.initialized && method != "ping" {
+            return Some(rpc_error(
+                &req_id,
+                JSONRPC_SERVER_NOT_INITIALIZED,
+                "Server not initialized; send initialize first.",
+            ));
+        }
+        let params = obj
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
 
         match method {
-            "initialize" => {
-                self.version = params["protocolVersion"]
-                    .as_str()
-                    .and_then(ProtocolVersion::parse)
-                    .unwrap_or_default();
-                Some(rpc_ok(&req_id, &handle_initialize(self.version)))
-            }
             "ping" => Some(rpc_ok(&req_id, &json!({}))),
             "tools/list" => Some(rpc_ok(
                 &req_id,

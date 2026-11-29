@@ -31,8 +31,19 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
                 "Use a `.png` extension for PNG output.".into()
             };
         }
+        if label == "INVALID_PARAMS" && d["field"] == "injected_index" {
+            return injected_index_hint(d).into();
+        }
         if label == "INVALID_PARAMS" && d["field"] == "tap_index" {
+            let injected = d["injected_input_count"].as_u64().unwrap_or(0);
             match d["overview_tap_count"].as_u64() {
+                Some(0) if injected > 0 => {
+                    return format!(
+                        "This bundle has 0 physical taps and {injected} injected_inputs (adb commands); pass injected_index (0..{}) or tap_x/tap_y instead.",
+                        injected - 1
+                    )
+                    .into();
+                }
                 Some(0) => {
                     return "This bundle has 0 overview taps. Drop tap_index or pass tap_x/tap_y (video px).".into();
                 }
@@ -97,6 +108,37 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
         _ => "Check the error details and the target state.",
     };
     hint.into()
+}
+
+/// Recovery for an unusable `injected_index`: the valid range, or the coordinate-bearing rows.
+fn injected_index_hint(d: &Value) -> String {
+    let count = d["injected_input_count"].as_u64().unwrap_or(0);
+    let usable: Vec<String> = d["coordinate_indices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(Value::to_string)
+        .collect();
+    let choose = if usable.is_empty() {
+        "No injected input has screen coordinates; pass tap_x/tap_y (video px) with frame_index."
+            .to_owned()
+    } else {
+        format!(
+            "Pass a coordinate-bearing injected_index ([{}]) or tap_x/tap_y (video px).",
+            usable.join(", ")
+        )
+    };
+    match (count, d["kind"].as_str()) {
+        (0, _) => {
+            "This bundle has 0 injected_inputs. Pass tap_index or tap_x/tap_y (video px) instead."
+                .to_owned()
+        }
+        (_, Some(kind)) => format!(
+            "injected_inputs[{}] (kind: \"{kind}\") has no usable screen coordinates. {choose}",
+            d["got"]
+        ),
+        _ => format!("Use injected_index in 0..={}. {choose}", count - 1),
+    }
 }
 
 fn capture_start_hint(label: &str, details: &Value) -> Option<String> {
