@@ -53,7 +53,7 @@ impl Failure {
         if tool == "arb_query_logs" && violation.details["field"] == "limit" {
             super::project::logs::limit_hint(&mut violation.hint);
         }
-        let hint = match (tool, violation.details["unknown"].as_str()) {
+        let hint = match (tool, violation.details["field"].as_str()) {
             ("arb_screenshot", Some("overwrite")) => "Pass a different output_path.".into(),
             ("arb_export_frame_png", Some("overwrite")) => EXPORT_PNG_CONFLICT.into(),
             ("arb_export_trim", Some("trash_original")) => {
@@ -74,7 +74,7 @@ impl Failure {
         detail["save"] = save;
     }
 
-    pub(super) fn for_tool(mut self, tool: &str, version: ProtocolVersion) -> Self {
+    pub(super) fn for_tool(mut self, tool: &str) -> Self {
         if self.label == "CONFLICT" {
             let hint = match tool {
                 "arb_screenshot"
@@ -83,13 +83,7 @@ impl Failure {
                         .as_ref()
                         .is_some_and(|d| d["details"]["reason"] == "already_exists") =>
                 {
-                    if version.allows_legacy_screenshot_overwrite() {
-                        Some(
-                            "Pass a different output_path, or overwrite: true to replace the file.",
-                        )
-                    } else {
-                        Some("Pass a different output_path.")
-                    }
+                    Some("Pass a different output_path.")
                 }
                 "arb_export_frame_png" => Some(EXPORT_PNG_CONFLICT),
                 _ => None,

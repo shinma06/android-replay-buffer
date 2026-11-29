@@ -37,7 +37,7 @@ use arb_core::time::{
 };
 use arb_os::OsError;
 use arb_os::fs::{AtomicStagingDir, fsync_file};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -1457,7 +1457,28 @@ impl BundleReader for V2BundleReader {
     fn crashes(&self) -> Result<Vec<CrashMarker>, StorageError> {
         let conn = self.open_timeline_ro()?;
         if sqlite_table_exists(&conn, "crashes")? {
-            return read_persisted_crashes(&conn);
+            let mut crashes = read_persisted_crashes(&conn)?;
+            let radius = arb_core::analytics::MAX_CRASH_BLOCK_ROWS;
+            // Sequence numbers can have gaps. Locate the preceding row by ordinal so
+            // each read covers at most the same 64 rows on either side as the parser.
+            // The bucket/time index would sort the entire bucket for this seq lookup.
+            let mut preceding = conn.prepare(
+                "SELECT seq FROM logs NOT INDEXED WHERE seq < ?1 AND bucket = 'main' ORDER BY seq DESC LIMIT 1 OFFSET ?2",
+            ).map_err(|source| StorageError::sqlite("prepare_crash_window", source))?;
+            for marker in &mut crashes {
+                let cursor: Option<u64> = preceding
+                    .query_row(params![marker.source_log_seq, radius], |r| r.get(0))
+                    .optional()
+                    .map_err(|source| StorageError::sqlite("read_crash_window", source))?;
+                let logs = self.query_logs_after(
+                    Some(RecordBucket::Main),
+                    TimeRange::all(),
+                    cursor,
+                    Some(2 * radius + 1),
+                )?;
+                marker.pid = arb_core::analytics::resolved_crash_pid(marker, &logs);
+            }
+            return Ok(crashes);
         }
         let logs = self.query_logs(None, TimeRange::all(), None)?;
         let frames = self.frames()?;
@@ -3805,6 +3826,47 @@ mod tests {
             ),
             "tampered logs.jsonl must fail SHA-256 check"
         );
+    }
+
+    #[test]
+    fn round5_reading_a_persisted_zero_pid_preserves_the_database() {
+        let tmp = TempDir::new().unwrap();
+        for old_pid in [0, 10] {
+            let dest = tmp.path().join(old_pid.to_string());
+            let mut draft = sample_draft();
+            let mut fatal = draft
+                .logs
+                .iter()
+                .find(|row| row.bucket == RecordBucket::Main)
+                .unwrap()
+                .clone();
+            fatal.pid = Some(1142);
+            fatal.tag = Some("AndroidRuntime".into());
+            fatal.message = "FATAL EXCEPTION: main\nProcess: com.android.settings, PID: 1142\njava.lang.Error: example".into();
+            let mut event = fatal.clone();
+            event.seq += 1;
+            event.pid = Some(650);
+            event.uid = Some(1000);
+            event.tag = Some("am_crash".into());
+            event.message = format!(
+                "[1142,{old_pid},com.android.settings,1,java.lang.Error,example,F.java,1,0]"
+            );
+            draft.logs = vec![fatal, event];
+            V2BundleWriter::write(&dest, "job", &draft).unwrap();
+            let db = dest.join(super::TIMELINE_DB_FILE);
+            // Model the older writer in this temporary fixture.
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            assert_eq!(
+                conn.execute("UPDATE crashes SET pid = ?1", [old_pid])
+                    .unwrap(),
+                1
+            );
+            drop(conn);
+            let before = super::stream_hash_file(&db).unwrap();
+            let reader = V2BundleReader::open(&dest).unwrap();
+            assert_eq!(reader.crashes().unwrap()[0].pid, Some(1142));
+            assert_eq!(super::stream_hash_file(&db).unwrap(), before);
+        }
     }
 
     #[test]

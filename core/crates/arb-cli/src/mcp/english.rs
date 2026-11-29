@@ -155,6 +155,9 @@ fn warning_message(code: &str, details: Option<&Value>) -> Cow<'static, str> {
         "stream_discontinuity" => "The recording has discontinuities.",
         "tail_unconfirmed" => "The end of the saved range is unconfirmed.",
         "evidence_unavailable" => "Could not summarize the saved records.",
+        "trim_frame_range_ignored" => {
+            "The frame range conflicts with the time range. The export used the time range."
+        }
         "no_taps_to_burn" => {
             "No physical taps/swipes or coordinate-bearing injected inputs to burn in this range."
         }

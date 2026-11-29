@@ -1144,23 +1144,80 @@ proptest::proptest! {
 }
 
 #[test]
+fn round5_auto_screenshot_expires_at_two_seconds_during_static_hold() {
+    let tmp = TempDir::new().unwrap();
+    let mut cap = pipeline(&tmp);
+    frames(&mut cap, SEC, 1, 40);
+    beacons(&mut cap, SEC, 3 * SEC);
+    assert!(
+        cap.screenshot_gop(Some("A"), 3 * SEC, crate::protocol::ScreenshotSource::Auto)
+            .is_ok()
+    );
+    beacons(&mut cap, 3 * SEC + 1_000_000, 3 * SEC + 1_000_000);
+    assert_eq!(
+        cap.screenshot_gop(
+            Some("A"),
+            3 * SEC + 1_000_000,
+            crate::protocol::ScreenshotSource::Auto
+        )
+        .unwrap_err(),
+        "capture_frame_stale"
+    );
+}
+
+#[test]
 fn screenshot_requires_a_current_session_gop_and_fresh_beacon() {
     let tmp = TempDir::new().unwrap();
     let mut cap = pipeline(&tmp);
     frames(&mut cap, SEC, 3, 40);
-    assert!(cap.screenshot_gop(Some("A"), 2 * SEC).is_err(), "no beacon");
+    assert!(
+        cap.screenshot_gop(
+            Some("A"),
+            2 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err(),
+        "no beacon"
+    );
     beacons(&mut cap, SEC + 100_000_000, 4 * SEC);
-    let shot = cap.screenshot_gop(Some("A"), 4 * SEC).unwrap();
+    let shot = cap
+        .screenshot_gop(
+            Some("A"),
+            4 * SEC,
+            crate::protocol::ScreenshotSource::Capture,
+        )
+        .unwrap();
     assert_eq!(shot.frame_cont_ns, SEC + 80_000_000);
     let png = shot.decode_png().unwrap();
     assert_eq!(
         arb_core::analytics::validate_png_bytes(&png).unwrap(),
         (64, 64)
     );
-    assert!(cap.screenshot_gop(Some("B"), 4 * SEC).is_err());
-    assert!(cap.screenshot_gop(Some("A"), 6 * SEC).is_err());
+    assert!(
+        cap.screenshot_gop(
+            Some("B"),
+            4 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err()
+    );
+    assert!(
+        cap.screenshot_gop(
+            Some("A"),
+            6 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err()
+    );
     cap.ingest_event(video_gap(4 * SEC)).unwrap();
-    assert!(cap.screenshot_gop(Some("A"), 4 * SEC).is_err());
+    assert!(
+        cap.screenshot_gop(
+            Some("A"),
+            4 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err()
+    );
     frames(&mut cap, 4 * SEC, 1, 80);
     cap.ingest_event(CaptureEvent::VideoSession {
         pc_cont_ns: 4 * SEC,
@@ -1173,7 +1230,12 @@ fn screenshot_requires_a_current_session_gop_and_fresh_beacon() {
     })
     .unwrap();
     assert!(
-        cap.screenshot_gop(Some("A"), 4 * SEC).is_err(),
+        cap.screenshot_gop(
+            Some("A"),
+            4 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err(),
         "rotation awaits a new IDR"
     );
     // A late video reader from another device boot cannot borrow this boot's beacon.
@@ -1199,9 +1261,21 @@ fn screenshot_requires_a_current_session_gop_and_fresh_beacon() {
     })
     .unwrap();
     assert!(
-        cap.screenshot_gop(Some("A"), 4 * SEC).is_err(),
+        cap.screenshot_gop(
+            Some("A"),
+            4 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err(),
         "different boot"
     );
     cap.mark_stopped();
-    assert!(cap.screenshot_gop(Some("A"), 4 * SEC).is_err());
+    assert!(
+        cap.screenshot_gop(
+            Some("A"),
+            4 * SEC,
+            crate::protocol::ScreenshotSource::Capture
+        )
+        .is_err()
+    );
 }

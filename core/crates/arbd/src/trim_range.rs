@@ -72,6 +72,32 @@ impl TrimRange {
         })
     }
 
+    /// Old Studio clients send display-frame hints alongside the authoritative time range.
+    pub(super) fn frame_warning(
+        self,
+        first: Option<u64>,
+        last: Option<u64>,
+    ) -> Option<crate::protocol::WarningDetail> {
+        if !self.realtime
+            || !(first.is_some_and(|i| i != self.first) || last.is_some_and(|i| i != self.last))
+        {
+            return None;
+        }
+        Some(crate::protocol::WarningDetail {
+            code: "trim_frame_range_ignored".into(),
+            message: "指定したフレーム範囲と時刻範囲が一致しないため、時刻範囲で書き出しました。"
+                .into(),
+            details: Some(serde_json::Map::from_iter([
+                ("in_frame_index".into(), first.into()),
+                ("out_frame_index".into(), last.into()),
+                ("in_time_ns".into(), self.start.into()),
+                ("out_time_ns".into(), self.end.into()),
+                ("resolved_in_frame_index".into(), self.first.into()),
+                ("resolved_out_frame_index".into(), self.last.into()),
+            ])),
+        })
+    }
+
     pub(super) fn window(self, frames: &[FrameRecord]) -> Result<WindowSpec, DaemonError> {
         let window = WindowSpec::from_frame_indices(frames, self.first, self.last)?;
         if !self.realtime {

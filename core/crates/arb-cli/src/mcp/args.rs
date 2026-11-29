@@ -87,6 +87,13 @@ pub(super) fn normalize(
             if !group.allow_equal || present.iter().any(|k| args[*k] != *first) {
                 return Err(if group.allow_equal {
                     differing(&present)
+                } else if canonical == "output_path" {
+                    let dir = present[1];
+                    let mut error = Violation::conflicts(&present);
+                    error.hint = format!(
+                        "Pass either an absolute output_path or {dir} (for automatic naming), not both."
+                    );
+                    error
                 } else {
                     Violation::conflicts(&present)
                 });
@@ -130,27 +137,53 @@ pub(super) fn normalize(
             ));
         }
     }
+    if name == "arb_export_trim" {
+        validate_trim_selection(&args)?;
+    }
     validate::validate(schema, &args, "arguments")
         .map_err(|error| argument_error(name, &args, error))?;
-    if name == "arb_export_trim" && args["full_range"] == true {
-        let present: Vec<&str> = [
-            "full_range",
-            "in_frame_index",
-            "out_frame_index",
-            "in_time_ns",
-            "out_time_ns",
-        ]
-        .into_iter()
-        .filter(|k| args.get(*k).is_some())
-        .collect();
-        if present.len() > 1 {
-            return Err(Violation::conflicts(&present));
-        }
+    if let Some(path) = args.get("output_path").and_then(Value::as_str)
+        && !Path::new(path).is_absolute()
+    {
+        let dir = if name == "arb_export_trim" {
+            "dest_dir"
+        } else {
+            "output_dir"
+        };
+        return Err(Violation::new(
+            "output_path must be an absolute path.".into(),
+            json!({"field":"output_path"}),
+            format!("output_path must be an absolute path; or omit output_path and pass {dir}."),
+        ));
     }
     let Value::Object(args) = args else {
         unreachable!("tool inputs are object schemas")
     };
     Ok(args)
+}
+
+fn validate_trim_selection(args: &Value) -> Result<(), Violation> {
+    let frame = ["in_frame_index", "out_frame_index"];
+    let time = ["in_time_ns", "out_time_ns"];
+    let full = args["full_range"] == true;
+    let has_frame = frame.iter().any(|k| args.get(*k).is_some());
+    let has_time = time.iter().any(|k| args.get(*k).is_some());
+    if (has_frame && has_time) || (full && (has_frame || has_time)) {
+        let fields: Vec<_> = full
+            .then_some("full_range")
+            .into_iter()
+            .chain(
+                frame
+                    .into_iter()
+                    .chain(time)
+                    .filter(|k| args.get(*k).is_some()),
+            )
+            .collect();
+        let mut error = Violation::conflicts(&fields);
+        error.hint = "Pass one frame range, one time range, or full_range: true.".into();
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
@@ -169,7 +202,9 @@ fn argument_error(name: &str, args: &Value, error: Violation) -> Violation {
         let hint = super::english::error_hint("INVALID_PARAMS", Some(&details)).into_owned();
         return Violation::new(hint.clone(), details, hint);
     }
-    if error.details.get("any_of_required").is_none() {
+    if error.details.get("any_of_required").is_none()
+        && !(name == "arb_export_trim" && error.details.get("one_of_required").is_some())
+    {
         return error;
     }
     let (choices, hint) = match name {

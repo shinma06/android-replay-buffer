@@ -111,6 +111,7 @@ impl RecordingGop {
         &self,
         interval: &arb_core::coverage::CoverageInterval<arb_core::coverage::VideoCoverageKey>,
         now: i64,
+        source: crate::protocol::ScreenshotSource,
     ) -> Result<Self, &'static str> {
         if self.units.is_empty()
             || self.session.as_ref() != Some(&interval.key)
@@ -119,9 +120,10 @@ impl RecordingGop {
             return Err("current_session_gop_unavailable");
         }
         if now.saturating_sub(self.frame_cont_ns) > 2_000_000_000
-            && interval.end_ns <= self.frame_cont_ns
+            && (source == crate::protocol::ScreenshotSource::Auto
+                || interval.end_ns <= self.frame_cont_ns)
         {
-            return Err("frame_stale");
+            return Err("capture_frame_stale");
         }
         Ok(self.clone())
     }

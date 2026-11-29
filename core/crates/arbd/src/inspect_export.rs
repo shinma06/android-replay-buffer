@@ -226,7 +226,7 @@ pub fn export_share_mp4(
         fs::create_dir_all(parent)?;
     }
 
-    let (av_mux_report, burned, warnings, trimmed_bundle) = if params.keep_bundle {
+    let (av_mux_report, burned, mut warnings, trimmed_bundle) = if params.keep_bundle {
         let trim = export_trim(
             ctx,
             source_bundle_dir,
@@ -280,6 +280,7 @@ pub fn export_share_mp4(
         commit_warning,
     );
 
+    warnings.extend(range.frame_warning(params.in_frame_index, params.out_frame_index));
     Ok(ExportShareMp4Response {
         burned_tap_count: burned.total,
         burned_physical_tap_count: burned.total - burned.injected,

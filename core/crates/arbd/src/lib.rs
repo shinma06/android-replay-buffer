@@ -1528,8 +1528,12 @@ impl DaemonState {
             let candidate = arb_os::clock::sample_host_clock()
                 .map_err(|_| "clock_unavailable")
                 .and_then(|now| {
-                    cap.screenshot_gop(requested_serial.as_deref(), now.continuous_mono_ns)
-                        .map(|gop| (gop, now))
+                    cap.screenshot_gop(
+                        requested_serial.as_deref(),
+                        now.continuous_mono_ns,
+                        parsed.source,
+                    )
+                    .map(|gop| (gop, now))
                 });
             drop(cap);
             match candidate.and_then(|(gop, now)| {

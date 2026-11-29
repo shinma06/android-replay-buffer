@@ -350,6 +350,26 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
                 let body = rpc.call("bundle.query_logs", args).unwrap();
                 assert_eq!(body["warnings"][0]["code"], row["warning"]);
             }
+            "arb_export_trim" if row["rpc_warning"].is_string() => {
+                // The five-frame fixture is shorter than the recording in the table.
+                args["out_time_ns"] = json!(20_000_007);
+                let share = rpc.call("export.share_mp4", args.clone()).unwrap();
+                args.as_object_mut().unwrap().remove("bundle_id");
+                args["bundle_id_or_path"] = json!(bundle);
+                let trimmed = rpc.call("export.trim", args.clone()).unwrap();
+                for response in [share, trimmed] {
+                    let warning = &response["warnings"][0];
+                    assert_eq!(warning["code"], row["rpc_warning"]);
+                    for field in [
+                        "in_frame_index",
+                        "out_frame_index",
+                        "in_time_ns",
+                        "out_time_ns",
+                    ] {
+                        assert_eq!(warning["details"][field], args[field]);
+                    }
+                }
+            }
             "arb_export_trim" if row["warning"] == "no_taps_to_burn" => {
                 let method = if args["format"] == "bundle" {
                     "export.trim"
@@ -625,29 +645,20 @@ fn tap_crop_reports_the_overview_range_on_every_version() {
 fn assert_rejected(c: &mut Client, name: &str, args: &Value) {
     let r = c.result("tools/call", json!({"name":name,"arguments":args}));
     assert_eq!(r["isError"], true, "{name} {args}");
+    let body = tool_body(&r);
     if let Some(def) = c.schemas.get(name) {
-        validate::validate(&def["outputSchema"], &r["structuredContent"], name)
+        validate::validate(&def["outputSchema"], &body, name)
             .expect("structured error matches output schema");
     }
-    assert_eq!(
-        r["structuredContent"]["error_code"], "INVALID_PARAMS",
-        "{name} {args}: {r}"
-    );
-    assert_eq!(r["structuredContent"]["rpc_code"], -32602);
-    assert_eq!(r["structuredContent"]["retryable"], false);
-    assert_eq!(r["structuredContent"]["kind"], "invalid_params");
-    assert!(
-        r["structuredContent"]["hint"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    );
+    assert_eq!(body["error_code"], "INVALID_PARAMS", "{name} {args}: {r}");
+    assert_eq!(body["rpc_code"], -32602);
+    assert_eq!(body["retryable"], false);
+    assert_eq!(body["kind"], "invalid_params");
+    assert!(body["hint"].as_str().is_some_and(|s| !s.is_empty()));
     for (key, val) in args.as_object().into_iter().flatten() {
         if val.get("wrong").is_some() || key == "unexpected" {
             assert!(
-                r["structuredContent"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains(key),
+                body["message"].as_str().unwrap().contains(key),
                 "{name}: {r}"
             );
         }
@@ -689,15 +700,16 @@ fn registry(c: &mut Client) {
                 .find(|t| t["name"] == name)
                 .unwrap();
             let legacy = version < ProtocolVersion::V2025_11_25.as_str();
-            assert_eq!(tool["annotations"]["destructiveHint"], legacy);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
             assert_eq!(
                 tool["inputSchema"]["properties"].get(flag).is_some(),
                 legacy
             );
-            if !legacy {
+            {
                 let mut args = json!({});
                 if name == "arb_export_trim" {
                     args["bundle_id"] = json!("fixture");
+                    args["full_range"] = json!(true);
                 }
                 args[flag] = json!(true);
                 assert_rejected(c, name, &args);
@@ -742,7 +754,7 @@ fn registry(c: &mut Client) {
         }
         if name == "arb_export_frame_png" {
             // Exactly one destination is required (`oneOf`).
-            base["output_path"] = json!("out.png");
+            base["output_path"] = json!(std::env::temp_dir().join("out.png"));
         }
         if name == "arb_inspect_frames" {
             base["frame_index"] = json!(0);
@@ -1171,20 +1183,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         assert_eq!(body["details"]["reason"], "already_exists");
         let hint = body["hint"].as_str().unwrap();
         assert!(hint.contains("output_path"), "{hint}");
-        assert_eq!(
-            hint.contains("overwrite"),
-            version != ProtocolVersion::V2025_11_25.as_str()
-        );
-        // The CONFLICT hint offers overwrite exactly where the schema accepts it.
-        let accepts = c.result("tools/list", json!({}))["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "arb_screenshot")
-            .unwrap()["inputSchema"]["properties"]
-            .get("overwrite")
-            .is_some();
-        assert_eq!(hint.contains("overwrite"), accepts, "{version}");
+        assert!(!hint.contains("overwrite"), "{version}: {hint}");
     }
     c.init(ProtocolVersion::V2025_11_25.as_str());
     let shot = c.tool(

@@ -167,22 +167,7 @@ fn summary_core(tool: &str, b: &Value) -> String {
                 save(b)
             }
         }
-        "arb_save_and_inspect" => {
-            let s = &b["save"];
-            format!(
-                "Saved {} ({}ms, crashes={}, process_events={}, error_groups={}, taps={}, injected={}, warnings={}).",
-                text(&b["bundle_id"]),
-                duration_ms(s),
-                len(&b["crashes"]),
-                len(&b["process_events"]),
-                b["error_logs"]["unique_count"]
-                    .as_u64()
-                    .map_or_else(|| "0".to_owned(), |n| n.to_string()),
-                len(&b["taps"]),
-                len(&b["injected_inputs"]),
-                warnings(s) + warnings(b)
-            )
-        }
+        "arb_save_and_inspect" => save_and_inspect(b),
         other => library_summary(other, b),
     }
 }
@@ -332,9 +317,45 @@ fn join_buckets(buckets: &[(String, usize)]) -> String {
         .join(", ")
 }
 
+fn created_dest_dir(save: &Value) -> &'static str {
+    if save["info_codes"]
+        .as_array()
+        .is_some_and(|codes| codes.iter().any(|c| c == "created_dest_dir"))
+    {
+        " (created dest_dir)"
+    } else {
+        ""
+    }
+}
+
+fn save_and_inspect(b: &Value) -> String {
+    let s = &b["save"];
+    let save_warnings = warnings(s);
+    let save_note = if save_warnings == 0 {
+        String::new()
+    } else {
+        format!(", save_warnings={save_warnings}")
+    };
+    format!(
+        "Saved{} {} ({}ms, crashes={}, process_events={}, error_groups={}, taps={}, injected={}, warnings={}{save_note}).",
+        created_dest_dir(s),
+        text(&b["bundle_id"]),
+        duration_ms(s),
+        len(&b["crashes"]),
+        len(&b["process_events"]),
+        b["error_logs"]["unique_count"]
+            .as_u64()
+            .map_or_else(|| "0".to_owned(), |n| n.to_string()),
+        len(&b["taps"]),
+        len(&b["injected_inputs"]),
+        len(&b["warnings"])
+    )
+}
+
 fn save(b: &Value) -> String {
     format!(
-        "Saved {} ({}ms, frames={}, logs={}, warnings={}).",
+        "Saved{} {} ({}ms, frames={}, logs={}, warnings={}).",
+        created_dest_dir(b),
         text(&b["bundle_id"]),
         duration_ms(b),
         b["video_frame_count"]

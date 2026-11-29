@@ -52,6 +52,15 @@ class PddContractTablesTest {
     @Test
     fun silentSuccessWarningsSurviveTypedRpcDecoding() {
         val rows = table("ui-feedback-contract-table.json").rows("silent_success_rows", 6)
+        val mixed = rows.single { it["id"].asString == "mixed_trim_bounds" }
+        val code = mixed["rpc_warning"].asString
+        val response = """{"warnings":[{"code":"$code","message":"時刻範囲で書き出しました。","details":${mixed["arguments"]}}]}"""
+        val trim = ProtocolJson.gson.fromJson(response, ExportTrimResponse::class.java)
+        val share = ProtocolJson.gson.fromJson(response, ExportShareMp4Response::class.java)
+        for (warning in listOf(trim.warnings, share.warnings).map { it.orEmpty().single() }) {
+            assertEquals(code, warning.code)
+            assertEquals(mixed["arguments"], warning.details)
+        }
         for (row in rows.filter { it.has("warning") }) {
             val code = row["warning"].asString
             val json = """{"warnings":[{"code":"$code","message":"通知","details":{"burned_tap_count":0}}],"burned_tap_count":0,"burned_physical_tap_count":0,"burned_injected_tap_count":0}"""

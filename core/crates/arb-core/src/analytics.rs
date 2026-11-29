@@ -170,6 +170,16 @@ impl ParsedAmCrash {
     }
 }
 
+// API 37 emits PID before user. With two positive values, retain the legacy
+// order until the app-side FATAL block corroborates one of them.
+fn am_crash_identity(first: i32, second: i32) -> (i32, i32) {
+    if first > 0 && second == 0 {
+        (second, first)
+    } else {
+        (first, second)
+    }
+}
+
 /// Parses a binary `logcat -B` `am_crash` event (`tag == 30039`), supporting both
 /// 8-field (API 28-33) and 9-field (API 34+) layouts.
 #[must_use]
@@ -189,8 +199,10 @@ pub fn parse_am_crash_binary(raw: &[u8]) -> Option<ParsedAmCrash> {
         return None;
     }
     let mut cursor = 6_usize;
-    let user = read_binary_int(raw, &mut cursor)?;
-    let pid = read_binary_int(raw, &mut cursor)?;
+    let (user, pid) = am_crash_identity(
+        read_binary_int(raw, &mut cursor)?,
+        read_binary_int(raw, &mut cursor)?,
+    );
     let process_name = read_binary_string(raw, &mut cursor)?;
     if process_name.trim().is_empty() {
         return None;
@@ -299,8 +311,8 @@ pub fn parse_am_crash_text(tag: Option<&str>, message: &str) -> Option<ParsedAmC
         return None;
     }
 
-    let user = parts[0].trim().parse::<i32>().ok()?;
-    let pid = parts[1].trim().parse::<i32>().ok()?;
+    let (user, pid) =
+        am_crash_identity(parts[0].trim().parse().ok()?, parts[1].trim().parse().ok()?);
     let process_name = parts[2].trim().to_owned();
     if process_name.is_empty() {
         return None;
@@ -392,8 +404,7 @@ pub fn extract_crash_markers(logs: &[LogRecord], frames: &[FrameRecord]) -> Vec<
             continue;
         }
         if is_system_server_uid(log.uid)
-            && let Some(parsed) =
-                parse_am_crash_text_for_event_tag(log.tag.as_deref(), &log.message)
+            && let Some(parsed) = parse_am_crash_at(logs, idx)
         {
             if parsed.is_fatal() {
                 let boottime_ns = log_boottime_hint(log);
@@ -465,6 +476,101 @@ struct ParsedFatalFallback {
     message: String,
 }
 
+fn parse_am_crash_at(logs: &[LogRecord], idx: usize) -> Option<ParsedAmCrash> {
+    let log = &logs[idx];
+    let mut parsed = parse_am_crash_text_for_event_tag(log.tag.as_deref(), &log.message)?;
+    if corroborated_am_crash_pid(&parsed, logs, idx) == Some(parsed.user) {
+        std::mem::swap(&mut parsed.user, &mut parsed.pid);
+    }
+    Some(parsed)
+}
+
+fn corroborated_am_crash_pid(event: &ParsedAmCrash, logs: &[LogRecord], idx: usize) -> Option<i32> {
+    if event.user <= 0 || event.pid <= 0 || event.user == event.pid {
+        return None;
+    }
+    nearby_fatal_pid(logs, idx, &event.process_name, &event.package_name, |p| {
+        p == event.user || p == event.pid
+    })
+}
+
+/// Corroborates a PID against app-side evidence in the same boot and time window.
+fn nearby_fatal_pid(
+    logs: &[LogRecord],
+    source: usize,
+    process: &str,
+    package: &str,
+    accepts: impl Fn(i32) -> bool,
+) -> Option<i32> {
+    let origin = &logs[source];
+    let boot = log_boot_id_hint(origin)?;
+    let time = log_boottime_hint(origin)?;
+    let lo = source.saturating_sub(MAX_CRASH_BLOCK_ROWS);
+    let hi = logs
+        .len()
+        .min(source.saturating_add(MAX_CRASH_BLOCK_ROWS + 1));
+    (lo..hi)
+        .filter_map(|i| {
+            let log = &logs[i];
+            let pid = log.pid.filter(|&p| p > 0 && accepts(p))?;
+            let delta = time.abs_diff(log_boottime_hint(log)?);
+            if delta > CRASH_BLOCK_WINDOW_NS.unsigned_abs()
+                || log_boot_id_hint(log) != Some(boot)
+                || log.bucket != RecordBucket::Main
+                || log.tag.as_deref().map(str::trim) != Some("AndroidRuntime")
+            {
+                return None;
+            }
+            let fatal = parse_fatal_exception_at(logs, i)?;
+            let named = if process.is_empty() || process == "unknown" {
+                fatal.package_name == package && package != "unknown"
+            } else {
+                fatal.process_name == process
+            };
+            (named && fatal.pid == Some(pid)).then_some((delta, source.abs_diff(i), pid))
+        })
+        .min()
+        .map(|(_, _, pid)| pid)
+}
+
+/// Reconciles a stored marker with its own structured event and nearby app-side
+/// evidence. A FATAL block from a restarted process cannot override a known event PID.
+#[must_use]
+pub fn resolved_crash_pid(marker: &CrashMarker, logs: &[LogRecord]) -> Option<i32> {
+    let Some(idx) = logs.iter().position(|l| l.seq == marker.source_log_seq) else {
+        return marker.pid;
+    };
+    resolved_crash_pid_at(marker, logs, idx)
+}
+
+fn resolved_crash_pid_at(marker: &CrashMarker, logs: &[LogRecord], idx: usize) -> Option<i32> {
+    let source = &logs[idx];
+    if is_system_server_uid(source.uid)
+        && let Some(event) =
+            parse_am_crash_text_for_event_tag(source.tag.as_deref(), &source.message)
+        && event.process_name == marker.process_name
+    {
+        if marker.pid == Some(0) && event.user == 0 && event.pid > 0 {
+            return Some(event.pid);
+        }
+        if marker.pid == Some(0) || marker.pid == Some(event.pid) || marker.pid == Some(event.user)
+        {
+            return corroborated_am_crash_pid(&event, logs, idx).or(marker.pid);
+        }
+    }
+    if marker.pid == Some(0) {
+        return nearby_fatal_pid(
+            logs,
+            idx,
+            &marker.process_name,
+            &marker.package_name,
+            |_| true,
+        )
+        .or(marker.pid);
+    }
+    marker.pid
+}
+
 fn parse_fatal_exception_at(logs: &[LogRecord], idx: usize) -> Option<ParsedFatalFallback> {
     let log = logs.get(idx)?;
     let first_line = log.message.lines().next()?.trim();
@@ -481,7 +587,13 @@ fn parse_fatal_exception_at(logs: &[LogRecord], idx: usize) -> Option<ParsedFata
             if follow.pid.is_some() && log.pid.is_some() && follow.pid != log.pid {
                 continue;
             }
-            if follow.tag.as_deref() != log.tag.as_deref() {
+            if follow.tag.as_deref() != log.tag.as_deref()
+                || follow.bucket != log.bucket
+                || log_boot_id_hint(follow) != log_boot_id_hint(log)
+                || log_boottime_hint(follow)
+                    .zip(log_boottime_hint(log))
+                    .is_some_and(|(a, b)| a.abs_diff(b) > CRASH_BLOCK_WINDOW_NS.unsigned_abs())
+            {
                 continue;
             }
             let text = follow.message.trim();
@@ -1244,8 +1356,7 @@ impl LogPackageResolver {
                 resolver.record_pid(boot.as_deref(), pid, norm);
             }
             if is_system_server_uid(log.uid)
-                && let Some(crash) =
-                    parse_am_crash_text_for_event_tag(log.tag.as_deref(), &log.message)
+                && let Some(crash) = parse_am_crash_at(logs, idx)
                 && !crash.package_name.is_empty()
             {
                 let norm = normalize_known_package(&crash.package_name, known_packages);
@@ -1442,9 +1553,7 @@ impl LogPackageTimeline {
                 observe(pid, &comp.package_name, OwnerEvidence::ActivityClass);
             }
             if is_system_server_uid(log.uid) {
-                if let Some(crash) =
-                    parse_am_crash_text_for_event_tag(log.tag.as_deref(), &log.message)
-                {
+                if let Some(crash) = parse_am_crash_at(logs, idx) {
                     observe(
                         crash.pid,
                         &crash.package_name,
@@ -1878,6 +1987,28 @@ mod tests {
             push_int(&mut buf, rec);
         }
         buf
+    }
+
+    #[test]
+    fn round5_api37_binary_event_has_the_same_identity_as_its_saved_text() {
+        let raw = encode_binary_am_crash(&BinaryAmCrashFixture {
+            user: 1142,
+            pid: 0,
+            process: "com.android.settings",
+            flags: 952_876_613,
+            exception: "android.app.RemoteServiceException$CrashedByAdbException",
+            message: "shell-induced crash",
+            file: "ActivityThread.java",
+            line: 2581,
+            recoverable: Some(0),
+        });
+        let parsed = parse_am_crash_binary(&raw).unwrap();
+        assert_eq!((parsed.user, parsed.pid), (0, 1142));
+        let decoded = decode_binary_android_event(&raw).unwrap();
+        assert_eq!(
+            parse_am_crash_text(Some(&decoded.tag_name), &decoded.message),
+            Some(parsed)
+        );
     }
 
     #[test]

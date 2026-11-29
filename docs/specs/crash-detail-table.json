@@ -356,6 +356,53 @@
         "first_app_frame": null,
         "caused_by": null
       }
+    },
+    {
+      "id": "CD-API37",
+      "note": "API 37 の測定例。時刻と boot はテスト用。保存時に PID 0 と解釈したマーカーでも、読取時に PID とスタックを復元する。",
+      "logs": [
+        {
+          "seq": 2620,
+          "tag": "AndroidRuntime",
+          "uid": null,
+          "pid": 1142,
+          "ms": 1000,
+          "boot": "b1",
+          "message": "FATAL EXCEPTION: main\nProcess: com.android.settings, PID: 1142\nandroid.app.RemoteServiceException$CrashedByAdbException: shell-induced crash\n\tat android.app.ActivityThread.throwRemoteServiceException(ActivityThread.java:2581)\n..."
+        },
+        {
+          "seq": 2621,
+          "tag": "am_crash",
+          "uid": 1000,
+          "pid": 650,
+          "ms": 1001,
+          "boot": "b1",
+          "message": "[1142,0,com.android.settings,952876613,android.app.RemoteServiceException$CrashedByAdbException,shell-induced crash,ActivityThread.java,2581,0]"
+        },
+        {
+          "seq": 2643,
+          "tag": "ActivityManager",
+          "uid": 1000,
+          "pid": 650,
+          "ms": 1002,
+          "boot": "b1",
+          "message": "Process com.android.settings (pid 1142) has died: fg  TOP "
+        }
+      ],
+      "marker": {
+        "source_log_seq": 2621,
+        "package_name": "com.android.settings",
+        "pid": 0,
+        "ms": 1001
+      },
+      "expected": {
+        "stack_top": [
+          "at android.app.ActivityThread.throwRemoteServiceException(ActivityThread.java:2581)"
+        ],
+        "first_app_frame": null,
+        "caused_by": null
+      },
+      "expected_pid": 1142
     }
   ],
   "processRows": [

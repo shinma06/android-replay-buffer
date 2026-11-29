@@ -89,6 +89,6 @@ ADB の通常接続で映像・ログ・入力を取得し、root・対象アプ
 
 ## 録画からのスクリーンショットとリング状態
 
-screenshot の source は auto が既定。同一 serial の録画中で、現在の VideoSession と同じ寸法・boot の K14 被覆が開き、ビーコンが期限内なら、最新 IDR から末尾を復号する。最終フレームが 2,000 ms を超える場合は継続した静止被覆が必要。capture 応答は元フレームのホスト受信 UTC と経過 ms、実寸法を返す。auto は利用できない理由を fallback_reason に残して screencap を使う。明示 capture は理由と screencap の案内を返す。全経路で明示出力は PNG のみ。
+screenshot の source は auto が既定。同一 serial の録画中で、現在の VideoSession と同じ寸法・boot の K14 被覆が開き、ビーコンが期限内なら、最新 IDR から末尾を復号する。auto は最新フレームから 2,000 ms を超えれば `capture_frame_stale` として screencap に切り替える。明示 capture は静止被覆が続く場合に限り古いフレームも返す。capture 応答は元フレームのホスト受信 UTC と経過 ms、実寸法を返す。auto は利用できない理由を fallback_reason に残して screencap を使う。明示 capture は理由と screencap の案内を返す。全経路で明示出力は PNG のみ。
 
 buffer_state は録画中を live、停止後に同じ端末の記録が残る場合を retained_after_stop、それ以外を empty とする。newest_age_secs は保持中の最新イベントの受信からの経過秒で、観測できない場合は null。

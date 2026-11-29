@@ -18,7 +18,10 @@ const TEMPLATES: &[(&str, &str)] = &[
         LOGS_TEMPLATE,
         "Logs (arb_query_logs compact rows; default 100 rows, up to 48 KB)",
     ),
-    ("frame/{frame_index}", "PNG of one frame"),
+    (
+        "frame/{frame_index}",
+        "Raw PNG (~500 KB base64). Use arb_inspect_frames(include_images:true) for JPEG tiles (~45 KB).",
+    ),
 ];
 
 /// RFC 6570 form-style query expansion: with no variables it is the plain `logs` URI (#586-D).

@@ -44,15 +44,13 @@ const JSONRPC_INVALID_REQUEST: i32 = -32_600;
 const JSONRPC_METHOD_NOT_FOUND: i32 = -32_601;
 const JSONRPC_INVALID_PARAMS: i32 = -32_602;
 
-const SERVER_INSTRUCTIONS: &str = "ARB keeps the last minutes of an Android screen, logcat and input, and saves them as bundles.
-Loop:
-1. arb_devices -> arb_capture_start({serial}) -> arb_status.
-2. After the bug: arb_save_and_inspect (saved bundle: arb_timeline_overview).
-3. Open crashes[0] / process_events frame_index_hint with arb_inspect_frames(mode:\"single\").
-4. Read nearby logs: arb_query_logs(start_frame/end_frame); page with next_cursor.
-Defaults: fields:\"compact\", include_image:false, include_images:false, JPEG tiles, arb_gc_bundles dry_run:true (then dry_run:false). Frames: arb://bundles/{id}/frame/{n}; output schemas: arb://schemas/{tool}; failed saves: arb_jobs({\"action\":\"list\"}).
-Protocol: 2025-06-18+ puts the full result in structuredContent and a 1-line summary in content[0].text; older versions put full JSON in content[0].text. On 2025-11-25, arb_capture_start, arb_save, arb_save_and_inspect and arb_export_trim run as MCP tasks when tools/call has a task param.
-Input: taps = physical (getevent); injected_inputs = adb shell input parsed from adbd logs (other injectors unobserved, success unconfirmed). burn_taps:true draws both in distinct styles.";
+const SERVER_INSTRUCTIONS: &str = "ARB saves recent Android screen, logcat and input as bundles.
+arb_devices -> arb_capture_start({serial}) -> arb_status. Pass wait_connected:true if you need connected:true before returning.
+After a crash, check arb_status.crash_autosave.last_bundle_id before creating a duplicate manual save. Use arb_save_and_inspect for a new save or arb_timeline_overview for a saved bundle.
+Inspect frame_index_hint with arb_inspect_frames(include_images:true) for JPEG tiles (~45 KB); arb://bundles/{id}/frame/{n} is raw PNG (~500 KB base64). Query nearby logs with start_frame/end_frame and next_cursor.
+Defaults: fields:compact, include_image:false, include_images:false, GC dry_run:true. Output schemas: arb://schemas/{tool}. Failed saves: arb_jobs.
+2025-06-18+ returns structuredContent and a one-line text summary; older versions return JSON text. 2025-11-25: For task-augmented calls (task:{}), poll tasks/get until completed and fetch output via tasks/result (tasks are scoped to the current stdio session).
+taps are physical; injected_inputs are adbd commands (success unconfirmed). burn_taps draws both.";
 
 /// Runs the blocking stdio MCP JSON-RPC 2.0 loop until stdin reaches EOF.
 ///
@@ -330,7 +328,7 @@ impl McpServer {
         self.activity.finish(&self.session, output.as_ref().err());
         match output {
             Ok(output) => output.result(name, self.version),
-            Err(failure) => failure.for_tool(name, self.version).result(self.version),
+            Err(failure) => failure.for_tool(name).result(self.version),
         }
     }
 
