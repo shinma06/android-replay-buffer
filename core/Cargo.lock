@@ -43,6 +43,7 @@ dependencies = [
  "arb-os",
  "arb-storage",
  "arbd",
+ "png 0.17.16",
  "proptest",
  "regex-lite",
  "rusty_aac",

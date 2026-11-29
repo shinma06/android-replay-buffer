@@ -119,6 +119,20 @@ pub enum DaemonError {
         got: usize,
         /// Number of taps available in the overview.
         overview_tap_count: usize,
+        /// Number of overview `injected_inputs[]` (adb commands), the alternative to taps.
+        injected_input_count: usize,
+    },
+    /// `injected_index` names no usable overview `injected_inputs[]` row.
+    #[error("{}", .reason.describe(*.got, *.injected_input_count))]
+    InjectedIndexUnusable {
+        /// Rejected index.
+        got: usize,
+        /// Number of overview `injected_inputs[]`.
+        injected_input_count: usize,
+        /// Indices whose row has video-pixel coordinates.
+        coordinate_indices: Vec<usize>,
+        /// Why the row cannot be used.
+        reason: InjectedIndexReason,
     },
     /// A required packaged artifact is missing.
     #[error("{0}")]
@@ -182,6 +196,47 @@ fn not_found_feedback(entity: NotFoundEntity) -> (&'static str, &'static str) {
             "VIEWPORT_NOT_FOUND",
             "指定されたビューポートが見つかりません。",
         ),
+    }
+}
+
+/// Why an `injected_index` cannot be cropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InjectedIndexReason {
+    /// The index is past the end of `injected_inputs[]`.
+    OutOfRange,
+    /// The command (for example a `keyevent`) has no screen coordinates.
+    NoCoordinates {
+        /// Command `kind`.
+        kind: String,
+    },
+    /// The command has display coordinates the video cannot be mapped from.
+    Unmapped {
+        /// Command `kind`.
+        kind: String,
+    },
+}
+
+impl InjectedIndexReason {
+    fn describe(&self, got: usize, count: usize) -> String {
+        match self {
+            Self::OutOfRange => {
+                format!("injected_index {got} out of range for {count} injected_inputs")
+            }
+            Self::NoCoordinates { kind } => {
+                format!("injected_inputs[{got}] (kind: \"{kind}\") has no screen coordinates")
+            }
+            Self::Unmapped { kind } => format!(
+                "injected_inputs[{got}] (kind: \"{kind}\") cannot be mapped to video pixels; pass display_width/display_height"
+            ),
+        }
+    }
+
+    fn kind(&self) -> Option<&str> {
+        match self {
+            Self::OutOfRange => None,
+            Self::NoCoordinates { kind } | Self::Unmapped { kind } => Some(kind),
+        }
     }
 }
 
@@ -256,6 +311,7 @@ impl DaemonError {
             Self::OutputExtension(..)
             | Self::CaptureFrameUnavailable(_)
             | Self::InvalidParams(_)
+            | Self::InjectedIndexUnusable { .. }
             | Self::Selection(_)
             | Self::Media(
                 MediaError::InvalidFrameRange { .. } | MediaError::FrameOutOfRange { .. },
@@ -378,9 +434,23 @@ impl DaemonError {
             Self::TapIndexOutOfRange {
                 got,
                 overview_tap_count,
+                injected_input_count,
             } => json!({
                 "field": "tap_index", "got": got, "overview_tap_count": overview_tap_count,
-                "allowed_max": overview_tap_count.checked_sub(1)
+                "allowed_max": overview_tap_count.checked_sub(1),
+                "injected_input_count": injected_input_count
+            }),
+            Self::InjectedIndexUnusable {
+                got,
+                injected_input_count,
+                coordinate_indices,
+                reason,
+            } => json!({
+                "field": "injected_index", "got": got,
+                "injected_input_count": injected_input_count,
+                "allowed_max": injected_input_count.checked_sub(1),
+                "kind": reason.kind(),
+                "coordinate_indices": coordinate_indices
             }),
             _ => json!({}),
         };
@@ -393,6 +463,7 @@ impl DaemonError {
             Self::CaptureFrameUnavailable(_) => self.to_string(),
             Self::OutputExtension(format, _) => format.hint().to_owned(),
             // Parameter validation explains the rejected field/type/range to the caller.
+            Self::InjectedIndexUnusable { .. } => format!("{message} {self}."),
             Self::InvalidParams(reason)
                 if !reason.is_empty()
                     && !["error:", "not found:", "conflict:"]
@@ -512,6 +583,15 @@ mod tests {
             DaemonError::TapIndexOutOfRange {
                 got: 3,
                 overview_tap_count: 2,
+                injected_input_count: 0,
+            },
+            DaemonError::InjectedIndexUnusable {
+                got: 1,
+                injected_input_count: 2,
+                coordinate_indices: vec![0],
+                reason: InjectedIndexReason::NoCoordinates {
+                    kind: "keyevent".into(),
+                },
             },
             DaemonError::InstallationIncomplete(reason.into()),
             DaemonError::SaveFailed(reason.into()),

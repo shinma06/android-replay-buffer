@@ -20,7 +20,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ),
     (
         "frame/{frame_index}",
-        "Raw PNG ~300-700 KB base64 wire depending on resolution/complexity. arb_inspect_frames returns ONE composite JPEG (~70-190 KB wire for 5-8 tiles).",
+        "Raw PNG ~300-850 KB base64 wire depending on resolution/complexity. arb_inspect_frames returns ONE composite JPEG (~70-200 KB wire for 5-8 tiles).",
     ),
 ];
 
@@ -148,6 +148,10 @@ pub(super) fn logs_resource_body(
     body
 }
 
+/// Every `resource_link` a tool emits is readable here; other `file://` URIs (MP4 exports,
+/// bundle directories) are local output paths, not resources.
+const UNREADABLE_FILE_URI: &str = "Only PNG file URIs issued by arb_screenshot or arb_export_frame_png in this session are readable via resources/read. MP4 videos and bundle directories are local files\u{2014}use their path directly or inspect frames with arb_inspect_frames.";
+
 /// Each listed tool's complete `outputSchema` for the negotiated version, read on demand.
 const SCHEMA_TEMPLATE: &str = "arb://schemas/{tool}";
 const SCHEMA_PREFIX: &str = "arb://schemas/";
@@ -211,11 +215,8 @@ pub(super) struct ResourceLink {
     mime_type: &'static str,
 }
 impl ResourceLink {
-    pub(super) fn screenshot(path: &std::path::Path, uri: url::Url) -> Self {
-        Self::file(path, uri, "image/png")
-    }
-
-    pub(super) fn file(path: &std::path::Path, uri: url::Url, mime_type: &'static str) -> Self {
+    /// A PNG this session wrote; [`McpServer::remember_png`] makes it readable.
+    pub(super) fn png(path: &std::path::Path, uri: url::Url) -> Self {
         Self {
             uri: uri.into(),
             name: path
@@ -223,7 +224,7 @@ impl ResourceLink {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            mime_type,
+            mime_type: "image/png",
         }
     }
 
@@ -244,10 +245,72 @@ pub(super) fn bundle_link(id: &Value, kind: &str) -> ResourceLink {
 
 fn prompts() -> Value {
     json!([
-        {"name":"investigate_crash","description":"Investigate a crash in a saved bundle","arguments":[{"name":"package","description":"Target package","required":false},{"name":"bundle_id","description":"Bundle ID to investigate","required":false}]},
-        {"name":"triage_recent_bug","description":"Save and investigate the bug that just happened","arguments":[{"name":"package","description":"Target package","required":false},{"name":"duration_secs","description":"Seconds to save (5-600)","required":false},{"name":"keyword","description":"Log search keyword","required":false}]},
-        {"name":"export_evidence_clip","description":"Find a span in a saved bundle, verify its boundaries and export an exact MP4 clip or PNG frame","arguments":[{"name":"bundle_id","description":"Bundle ID to export from","required":false},{"name":"goal","description":"What the clip must show","required":false}]}
+        {"name":"investigate_crash","description":"Investigate a crash in a saved bundle","arguments":[{"name":"package","description":"Target package (string)","required":false},{"name":"bundle_id","description":"Bundle ID to investigate (string)","required":false}]},
+        {"name":"triage_recent_bug","description":"Save and investigate the bug that just happened","arguments":[{"name":"package","description":"Target package (string)","required":false},{"name":"duration_secs","description":DURATION_SECS_FORMAT,"required":false},{"name":"keyword","description":"Log search keyword (string)","required":false}]},
+        {"name":"export_evidence_clip","description":"Find a span in a saved bundle, verify its boundaries and export an exact MP4 clip or PNG frame","arguments":[{"name":"bundle_id","description":"Bundle ID to export from (string)","required":false},{"name":"goal","description":"What the clip must show (string)","required":false}]}
     ])
+}
+
+/// `duration_secs` of `triage_recent_bug`: MCP prompt arguments are strings, and a JSON integer
+/// is accepted too.
+const DURATION_SECS_FORMAT: &str =
+    "Seconds to save (5..600, string or integer, e.g. \"30\"; default 60)";
+const DURATION_SECS: std::ops::RangeInclusive<u64> = 5..=600;
+
+/// Validates `prompts/get` arguments against the prompt's declared names and returns them as
+/// strings. `duration_secs` takes a JSON string or integer in 5..=600; every other argument is a
+/// string. Anything else is a `-32602` naming the argument and its expected type.
+fn prompt_arguments(def: &Value, given: Option<&Value>) -> Result<Value, Failure> {
+    let declared: Vec<&str> = def["arguments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["name"].as_str())
+        .collect();
+    let mut out = serde_json::Map::new();
+    let Some(given) = given.filter(|g| !g.is_null()) else {
+        return Ok(Value::Object(out));
+    };
+    let given = given
+        .as_object()
+        .ok_or("prompt arguments must be an object of strings")?;
+    for (key, value) in given {
+        if !declared.contains(&key.as_str()) {
+            return Err(Failure::invalid(format!(
+                "unknown prompt argument {key}: {} accepts {}",
+                def["name"].as_str().unwrap_or_default(),
+                declared.join(", ")
+            )));
+        }
+        let text = if key == "duration_secs" {
+            let secs = match value {
+                Value::String(text) => text.trim().parse::<u64>().ok(),
+                Value::Number(n) => n.as_u64(),
+                _ => None,
+            };
+            secs.filter(|v| DURATION_SECS.contains(v))
+                .ok_or_else(|| {
+                    Failure::invalid(format!(
+                        "duration_secs must be an integer between 5 and 600 (JSON string or integer, e.g. \"30\"); got {value}."
+                    ))
+                })?
+                .to_string()
+        } else {
+            let text = value.as_str().ok_or_else(|| {
+                Failure::invalid(format!(
+                    "prompt argument {key} must be a string; got {value}."
+                ))
+            })?;
+            if text.trim().is_empty() {
+                return Err(Failure::invalid(format!(
+                    "prompt argument {key} must be a non-empty string; omit it instead."
+                )));
+            }
+            text.to_owned()
+        };
+        out.insert(key.clone(), Value::String(text));
+    }
+    Ok(Value::Object(out))
 }
 
 /// Where an agent finds evidence without changing the human's recording: the crash autosave,
@@ -282,8 +345,8 @@ fn triage_recent_bug(args: &Value) -> Result<String, Failure> {
         let secs = secs
             .parse::<u64>()
             .ok()
-            .filter(|v| (5..=600).contains(v))
-            .ok_or("duration_secs must be an integer in 5..=600")?;
+            .filter(|v| DURATION_SECS.contains(v))
+            .ok_or("duration_secs must be an integer between 5 and 600")?;
         save["duration_secs"] = json!(secs);
     }
     let mut logs = json!({"bundle_id":"<bundle_id>","start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
@@ -330,18 +393,7 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
                 ),
             )
         })?;
-    if let Some(arguments) = p.get("arguments") {
-        for (key, v) in arguments.as_object().ok_or("arguments must be an object")? {
-            if !v.is_string()
-                || !def["arguments"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|d| d["name"] == key.as_str()))
-            {
-                return Err(Failure::invalid(format!("invalid prompt argument {key}")));
-            }
-        }
-    }
-    let args = &p["arguments"];
+    let args = &prompt_arguments(def, p.get("arguments"))?;
     let guide = match name {
         "investigate_crash" => investigate_crash(args),
         "triage_recent_bug" => triage_recent_bug(args)?,
@@ -502,12 +554,12 @@ impl McpServer {
         Ok(json!(key))
     }
 
-    pub(super) fn remember_screenshot(&mut self, uri: &url::Url, digest: &str) {
-        self.screenshots.retain(|(old, _)| old != uri);
-        if self.screenshots.len() >= 256 {
-            self.screenshots.pop_front();
+    pub(super) fn remember_png(&mut self, uri: &url::Url, digest: &str) {
+        self.issued_pngs.retain(|(old, _)| old != uri);
+        if self.issued_pngs.len() >= 256 {
+            self.issued_pngs.pop_front();
         }
-        self.screenshots.push_back((uri.clone(), digest.to_owned()));
+        self.issued_pngs.push_back((uri.clone(), digest.to_owned()));
     }
 
     pub(super) fn tool_names(&self) -> impl Iterator<Item = &'static str> {
@@ -549,6 +601,9 @@ impl McpServer {
         if let Some(tags) = applied {
             body["applied_exclude_tags"] = json!(tags);
         }
+        let package = super::tools::inspect::package_arg(&variables);
+        self.warn_package_not_seen(id, package.as_deref(), &mut body)
+            .map_err(|e| resource_error(e, uri))?;
         super::english::project(&mut body);
         Ok(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":body.to_string()}]}))
     }
@@ -559,12 +614,13 @@ impl McpServer {
         }
         let mut response = match uri {
             uri if uri.starts_with("file:") => {
-                // Only URLs returned by save.screenshot in this session can reach the filesystem.
+                // Only PNGs this session wrote (arb_screenshot, arb_export_frame_png) can reach
+                // the filesystem, and only with the bytes it wrote.
                 let (issued, digest) = self
-                    .screenshots
+                    .issued_pngs
                     .iter()
                     .find(|(issued, _)| issued.as_str() == uri)
-                    .ok_or_else(|| Failure::invalid("Pass a PNG URI issued by this session."))?;
+                    .ok_or_else(|| Failure::invalid(UNREADABLE_FILE_URI))?;
                 let blob = issued
                     .to_file_path()
                     .ok()
@@ -573,7 +629,7 @@ impl McpServer {
                         Failure::new(
                             -32002,
                             "RESOURCE_NOT_FOUND",
-                            "The saved screenshot was not found.",
+                            "The issued PNG was not found or has changed since it was written.",
                         )
                     })?;
                 return Ok(json!({"contents":[{"uri":uri,"mimeType":"image/png","blob":blob}]}));
@@ -647,6 +703,13 @@ impl McpServer {
         )
     }
 }
+/// SHA-256 of a PNG this session just wrote, within the readable size limit.
+pub(super) fn png_digest(path: &std::path::Path) -> Option<String> {
+    use arb_core::analytics::MAX_SCREENSHOT_BYTES;
+    let bytes = std::fs::read(path).ok()?;
+    (bytes.len() <= MAX_SCREENSHOT_BYTES).then(|| format!("{:x}", Sha256::digest(&bytes)))
+}
+
 /// Only publish the bytes whose hash the daemon computed when it saved this screenshot.
 pub(super) fn screenshot_blob(path: &std::path::Path, digest: &str) -> Option<String> {
     use arb_core::analytics::MAX_SCREENSHOT_BYTES;
@@ -701,6 +764,76 @@ mod tests {
             log_query(Some("package=com.example%2Eapp")).unwrap()["package"],
             "com.example.app"
         );
+    }
+
+    /// Round 8 (E2): `duration_secs` takes the natural JSON integer as well as the MCP string, and
+    /// a bad value names the expected type and range.
+    #[test]
+    fn prompt_duration_secs_accepts_strings_and_integers() {
+        let get = |arguments: serde_json::Value| {
+            super::prompt_get(&json!({"name":"triage_recent_bug","arguments":arguments}))
+        };
+        for given in [json!(30), json!("30"), json!(" 30 ")] {
+            let text =
+                get(json!({"duration_secs":given})).unwrap()["messages"][0]["content"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            assert!(text.contains(r#""duration_secs":30"#), "{given}: {text}");
+        }
+        for bad in [
+            json!(0),
+            json!(999),
+            json!(-5),
+            json!(3.5),
+            json!("abc"),
+            json!("4"),
+            json!({"secs":30}),
+            json!([30]),
+            json!(null),
+        ] {
+            let failure = get(json!({"duration_secs":bad})).unwrap_err();
+            assert_eq!(failure.rpc_code, -32602, "{bad}");
+            assert!(
+                failure.message.starts_with(
+                    "duration_secs must be an integer between 5 and 600 (JSON string or integer, e.g. \"30\")"
+                ),
+                "{bad}: {}",
+                failure.message
+            );
+        }
+        for (prompt, key) in [
+            ("investigate_crash", "bundle_id"),
+            ("investigate_crash", "package"),
+            ("triage_recent_bug", "package"),
+            ("triage_recent_bug", "keyword"),
+            ("export_evidence_clip", "bundle_id"),
+            ("export_evidence_clip", "goal"),
+        ] {
+            for blank in ["", "  "] {
+                let failure =
+                    super::prompt_get(&json!({"name":prompt,"arguments":{key:blank}})).unwrap_err();
+                assert_eq!(failure.rpc_code, -32602, "{prompt} {key}");
+                assert_eq!(
+                    failure.message,
+                    format!("prompt argument {key} must be a non-empty string; omit it instead."),
+                );
+            }
+        }
+        let typed = get(json!({"keyword":7})).unwrap_err();
+        assert_eq!(
+            typed.message,
+            "prompt argument keyword must be a string; got 7."
+        );
+        let unknown = get(json!({"secs":"30"})).unwrap_err();
+        assert!(
+            unknown.message.contains("package, duration_secs, keyword"),
+            "{}",
+            unknown.message
+        );
+        let listed = super::prompts();
+        let format = &listed[1]["arguments"][1]["description"];
+        assert_eq!(format, super::DURATION_SECS_FORMAT);
     }
 
     #[test]

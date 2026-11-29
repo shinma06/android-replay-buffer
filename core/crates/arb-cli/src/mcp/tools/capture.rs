@@ -65,8 +65,8 @@ impl McpServer {
         } else {
             None
         };
-        let link = crate::mcp::resources::ResourceLink::screenshot(path, uri.clone());
-        self.remember_screenshot(&uri, digest);
+        let link = crate::mcp::resources::ResourceLink::png(path, uri.clone());
+        self.remember_png(&uri, digest);
         resp["file_uri"] = json!(uri.as_str());
         // Always present, whatever `time_zone` is; derived for daemons that predate it.
         if resp["captured_at_utc"].as_str().is_none_or(str::is_empty)

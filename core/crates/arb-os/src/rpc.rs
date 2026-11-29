@@ -271,10 +271,32 @@ pub fn error_guidance_with_details(
         };
         return (kind, format.hint().into(), retryable);
     }
+    if let Some(d) = details.filter(|d| label == "INVALID_PARAMS" && d["field"] == "injected_index")
+    {
+        let usable: Vec<String> = d["coordinate_indices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Value::to_string)
+            .collect();
+        let hint = if usable.is_empty() {
+            "座標を持つ注入操作がありません。tap_x / tap_y（映像 px）と frame_index を指定してください。".to_owned()
+        } else {
+            format!(
+                "座標を持つ injected_index（[{}]）か tap_x / tap_y（映像 px）を指定してください。",
+                usable.join(", ")
+            )
+        };
+        return (kind, hint.into(), retryable);
+    }
     let count = details
         .filter(|d| label == "INVALID_PARAMS" && d["field"] == "tap_index")
         .and_then(|d| d["overview_tap_count"].as_u64());
+    let injected = details
+        .and_then(|d| d["injected_input_count"].as_u64())
+        .unwrap_or(0);
     let hint = match count {
+        Some(0) if injected > 0 => format!("このバンドルの物理タップは 0 件、注入操作（adb コマンド）は {injected} 件です。tap_index の代わりに injected_index（0..{}）か tap_x / tap_y を指定してください。", injected - 1).into(),
         Some(0) => "このバンドルの overview taps は 0 件です。tap_index を外すか tap_x / tap_y（映像 px）を指定してください。".into(),
         Some(n) => format!("tap_index は 0..={} の範囲で指定してください。座標で指定する場合は tap_index を外し、tap_x / tap_y（映像 px）を指定してください。", n - 1).into(),
         None => capture_start_hint(label, details).map_or_else(|| hint.into(), Into::into),

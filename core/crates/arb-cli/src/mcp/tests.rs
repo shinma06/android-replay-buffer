@@ -45,7 +45,7 @@ const TOOLS: [&str; 10] = [
     "arb_export_frame_png",
 ];
 
-/// One `tools/list` frame stays at or below 13,500 bytes on every negotiated version and lists
+/// One `tools/list` frame stays at or below 13,800 bytes on every negotiated version and lists
 /// exactly the ten non-interfering tools, all with `destructiveHint: false`. Output schemas are
 /// served separately by `arb://schemas/{tool}`.
 #[test]
@@ -56,7 +56,7 @@ fn tools_list_frame_fits_the_budget_on_every_version() {
         let frame = super::rpc_ok(&json!(2), &json!({ "tools": listed }));
         let bytes = frame.to_string().len() + 1;
         eprintln!("tools/list {}: {bytes} bytes", version.as_str());
-        assert!(bytes <= 13_500, "{version:?}: {bytes} bytes");
+        assert!(bytes <= 13_800, "{version:?}: {bytes} bytes");
         let names: BTreeSet<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, expected, "{version:?}");
         for tool in listed {
@@ -215,7 +215,7 @@ fn round5_discovery_and_resource_cost() {
         .iter()
         .find(|t| t["uriTemplate"].as_str().unwrap().contains("/frame/"))
         .unwrap();
-    for token in ["300-700 KB", "70-190 KB", "arb_inspect_frames"] {
+    for token in ["300-850 KB", "70-200 KB", "arb_inspect_frames"] {
         assert!(
             frame["description"].as_str().unwrap().contains(token),
             "{frame}"
@@ -232,6 +232,7 @@ fn round5_discovery_and_resource_cost() {
         "adb screencap",
         "ONE composite JPEG",
         "detail:summary",
+        "synchronously by default",
         "params.task:{}",
         "tasks/get {taskId}",
         "tasks/result {taskId}",
@@ -712,6 +713,11 @@ fn investigation_parity_table_matches_both_schemas_and_the_projection() {
 #[test]
 fn unknown_tool_suggests_only_a_listed_tool() {
     let mut srv = McpServer::new(unit_paths("unknown-tool"));
+    srv.handle_line(
+        &json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})
+            .to_string(),
+    )
+    .expect("initialize");
     let mut call = |name: &str| {
         srv.handle_line(
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}})
@@ -738,6 +744,75 @@ fn unknown_tool_suggests_only_a_listed_tool() {
             assert!(!message.contains(&format!("'{removed}'")), "{message}");
         }
     }
+}
+
+/// Round 8 (E5): before a successful `initialize`, only `initialize`, `ping` and notifications are
+/// served; `initialize` needs `params.protocolVersion` as a string, and any string still
+/// negotiates (an unknown one gets the newest revision).
+#[test]
+fn mcp_lifecycle_requires_initialize_first() {
+    let mut srv = McpServer::new(unit_paths("lifecycle"));
+    let mut send = |message: Value| srv.handle_line(&message.to_string());
+    for method in [
+        "tools/list",
+        "tools/call",
+        "prompts/list",
+        "prompts/get",
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+        "completion/complete",
+        "tasks/list",
+        "logging/setLevel",
+    ] {
+        let reply = send(
+            json!({"jsonrpc":"2.0","id":method,"method":method,"params":{"name":"arb_status"}}),
+        )
+        .expect("a request gets a response");
+        assert_eq!(reply["id"], method);
+        assert_eq!(reply["error"]["code"], -32_002, "{method}: {reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            "Server not initialized; send initialize first."
+        );
+    }
+    let ping = send(json!({"jsonrpc":"2.0","id":"p","method":"ping"})).unwrap();
+    assert_eq!(ping["result"], json!({}));
+    assert!(
+        send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{}})).is_none()
+    );
+    for params in [
+        None,
+        Some(json!(null)),
+        Some(json!({})),
+        Some(json!([])),
+        Some(json!("2025-11-25")),
+        Some(json!({"protocolVersion":null})),
+        Some(json!({"protocolVersion":20_251_125})),
+        Some(json!({"protocolVersion":""})),
+        Some(json!({"protocolVersion":"  "})),
+    ] {
+        let mut request = json!({"jsonrpc":"2.0","id":"i","method":"initialize"});
+        if let Some(params) = &params {
+            request["params"] = params.clone();
+        }
+        let reply = send(request).unwrap();
+        assert_eq!(reply["error"]["code"], -32_602, "{params:?}: {reply}");
+        assert_eq!(
+            reply["error"]["message"],
+            "initialize requires params with protocolVersion"
+        );
+    }
+    // Still uninitialized after the rejected attempts.
+    let early = send(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
+    assert_eq!(early["error"]["code"], -32_002);
+    let init = send(json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}})).unwrap();
+    assert_eq!(
+        init["result"]["protocolVersion"],
+        ProtocolVersion::default().as_str()
+    );
+    let listed = send(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).unwrap();
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 10);
 }
 
 #[test]
@@ -1188,4 +1263,22 @@ fn save_content_keeps_or_derives_warning_details_one_to_one() {
         details[1],
         serde_json::json!({"code": "window_shortfall", "message": "window_shortfall"})
     );
+}
+
+/// `injected_index` only selects a `tap_crop` target; `single` and `contact_sheet` must not
+/// silently drop it.
+#[test]
+fn injected_index_outside_tap_crop_is_rejected() {
+    let schema = input_schema(ProtocolVersion::default(), "arb_inspect_frames");
+    for args in [
+        json!({"bundle_id":"b","mode":"single","frame_index":3,"injected_index":0}),
+        json!({"bundle_id":"b","mode":"contact_sheet","injected_index":0}),
+    ] {
+        let error = super::args::normalize("arb_inspect_frames", schema, args.clone()).unwrap_err();
+        assert_eq!(error.details["field"], "injected_index", "{args}");
+        assert!(error.hint.contains("mode tap_crop"), "{}", error.hint);
+        assert!(error.hint.contains("include_tap_marker"), "{}", error.hint);
+    }
+    let crop = json!({"bundle_id":"b","mode":"tap_crop","injected_index":0});
+    assert!(super::args::normalize("arb_inspect_frames", schema, crop).is_ok());
 }

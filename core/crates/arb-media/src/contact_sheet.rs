@@ -46,6 +46,18 @@ const LABEL_BACKGROUND: Rgb = [0, 0, 0];
 const LABEL_FOREGROUND: Rgb = [255, 255, 255];
 const MARKER_COLOR: Rgb = [0, 255, 255];
 const MARKER_HALO: Rgb = [0, 0, 0];
+/// The `burn_taps` cyan of adb-injected inputs (`rgb(0.12, 0.94, 1.0)`).
+const INJECTED_COLOR: Rgb = [31, 240, 255];
+
+/// An adb-injected input in source-frame pixels, drawn in the `burn_taps` visual language: a
+/// hollow cyan ring at `start` and, for a swipe or drag, a cyan stroke with an arrowhead to `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InjectedMarker {
+    /// Start (tap) position.
+    pub start: (u32, u32),
+    /// End of a swipe or drag.
+    pub end: Option<(u32, u32)>,
+}
 
 /// One decoded frame to place in a contact sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +75,8 @@ pub struct ContactSheetTile {
     pub rgba: Vec<u8>,
     /// Tap position in source-frame pixels; a cyan ring + crosshair is drawn there.
     pub tap_point: Option<(u32, u32)>,
+    /// adb-injected inputs shown on this frame (source-frame pixels).
+    pub injected_markers: Vec<InjectedMarker>,
 }
 
 /// Layout options for [`render_contact_sheet_png`].
@@ -354,6 +368,7 @@ pub fn render_contact_sheet_png(
                 tile.width, tile.height
             )));
         }
+        validate_injected(&tile.injected_markers, tile.width, tile.height)?;
         let (sw, sh) = (usize_from(tile.width), usize_from(tile.height));
         sizes.push((fit_size(sw, sh, max_w, max_h), channels));
     }
@@ -399,20 +414,29 @@ pub fn render_contact_sheet_png(
         let img_y = cell_y + LABEL_BAR_HEIGHT + (image_h - dh) / 2;
         canvas.blit_rgb(&scaled, *dw, *dh, img_x, img_y);
 
-        if let Some((tx, ty)) = tile.tap_point {
-            let mx = scale_center(usize_from(tx), sw, *dw);
-            let my = scale_center(usize_from(ty), sh, *dh);
-            canvas.draw_tap_marker(
-                signed(img_x + mx),
-                signed(img_y + my),
-                &SHEET_MARKER,
-                Rect {
-                    x: img_x,
-                    y: img_y,
-                    w: *dw,
-                    h: *dh,
-                },
+        let clip = Rect {
+            x: img_x,
+            y: img_y,
+            w: *dw,
+            h: *dh,
+        };
+        let to_tile = |(x, y): (u32, u32)| {
+            (
+                signed(img_x + scale_center(usize_from(x), sw, *dw)),
+                signed(img_y + scale_center(usize_from(y), sh, *dh)),
+            )
+        };
+        for marker in &tile.injected_markers {
+            canvas.draw_injected_marker(
+                to_tile(marker.start),
+                marker.end.map(to_tile),
+                &SHEET_INJECTED,
+                clip,
             );
+        }
+        if let Some(point) = tile.tap_point {
+            let (mx, my) = to_tile(point);
+            canvas.draw_tap_marker(mx, my, &SHEET_MARKER, clip);
         }
     }
 
@@ -513,6 +537,22 @@ pub fn render_single_frame_png(
     height: u32,
     tap_point: Option<(u32, u32)>,
 ) -> Result<Vec<u8>, MediaError> {
+    render_single_frame_png_with_inputs(frame_rgba, width, height, tap_point, &[])
+}
+
+/// [`render_single_frame_png`] that also draws adb-injected inputs ([`InjectedMarker`]) in the
+/// `burn_taps` cyan, under the physical tap marker.
+///
+/// # Errors
+///
+/// As [`render_single_frame_png`], and for an injected marker outside the frame.
+pub fn render_single_frame_png_with_inputs(
+    frame_rgba: &[u8],
+    width: u32,
+    height: u32,
+    tap_point: Option<(u32, u32)>,
+    injected: &[InjectedMarker],
+) -> Result<Vec<u8>, MediaError> {
     let channels = validate_pixels(width, height, frame_rgba.len(), "frame", 0)?;
     if let Some((tx, ty)) = tap_point
         && (tx >= width || ty >= height)
@@ -521,26 +561,46 @@ pub fn render_single_frame_png(
             "tap point ({tx}, {ty}) is outside the {width}x{height} frame"
         )));
     }
+    validate_injected(injected, width, height)?;
     let (fw, fh) = (usize_from(width), usize_from(height));
     let mut canvas = Canvas::new(fw, fh, CELL_BACKGROUND)?;
     for (idx, px) in frame_rgba.chunks_exact(channels).enumerate() {
         let dst = idx * 3;
         canvas.data[dst..dst + 3].copy_from_slice(&px[..3]);
     }
-    if let Some((tx, ty)) = tap_point {
-        canvas.draw_tap_marker(
-            signed(usize_from(tx)),
-            signed(usize_from(ty)),
-            &CROP_MARKER,
-            Rect {
-                x: 0,
-                y: 0,
-                w: fw,
-                h: fh,
-            },
-        );
+    let clip = Rect {
+        x: 0,
+        y: 0,
+        w: fw,
+        h: fh,
+    };
+    let point = |(x, y): (u32, u32)| (signed(usize_from(x)), signed(usize_from(y)));
+    let style = InjectedStyle::for_frame(width, height);
+    for marker in injected {
+        canvas.draw_injected_marker(point(marker.start), marker.end.map(point), &style, clip);
+    }
+    if let Some(tap) = tap_point {
+        let (tx, ty) = point(tap);
+        canvas.draw_tap_marker(tx, ty, &CROP_MARKER, clip);
     }
     encode_rgb_png(fw, fh, &canvas.data)
+}
+
+fn validate_injected(
+    markers: &[InjectedMarker],
+    width: u32,
+    height: u32,
+) -> Result<(), MediaError> {
+    for marker in markers {
+        for (x, y) in std::iter::once(marker.start).chain(marker.end) {
+            if x >= width || y >= height {
+                return Err(MediaError::InvalidArgument(format!(
+                    "injected input point ({x}, {y}) is outside the {width}x{height} frame"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -737,6 +797,47 @@ const CROP_MARKER: MarkerStyle = MarkerStyle {
     arm_end: 18,
 };
 
+/// Geometry of an injected-input marker: a ring band (squared radii), the stroke half-width and
+/// the arrowhead length, all in canvas pixels.
+#[derive(Debug, Clone, Copy)]
+struct InjectedStyle {
+    ring_inner_sq: i64,
+    ring_outer_sq: i64,
+    stroke: i64,
+    head: i64,
+}
+
+/// Contact-sheet injected marker: readable on a downscaled tile.
+const SHEET_INJECTED: InjectedStyle = InjectedStyle {
+    ring_inner_sq: 36,
+    ring_outer_sq: 64,
+    stroke: 1,
+    head: 8,
+};
+
+impl InjectedStyle {
+    /// Full-resolution marker scaled with the frame's short edge (radius 10 px or more).
+    fn for_frame(width: u32, height: u32) -> Self {
+        let radius = (i64::from(width.min(height)) / 36).max(10);
+        let ring = (radius / 4).max(3);
+        Self {
+            ring_inner_sq: (radius - ring) * (radius - ring),
+            ring_outer_sq: radius * radius,
+            stroke: (radius / 8).max(1),
+            head: radius,
+        }
+    }
+}
+
+/// `n / d` rounded half away from zero (`d > 0`).
+fn div_round(n: i64, d: i64) -> i64 {
+    if n >= 0 {
+        (2 * n + d) / (2 * d)
+    } else {
+        -((-2 * n + d) / (2 * d))
+    }
+}
+
 struct Canvas {
     width: usize,
     height: usize,
@@ -849,6 +950,73 @@ impl Canvas {
         }
         for &(px, py) in &points {
             self.put(px, py, clip, MARKER_COLOR);
+        }
+    }
+
+    /// The `burn_taps` injected style in integer geometry: a hollow ring at `start` and, with an
+    /// `end`, a stroke and a 30-degree arrowhead at `end`, over a 1 px black halo.
+    fn draw_injected_marker(
+        &mut self,
+        (sx, sy): (i64, i64),
+        end: Option<(i64, i64)>,
+        style: &InjectedStyle,
+        clip: Rect,
+    ) {
+        let mut points = std::collections::BTreeSet::new();
+        let reach = (style.ring_outer_sq.max(1)).isqrt() + 1;
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                let d2 = dx * dx + dy * dy;
+                if d2 >= style.ring_inner_sq && d2 <= style.ring_outer_sq {
+                    points.insert((sx + dx, sy + dy));
+                }
+            }
+        }
+        let mut segment = |from: (i64, i64), to: (i64, i64)| {
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let steps = dx.abs().max(dy.abs()).max(1);
+            let s = style.stroke;
+            for k in 0..=steps {
+                let (cx, cy) = (
+                    from.0 + div_round(dx * k, steps),
+                    from.1 + div_round(dy * k, steps),
+                );
+                for oy in -s..=s {
+                    for ox in -s..=s {
+                        if ox * ox + oy * oy <= s * s + s {
+                            points.insert((cx + ox, cy + oy));
+                        }
+                    }
+                }
+            }
+        };
+        if let Some((ex, ey)) = end {
+            segment((sx, sy), (ex, ey));
+            let (dx, dy) = (ex - sx, ey - sy);
+            let len = (dx * dx + dy * dy).isqrt();
+            if len > 0 {
+                // Unit direction back from the tip, rotated by +-30 degrees (cos 887/1024, sin 1/2).
+                let (bx, by) = (-dx, -dy);
+                for sign in [1, -1] {
+                    let rx = bx * 887 - sign * by * 512;
+                    let ry = sign * bx * 512 + by * 887;
+                    let tip = (
+                        ex + div_round(rx * style.head, len * 1024),
+                        ey + div_round(ry * style.head, len * 1024),
+                    );
+                    segment((ex, ey), tip);
+                }
+            }
+        }
+        for &(px, py) in &points {
+            for hy in -1..=1 {
+                for hx in -1..=1 {
+                    self.put(px + hx, py + hy, clip, MARKER_HALO);
+                }
+            }
+        }
+        for &(px, py) in &points {
+            self.put(px, py, clip, INJECTED_COLOR);
         }
     }
 }

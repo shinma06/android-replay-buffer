@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the live stdio catalog and real trim results with python-jsonschema (Draft 2020-12).
 
-`tools/list` carries the ten non-interfering tools with their `inputSchema` only (at most 13,500
+`tools/list` carries the ten non-interfering tools with their `inputSchema` only (at most 13,800
 bytes per version). The complete `outputSchema` of every tool is read from
 `resources/read arb://schemas/{tool}` and checked too. The eleven tools removed from MCP
 (recording, devices, settings, bundle deletion, save-job recovery) answer `-32602`.
@@ -20,7 +20,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 VERSIONS = runpy.run_path(str(Path(__file__).with_name("mcp_versions.py")))["VERSIONS"]
-TOOLS_LIST_BUDGET = 13_500
+TOOLS_LIST_BUDGET = 13_800
 TOOLS = (
     "arb_status", "arb_list_bundles", "arb_save", "arb_save_and_inspect", "arb_screenshot",
     "arb_timeline_overview", "arb_query_logs", "arb_inspect_frames", "arb_export_trim",
@@ -119,8 +119,14 @@ def check_silent_success(call, fixture, outputs, rows, version):
         if "info" in row or ("format" in args and "error" not in row):
             path = Path(body["output_path"])
             assert path.exists() and row.get("info", "default_export_dir") in body["info_codes"]
-            links = [b for b in response["content"] if b["type"] == "resource_link"] or body["resource_links"]
-            assert links[0]["uri"].rstrip("/") == path.as_uri().rstrip("/")
+            assert body["file_uri"].rstrip("/") == path.as_uri().rstrip("/"), body
+            links = [b for b in response["content"] if b["type"] == "resource_link"] or body.get("resource_links", [])
+            # Round 8 (E4): MP4 files and bundle directories are local paths, never links; every
+            # link (a new bundle's manifest) is readable in this session.
+            assert all(link["uri"].startswith("arb://") for link in links), links
+            for link in links:
+                read, _ = call("resources/read", {"uri": link["uri"]})
+                assert read["contents"][0]["uri"] == link["uri"], read
 
 
 def check_version(cli, flags, fixture, version, rows):

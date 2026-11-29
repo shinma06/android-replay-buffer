@@ -277,10 +277,11 @@ impl McpServer {
             paths: self.paths.clone(),
             client: None,
             version: self.version,
+            initialized: true,
             session: Arc::clone(&self.session),
             activity,
             external_bundles: BTreeMap::new(),
-            screenshots: std::collections::VecDeque::new(),
+            issued_pngs: std::collections::VecDeque::new(),
         };
         let worker_key = key.clone();
         let spawned = std::thread::Builder::new()

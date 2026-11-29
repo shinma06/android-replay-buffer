@@ -19,8 +19,8 @@ use arb_media::audio_decode::{decode_audio_m4a_to_wav, inspect_wav_header};
 use arb_media::burn_in::{BurnInTouchEvent, burn_in_taps_video};
 use arb_media::codec::PixelFormat as MediaPixelFormat;
 use arb_media::contact_sheet::{
-    ContactSheetOptions, ContactSheetTile, MAX_CONTACT_SHEET_TILES, TapCropOptions,
-    render_contact_sheet_png, render_single_frame_png, render_tap_crop_png,
+    ContactSheetOptions, ContactSheetTile, InjectedMarker, MAX_CONTACT_SHEET_TILES, TapCropOptions,
+    render_contact_sheet_png, render_single_frame_png_with_inputs, render_tap_crop_png,
     select_contact_sheet_indices_with_anchors,
 };
 use arb_media::mp4::Mp4VideoTrack;
@@ -30,7 +30,7 @@ use arb_storage::bundle_io::{BundleReader, TimeRange, open_bundle};
 use arb_storage::catalog::{BundleEntry, Catalog};
 use arb_storage::sha256_hex;
 
-use crate::error::DaemonError;
+use crate::error::{DaemonError, InjectedIndexReason};
 use crate::media_engine::{
     ExportContext, acquire_export_lease, compute_epoch_frame_ranges, export_trim,
     required_video_path,
@@ -878,6 +878,7 @@ pub(super) fn inspect_metadata(
             .or_else(|| display.and_then(|v| v.display_height)),
     );
     let mut taps = build_frame_tap_map(reader.as_ref(), &track, dims)?;
+    let markers = FrameMarkers::for_params(reader.as_ref(), &track, params, dims)?;
     let mut dropped = Vec::new();
     let mut tap_crop = None;
     let indices = match params.mode {
@@ -916,9 +917,10 @@ pub(super) fn inspect_metadata(
             "tap":taps.get(&i).map(|p| p.json())}),
         );
     }
+    let (drawn_taps, drawn_injected) = markers.drawn(params, &indices);
     Ok(
         json!({"bundle_id":id,"mode":params.mode,"width":width,"height":height,"frame_indices_rendered":indices,"frames":frames,
-            "tap_crop":tap_crop,
+            "tap_crop":tap_crop,"drawn_tap_count":drawn_taps,"drawn_injected_input_count":drawn_injected,
             "dropped_frame_indices":dropped,"warnings":inspection_warnings(params, indices.len(), dropped.len())}),
     )
 }
@@ -956,6 +958,7 @@ pub fn inspect_frames(
     });
     let display_dims = (effective_display_w, effective_display_h);
     let mut gop_cache = GopLruCache::new(INSPECT_GOP_CACHE_GOPS, INSPECT_GOP_CACHE_BYTES);
+    let markers = FrameMarkers::for_params(reader.as_ref(), &track, params, display_dims)?;
 
     let mut dropped_frame_indices = Vec::new();
     let (png_bytes, frame_indices_rendered, tap_crop) = match params.mode {
@@ -964,22 +967,16 @@ pub fn inspect_frames(
             dropped_frame_indices = dropped;
             render_inspect_contact_sheet(
                 indices,
-                reader.as_ref(),
                 &track,
                 &mut gop_cache,
                 ctx.backend,
                 params,
-                display_dims,
+                &markers,
             )?
         }
-        InspectFramesMode::Single => render_inspect_single(
-            reader.as_ref(),
-            &track,
-            &mut gop_cache,
-            ctx.backend,
-            params,
-            display_dims,
-        )?,
+        InspectFramesMode::Single => {
+            render_inspect_single(&track, &mut gop_cache, ctx.backend, params, &markers)?
+        }
         InspectFramesMode::TapCrop => render_inspect_tap_crop(
             reader.as_ref(),
             &track,
@@ -1007,6 +1004,8 @@ pub fn inspect_frames(
         InspectImageFormat::Png => None,
         InspectImageFormat::Jpeg => Some(jpeg_tile(&png_bytes)?),
     };
+    let (drawn_tap_count, drawn_injected_input_count) =
+        markers.drawn(params, &frame_indices_rendered);
     let png_base64 = if png_bytes.len() <= MAX_INLINE_PNG_BYTES {
         Some(base64_encode(&png_bytes))
     } else {
@@ -1030,6 +1029,8 @@ pub fn inspect_frames(
         png_base64,
         tap_crop,
         jpeg,
+        drawn_tap_count,
+        drawn_injected_input_count,
     })
 }
 
@@ -1645,31 +1646,24 @@ type InspectRenderOutput = (Vec<u8>, Vec<u64>, Option<TapCropMeta>);
 
 fn render_inspect_contact_sheet(
     indices: Vec<u64>,
-    reader: &dyn BundleReader,
     track: &Mp4VideoTrack,
     gop_cache: &mut GopLruCache,
     backend: &dyn arb_media::codec::VideoCodecBackend,
     params: &MediaInspectFramesParams,
-    display_dims: (Option<u32>, Option<u32>),
+    markers: &FrameMarkers,
 ) -> Result<InspectRenderOutput, DaemonError> {
-    let tap_map = if params.include_tap_marker {
-        frame_tap_markers(reader, track, display_dims)?
-    } else {
-        BTreeMap::new()
-    };
-
     let mut tiles = Vec::with_capacity(indices.len());
     for &idx in &indices {
         let info = track.frame(idx)?;
         let (decoded, _) = gop_cache.fetch_frame(track, idx, MediaPixelFormat::Rgba8, backend)?;
-        let tap_point = tap_map.get(&idx).copied();
         tiles.push(ContactSheetTile {
             frame_index: idx,
             timestamp_ms: info.pts_ns / 1_000_000,
             width: decoded.width,
             height: decoded.height,
             rgba: decoded.data.clone(),
-            tap_point,
+            tap_point: markers.taps.get(&idx).copied(),
+            injected_markers: markers.injected_on(idx).to_vec(),
         });
     }
 
@@ -1688,12 +1682,11 @@ fn render_inspect_contact_sheet(
 }
 
 fn render_inspect_single(
-    reader: &dyn BundleReader,
     track: &Mp4VideoTrack,
     gop_cache: &mut GopLruCache,
     backend: &dyn arb_media::codec::VideoCodecBackend,
     params: &MediaInspectFramesParams,
-    display_dims: (Option<u32>, Option<u32>),
+    markers: &FrameMarkers,
 ) -> Result<InspectRenderOutput, DaemonError> {
     let frame_count = track.frame_count();
     let idx = single_index(params);
@@ -1705,16 +1698,17 @@ fn render_inspect_single(
         .into());
     }
     let (decoded, _) = gop_cache.fetch_frame(track, idx, MediaPixelFormat::Rgba8, backend)?;
-    let tap_point = if let (Some(tx), Some(ty)) = (params.tap_x, params.tap_y) {
-        Some((tx, ty))
-    } else if params.include_tap_marker {
-        frame_tap_markers(reader, track, display_dims)?
-            .get(&idx)
-            .copied()
-    } else {
-        None
-    };
-    let png = render_single_frame_png(&decoded.data, decoded.width, decoded.height, tap_point)?;
+    let tap_point = params
+        .tap_x
+        .zip(params.tap_y)
+        .or_else(|| markers.taps.get(&idx).copied());
+    let png = render_single_frame_png_with_inputs(
+        &decoded.data,
+        decoded.width,
+        decoded.height,
+        tap_point,
+        markers.injected_on(idx),
+    )?;
     Ok((png, vec![idx], None))
 }
 
@@ -1772,8 +1766,9 @@ fn inspection_warnings(
             ])),
         }];
     }
+    let indexed = params.tap_index.is_some() || params.injected_index.is_some();
     let single = params.mode == InspectFramesMode::Single
-        || (params.mode == InspectFramesMode::TapCrop && params.tap_index.is_none());
+        || (params.mode == InspectFramesMode::TapCrop && !indexed);
     if single
         && params.frame_indices.as_ref().is_some_and(|list| {
             params
@@ -1790,7 +1785,7 @@ fn inspection_warnings(
     if params.frame_index.is_none()
         && match params.mode {
             InspectFramesMode::Single => params.frame_indices.as_ref().is_none_or(Vec::is_empty),
-            InspectFramesMode::TapCrop => params.tap_index.is_none(),
+            InspectFramesMode::TapCrop => !indexed,
             InspectFramesMode::ContactSheet => false,
         }
     {
@@ -1846,7 +1841,7 @@ fn contact_indices(
         let limit = contact_tile_limit(params);
         // A validated MP4 track stores a sample entry per frame in a Vec.
         let end = usize::try_from(end)
-            .map_err(|_| DaemonError::InvalidParams("フレーム番号が大きすぎます。".into()))?;
+            .map_err(|_| DaemonError::InvalidParams("frame index is too large".into()))?;
         let start = usize::try_from(start).expect("validated start <= end");
         let mut anchors = Vec::new();
         if end - start >= limit && limit > 2 {
@@ -1896,17 +1891,27 @@ fn tap_target(
     track: &Mp4VideoTrack,
     display_dims: (Option<u32>, Option<u32>),
 ) -> Result<(u64, FrameTap), DaemonError> {
+    if let Some(index) = params.injected_index {
+        if params.tap_index.is_some() || params.tap_x.is_some() || params.tap_y.is_some() {
+            return Err(DaemonError::InvalidParams(
+                "injected_index cannot be combined with tap_index or tap_x/tap_y; pass one target"
+                    .to_owned(),
+            ));
+        }
+        return injected_target(reader, params, track, display_dims, index);
+    }
     Ok(if let Some(tap_idx) = params.tap_index {
         let frames = reader.display_frames()?;
         let main_taps = reader.query_taps(Some(RecordBucket::Main), TimeRange::all(), None)?;
         let selected_taps = select_overview_taps(&main_taps);
-        let tap = selected_taps
-            .get(tap_idx)
-            .copied()
-            .ok_or(DaemonError::TapIndexOutOfRange {
+        let Some(tap) = selected_taps.get(tap_idx).copied() else {
+            return Err(DaemonError::TapIndexOutOfRange {
                 got: tap_idx,
                 overview_tap_count: selected_taps.len(),
-            })?;
+                injected_input_count: overview_injected_rows(reader, &frames, track, display_dims)?
+                    .len(),
+            });
+        };
         let frame_idx = match params.frame_index {
             Some(f) => f,
             None => tap_boottime_ns(tap)
@@ -1953,16 +1958,13 @@ fn tap_target(
             },
         )
     } else {
-        let tx = params.tap_x.ok_or_else(|| {
+        let missing = || {
             DaemonError::InvalidParams(
-                "tap_crop requires either tap_index or (tap_x, tap_y)".to_owned(),
+                "tap_crop requires tap_index, injected_index or (tap_x, tap_y)".to_owned(),
             )
-        })?;
-        let ty = params.tap_y.ok_or_else(|| {
-            DaemonError::InvalidParams(
-                "tap_crop requires either tap_index or (tap_x, tap_y)".to_owned(),
-            )
-        })?;
+        };
+        let tx = params.tap_x.ok_or_else(missing)?;
+        let ty = params.tap_y.ok_or_else(missing)?;
         let frame_idx = params.frame_index.unwrap_or(0);
         (
             frame_idx,
@@ -1973,6 +1975,204 @@ fn tap_target(
             },
         )
     })
+}
+
+/// The `injected_index`-th overview `injected_inputs[]` row as a crop target: its video-pixel
+/// start at its `frame_index_hint` (or the explicit `frame_index`).
+fn injected_target(
+    reader: &dyn BundleReader,
+    params: &MediaInspectFramesParams,
+    track: &Mp4VideoTrack,
+    display_dims: (Option<u32>, Option<u32>),
+    index: usize,
+) -> Result<(u64, FrameTap), DaemonError> {
+    let frames = reader.display_frames()?;
+    let rows = overview_injected_rows(reader, &frames, track, display_dims)?;
+    let unusable = |reason| DaemonError::InjectedIndexUnusable {
+        got: index,
+        injected_input_count: rows.len(),
+        coordinate_indices: rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.x_video.is_some() && row.y_video.is_some())
+            .map(|(i, _)| i)
+            .collect(),
+        reason,
+    };
+    let row = rows
+        .get(index)
+        .ok_or_else(|| unusable(InjectedIndexReason::OutOfRange))?;
+    let kind = command_kind(&row.input.command);
+    let Some(start) = row.input.command.position() else {
+        return Err(unusable(InjectedIndexReason::NoCoordinates { kind }));
+    };
+    let (Some(x), Some(y)) = (row.x_video, row.y_video) else {
+        return Err(unusable(InjectedIndexReason::Unmapped { kind }));
+    };
+    let coordinates = LogCoordinates::new(&frames, &reader.manifest_summary().epochs);
+    let frame_idx = match params.frame_index {
+        Some(f) => f,
+        None => row
+            .frame_index_hint
+            .or_else(|| injected_frames(&coordinates, row).first().copied())
+            .ok_or_else(|| {
+                DaemonError::InvalidParams(format!(
+                    "injected_index {index} cannot be aligned to a video frame; pass an explicit frame_index"
+                ))
+            })?,
+    };
+    let (w, h) = track.frame_dimensions(frame_idx)?;
+    let pixel = |p: (f64, f64)| display_px(p.0).zip(display_px(p.1));
+    let end = row.input.command.end_position().map(|end| TapPoint {
+        video: row
+            .end_x_video
+            .zip(row.end_y_video)
+            .map(|(ex, ey)| (clamp_coord_to_frame(ex, w), clamp_coord_to_frame(ey, h))),
+        display: pixel(end),
+    });
+    Ok((
+        frame_idx,
+        FrameTap {
+            video: (clamp_coord_to_frame(x, w), clamp_coord_to_frame(y, h)),
+            display: pixel(start),
+            end,
+        },
+    ))
+}
+
+/// The `kind` an injected command serializes with (`tap`, `swipe`, `keyevent`, ...).
+fn command_kind(command: &arb_core::injected_input::InputCommand) -> String {
+    serde_json::to_value(command)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// `timeline.overview` `injected_inputs[]` for this bundle: the same rows, order, byte budget and
+/// video mapping, so `injected_index` names the row the overview shows at that index.
+fn overview_injected_rows(
+    reader: &dyn BundleReader,
+    frames: &[FrameRecord],
+    track: &Mp4VideoTrack,
+    display_dims: (Option<u32>, Option<u32>),
+) -> Result<Vec<crate::protocol::OverviewInjectedInput>, DaemonError> {
+    Ok(overview_inputs(
+        reader,
+        frames,
+        &[],
+        Some(track),
+        display_dims.0.zip(display_dims.1),
+    )?
+    .1)
+}
+
+/// Frames that display an injected tap, swipe or drag, using the `burn_taps` timing: from the
+/// frame on screen at receipt through the requested duration plus the overlay fade, and at
+/// least its `frame_index_hint` (the first frame at or after receipt). An input received after
+/// the last frame, or faded before the first, is on no frame.
+fn injected_frames(
+    coordinates: &LogCoordinates<'_>,
+    row: &crate::protocol::OverviewInjectedInput,
+) -> Vec<u64> {
+    use arb_core::injected_input::InputCommand;
+    let (Some(boot), Some(t)) = (row.input.boot_id.as_deref(), row.input.boottime_ns) else {
+        return Vec::new();
+    };
+    let Some((times, indices)) = coordinates.frames.get(boot).filter(|(t, _)| !t.is_empty()) else {
+        return Vec::new();
+    };
+    let (duration_ms, fade_ns) = match &row.input.command {
+        InputCommand::Swipe(stroke) | InputCommand::Draganddrop(stroke) => (
+            stroke.duration_ms.unwrap_or(300),
+            arb_media::burn_in::SWIPE_FADE_DURATION_NS,
+        ),
+        _ => (0, arb_media::burn_in::TAP_FADE_DURATION_NS),
+    };
+    let end = t
+        .saturating_add(i64::from(duration_ms) * 1_000_000)
+        .saturating_add(fade_ns);
+    let last_pos = times.len() - 1;
+    // Received after the last frame, or faded before the first: no frame shows it.
+    if t > times[last_pos] || end < times[0] {
+        return Vec::new();
+    }
+    let first = times.partition_point(|p| *p <= t).saturating_sub(1);
+    let hint = times.partition_point(|p| *p < t).min(last_pos);
+    let last = times
+        .partition_point(|p| *p < end)
+        .saturating_sub(1)
+        .max(first)
+        .max(hint);
+    indices[first..=last].to_vec()
+}
+
+/// Markers drawn by `include_tap_marker`: the first mappable overview tap of each frame, and
+/// every adb-injected tap, swipe or drag (the rows `burn_taps` draws) on the frames showing it.
+#[derive(Default)]
+struct FrameMarkers {
+    taps: BTreeMap<u64, (u32, u32)>,
+    injected: BTreeMap<u64, Vec<InjectedMarker>>,
+}
+
+impl FrameMarkers {
+    fn for_params(
+        reader: &dyn BundleReader,
+        track: &Mp4VideoTrack,
+        params: &MediaInspectFramesParams,
+        display_dims: (Option<u32>, Option<u32>),
+    ) -> Result<Self, DaemonError> {
+        if !params.include_tap_marker || params.mode == InspectFramesMode::TapCrop {
+            return Ok(Self::default());
+        }
+        let frames = reader.display_frames()?;
+        let coordinates = LogCoordinates::new(&frames, &reader.manifest_summary().epochs);
+        let mut injected: BTreeMap<u64, Vec<InjectedMarker>> = BTreeMap::new();
+        for row in overview_injected_rows(reader, &frames, track, display_dims)? {
+            let (Some(x), Some(y)) = (row.x_video, row.y_video) else {
+                continue;
+            };
+            if BurnInTouchEvent::from_injected(&row.input).is_none() {
+                continue;
+            }
+            for frame in injected_frames(&coordinates, &row) {
+                let Ok((w, h)) = track.frame_dimensions(frame) else {
+                    continue;
+                };
+                let clamp =
+                    |px: f64, py: f64| (clamp_coord_to_frame(px, w), clamp_coord_to_frame(py, h));
+                injected.entry(frame).or_default().push(InjectedMarker {
+                    start: clamp(x, y),
+                    end: row
+                        .end_x_video
+                        .zip(row.end_y_video)
+                        .map(|(ex, ey)| clamp(ex, ey)),
+                });
+            }
+        }
+        Ok(Self {
+            taps: frame_tap_markers(reader, track, display_dims)?,
+            injected,
+        })
+    }
+
+    fn injected_on(&self, frame: u64) -> &[InjectedMarker] {
+        self.injected.get(&frame).map_or(&[], Vec::as_slice)
+    }
+
+    /// `(drawn_tap_count, drawn_injected_input_count)` of the image rendered for `indices`.
+    fn drawn(&self, params: &MediaInspectFramesParams, indices: &[u64]) -> (usize, usize) {
+        match params.mode {
+            InspectFramesMode::TapCrop if params.injected_index.is_some() => (0, 1),
+            InspectFramesMode::TapCrop => (1, 0),
+            InspectFramesMode::Single if params.tap_x.is_some() && params.tap_y.is_some() => {
+                (1, indices.iter().map(|i| self.injected_on(*i).len()).sum())
+            }
+            _ => (
+                indices.iter().filter(|i| self.taps.contains_key(i)).count(),
+                indices.iter().map(|i| self.injected_on(*i).len()).sum(),
+            ),
+        }
+    }
 }
 
 /// The `tap_crop` rectangle of both inspect paths: [`arb_media::tap_crop_rect`] with the

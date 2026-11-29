@@ -32,6 +32,7 @@ impl McpServer {
         for local in ["bundle_id", "fields", "time_zone"] {
             params.remove(local);
         }
+        let package = package_arg(args);
         let applied = self.noise_exclusions(&bundle_id, &mut params)?;
         // The existing MCP schema advertises Android's legacy ASSERT abbreviation.
         if params
@@ -49,7 +50,48 @@ impl McpServer {
         if let Some(tags) = applied {
             body["applied_exclude_tags"] = json!(tags);
         }
+        self.warn_package_not_seen(&bundle_id, package.as_deref(), &mut body)?;
         Ok(ToolOutput::new(body))
+    }
+
+    /// An empty log page filtered by a `package` that appears nowhere in the bundle carries the
+    /// overview's `package_not_seen` warning (same `known_packages_sample`), so a typo is never a
+    /// silent empty result. A seen package with no rows in the range is not warned.
+    pub(in crate::mcp) fn warn_package_not_seen(
+        &mut self,
+        bundle: &str,
+        package: Option<&str>,
+        body: &mut Value,
+    ) -> Result<(), Failure> {
+        let Some(package) = package.filter(|_| body["total_matched"] == 0) else {
+            return Ok(());
+        };
+        let request = json!({"bundle_id":bundle,"package":package,"max_error_logs":0});
+        let overview = self.call_daemon("timeline.overview", &request)?;
+        let Some(seen) = overview["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|w| w["code"] == "package_not_seen")
+        else {
+            return Ok(());
+        };
+        let sample = seen["details"]["known_packages_sample"].clone();
+        let tip = if sample.as_array().is_some_and(|a| !a.is_empty()) {
+            " Pick a name from known_packages_sample."
+        } else {
+            ""
+        };
+        let warning = json!({
+            "code": "package_not_seen",
+            "message": format!("Package {package} does not appear in this bundle's logs, crashes, process events or screens, so no rows matched.{tip}"),
+            "details": {"package": package, "known_packages_sample": sample},
+        });
+        match body.get_mut("warnings").and_then(Value::as_array_mut) {
+            Some(warnings) => warnings.push(warning),
+            None => body["warnings"] = json!([warning]),
+        }
+        Ok(())
     }
 
     /// Opt-in noise exclusion (#574 keeps it off by default). With `exclude_noise_candidates:
@@ -146,6 +188,15 @@ impl McpServer {
             None => output,
         })
     }
+}
+
+/// The `package` filter as the daemon applies it: trimmed, and blank means no filter.
+pub(in crate::mcp) fn package_arg(args: &Map<String, Value>) -> Option<String> {
+    args.get("package")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
 }
 
 /// The inline image encoding `arb_inspect_frames` was asked for.
