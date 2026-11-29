@@ -458,24 +458,13 @@ fn arb_cli_mcp_full_stdio_workflow_and_share_mp4_cli_e2e() {
     let tools = tools_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 21, "expected all 21 MCP tools");
+    assert_eq!(tools.len(), 10, "expected the 10 non-interfering MCP tools");
     for required in [
-        "arb_jobs",
         "arb_status",
-        "arb_devices",
-        "arb_capture_start",
-        "arb_capture_stop",
-        "arb_config_get",
-        "arb_config_update",
         "arb_save",
         "arb_screenshot",
-        "arb_save_logs",
         "arb_save_and_inspect",
         "arb_list_bundles",
-        "arb_trash_bundle",
-        "arb_restore_bundle",
-        "arb_gc_bundles",
-        "arb_forget_bundle",
         "arb_timeline_overview",
         "arb_query_logs",
         "arb_inspect_frames",
@@ -941,30 +930,35 @@ fn mcp_reports_retryable_saves_with_recoverable_job_and_pins() {
             &mut stdout,
             &json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"arb://schemas/arb_jobs"}}),
         );
-        let jobs_schema: Value =
-            serde_json::from_str(schema["result"]["contents"][0]["text"].as_str().unwrap())
-                .unwrap();
+        // Job recovery is human-managed: the schema of the removed tool says where it went.
+        assert_eq!(schema["error"]["code"], -32602, "{schema}");
+        assert!(
+            schema["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("arb-cli jobs")
+        );
         let mut call = |name: &str, args: Value| {
             let response = send_mcp_request(
                 &mut stdin,
                 &mut stdout,
                 &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
             );
+            if response.get("error").is_some() {
+                return (true, response["error"].clone());
+            }
             assert!(
                 !response.to_string().contains("pinned_chunk_ids"),
                 "{name}: {response}"
             );
             let result = &response["result"];
             let body: Value = stdio_contract::tool_body(result);
-            if name == "arb_jobs" {
-                stdio_contract::assert_valid_jobs_response(&jobs_schema, &body);
-            }
             (result["isError"] == true, body)
         };
-        for (name, action) in [
-            ("arb_save", "retry"),
-            ("arb_save_logs", "retarget"),
-            ("arb_save_and_inspect", "discard"),
+        for (name, logs_only, action) in [
+            ("arb_save", false, "retry"),
+            ("arb_save", true, "retarget"),
+            ("arb_save_and_inspect", false, "discard"),
         ] {
             if action == "retry" {
                 faults.fail_complete_job_once.store(true, Ordering::Release);
@@ -973,7 +967,7 @@ fn mcp_reports_retryable_saves_with_recoverable_job_and_pins() {
                     .deny_output_after_pin_once
                     .store(true, Ordering::Release);
             }
-            let (failed, body) = call(name, json!({}));
+            let (failed, body) = call(name, json!({"logs_only":logs_only}));
             assert!(failed, "{name}: {body}");
             assert_eq!(
                 body["error_code"],
@@ -984,13 +978,27 @@ fn mcp_reports_retryable_saves_with_recoverable_job_and_pins() {
                 }
             );
             assert_eq!(body["retryable"], action == "retry");
+            let hint = body["hint"].as_str().unwrap();
+            assert!(hint.contains("arb-cli jobs"), "{hint}");
+            assert!(!hint.contains("arb_jobs"), "{hint}");
             let job = &body["job"];
             assert_eq!(job["state"], "failed_retryable");
             assert!(job["pinned_chunk_count"].as_u64().unwrap() > 0);
             let id = &job["job_id"];
-            let (error, list) = call("arb_jobs", json!({"action":"list"}));
+            // The agent sees the backlog and where to recover it, but cannot act on it.
+            let (error, status) = call("arb_status", json!({}));
             assert!(!error);
-            assert!(list["jobs"].as_array().unwrap().iter().any(|j| j == job));
+            assert!(status["save"]["failed_jobs"].as_u64().unwrap() > 0);
+            let attention = status["attention"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["kind"] == "failed_jobs")
+                .unwrap();
+            assert!(attention["hint"].as_str().unwrap().contains("arb-cli jobs"));
+            let (refused, error) = call("arb_jobs", json!({"action":action,"job_id":id}));
+            assert!(refused);
+            assert_eq!(error["code"], -32602);
             let raw = rpc.call("save.list_jobs", json!({})).unwrap();
             assert!(
                 raw["jobs"]
@@ -999,16 +1007,25 @@ fn mcp_reports_retryable_saves_with_recoverable_job_and_pins() {
                     .iter()
                     .any(|j| &j["job_id"] == id && j["pinned_chunk_ids"].is_array())
             );
-            let (error, result) = call("arb_jobs", json!({"action":action,"job_id":id}));
-            assert!(!error, "{action}: {result}");
-            assert_eq!(&result["job"]["job_id"], id);
+            // The human surface (the same daemon RPC the IDE and arb-cli use) recovers it.
+            let method = match action {
+                "retry" => "save.retry",
+                "retarget" => "save.retarget",
+                _ => "save.discard",
+            };
+            let recovered = rpc.call(method, json!({"job_id":id})).unwrap();
+            let state = recovered["job"]["state"]
+                .as_str()
+                .or_else(|| recovered["state"].as_str())
+                .unwrap();
             assert_eq!(
-                result["job"]["state"],
+                state,
                 if action == "discard" {
                     "discarded"
                 } else {
                     "completed"
-                }
+                },
+                "{recovered}"
             );
         }
         drop(stdin);

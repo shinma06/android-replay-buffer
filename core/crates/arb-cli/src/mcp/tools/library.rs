@@ -1,6 +1,6 @@
 use super::super::{Failure, McpServer, ToolOutput};
 use crate::bundle_page;
-use crate::mcp::{args::require_str, fill_missing, project::time::Zone};
+use crate::mcp::{fill_missing, project::time::Zone};
 use serde_json::{Map, Value, json};
 impl McpServer {
     /// One page of the catalog, newest first (#586-E). The daemon list stays complete.
@@ -32,64 +32,6 @@ impl McpServer {
         resp["total_count"] = json!(page.total_count);
         resp["has_more"] = json!(page.has_more);
         resp["next_cursor"] = json!(page.next_cursor);
-        Ok(ToolOutput::new(resp))
-    }
-    pub(super) fn trash_bundle(
-        &mut self,
-        args: &Map<String, Value>,
-    ) -> Result<ToolOutput, Failure> {
-        self.change_state("bundle.trash", args)
-    }
-    pub(super) fn restore_bundle(
-        &mut self,
-        args: &Map<String, Value>,
-    ) -> Result<ToolOutput, Failure> {
-        self.change_state("bundle.restore", args)
-    }
-    /// Trash and restore keep the daemon RPC the IDE reads. MCP returns the four fields that
-    /// changed or decide the next step unless `verbose: true` asks for the whole catalog row.
-    fn change_state(
-        &mut self,
-        method: &str,
-        args: &Map<String, Value>,
-    ) -> Result<ToolOutput, Failure> {
-        let bundle_id = require_str(args, "bundle_id")?;
-        let mut resp = self.call_daemon(method, &json!({ "bundle_id": bundle_id }))?;
-        Self::catalog_row(&mut resp);
-        if args.get("verbose") != Some(&Value::Bool(true)) {
-            resp = json!({
-                "bundle_id": resp["bundle_id"],
-                "state": resp["state"],
-                "trashed_at_utc": resp["trashed_at_utc"],
-                "disk_state": resp["disk_state"],
-            });
-        }
-        Ok(ToolOutput::new(resp))
-    }
-    pub(super) fn gc_bundles(&mut self, args: &Map<String, Value>) -> Result<ToolOutput, Failure> {
-        let mut params = args.clone();
-        let preview = *params.entry("dry_run").or_insert(Value::Bool(true)) == true;
-        let mut resp = self.call_daemon("bundle.gc", &Value::Object(params))?;
-        if preview {
-            // The daemon's hint is display text; the MCP hint is derived from the preview.
-            let unmanaged = resp["preview"]["unmanaged_bundle_ids"]
-                .as_array()
-                .is_some_and(|ids| !ids.is_empty())
-                || resp["hint"].is_string();
-            let mut hint = "Review the candidates and estimated_reclaim_bytes, then call again with dry_run: false.".to_owned();
-            if unmanaged {
-                hint.push(' ');
-                hint.push_str(crate::mcp::english::UNMANAGED_GC_HINT);
-            }
-            resp["hint"] = json!(hint);
-        }
-        Ok(ToolOutput::new(resp))
-    }
-    pub(super) fn forget_bundle(
-        &mut self,
-        args: &Map<String, Value>,
-    ) -> Result<ToolOutput, Failure> {
-        let resp = self.call_daemon("bundle.forget", &Value::Object(args.clone()))?;
         Ok(ToolOutput::new(resp))
     }
     /// The published catalog row on every version: older daemons' gaps are null, the duplicate

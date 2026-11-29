@@ -6,6 +6,7 @@
 //! come from the recorded data (log bodies, package names, memos, paths) pass through as-is.
 use serde_json::Value;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 /// Whether `text` contains Japanese script (hiragana, katakana or CJK ideographs).
 pub(crate) fn has_japanese(text: &str) -> bool {
@@ -48,32 +49,48 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
         if let Some(hint) = capture_start_hint(label, d) {
             return hint.into();
         }
+        if let Some(hint) = details_hint(label, d) {
+            return hint.into();
+        }
     }
     let hint = match label {
         "OUTPUT_DIR_UNUSABLE" => "Pass a writable dest_dir.",
-        "SAVE_NEEDS_RETARGET" => "Use arb_jobs to retarget or discard the job.",
-        "STORAGE_PRESSURE" => {
-            "Retarget or discard failed jobs with arb_jobs to release their pinned ring chunks."
+        "SAVE_NEEDS_RETARGET" => {
+            "The destination is unusable. Ask the human to retarget or discard the job in Android Studio or with arb-cli jobs; a new arb_save without dest_dir uses the managed area."
         }
-        "SAVE_FAILED" => "Discard the failed job with arb_jobs.",
-        "FAILED_RETRYABLE" => "Check the job with arb_jobs, fix the cause, then retry.",
+        "STORAGE_PRESSURE" => {
+            "Failed save jobs pin too many ring chunks. Ask the human to retarget or discard them in Android Studio or with arb-cli jobs."
+        }
+        "SAVE_FAILED" => {
+            "The job cannot be completed. Ask the human to discard it in Android Studio or with arb-cli jobs."
+        }
+        "FAILED_RETRYABLE" => {
+            "The job keeps its evidence. Ask the human to retry it in Android Studio or with arb-cli jobs once the cause is fixed (arb_status.save.failed_jobs)."
+        }
         "NO_VIDEO" => "Pass a bundle that contains video.",
         "INVALID_PARAMS" => "Check argument names, types and ranges.",
-        "ALREADY_TRASHED" => "Already in trash. Use arb_restore_bundle to restore it.",
+        "ALREADY_TRASHED" => {
+            "Already in trash. Restoring bundles is managed by the human in Android Studio or arb-cli."
+        }
         "ALREADY_ACTIVE" => "Already active. Check it with arb_list_bundles.",
         "CAPTURE_NOT_RUNNING" => {
-            "Recording is off and no buffer remains. Ask the user to start recording, or inspect saved bundles with arb_list_bundles."
+            "Recording is off and no retained buffer is available. Ask the human to enable recording in Android Studio, arb-tray or 'arb-cli capture start', or inspect saved bundles with arb_list_bundles."
         }
         "CONFLICT" => "Check the target's current state and output destination.",
-        "DEVICE_NOT_FOUND" => "Connect the device and check its serial and state with arb_devices.",
+        "DEVICE_NOT_FOUND" => {
+            "Connect the device. Device selection is managed by the human in Android Studio, arb-tray or arb-cli; arb_status shows the recording and configured device."
+        }
         "NOT_FOUND" => "Check the target identifier.",
-        "JOB_NOT_FOUND" => "Check the job_id with arb_jobs({\"action\":\"list\"}).",
+        "JOB_NOT_FOUND" => {
+            "Check the job ID with arb_status.save.oldest_failed_job_id; jobs are managed in Android Studio or with arb-cli jobs."
+        }
         "LEASE_NOT_FOUND" => "Reopen the bundle to obtain a new lease.",
         "VIEWPORT_NOT_FOUND" => "Reopen the video to obtain a new viewport.",
         "INSTALLATION_INCOMPLETE" => "The ARB installation is incomplete. Reinstall it.",
         "BUNDLE_NOT_FOUND" => "Check the bundle ID or path (arb_list_bundles).",
         "DAEMON_UNAVAILABLE" => "Check that arbd is running and up to date.",
         "CANCELLED" => "Check the operation state if needed.",
+        "OPERATION_FAILED" => "See details.cause; retry once the cause is fixed.",
         _ => "Check the error details and the target state.",
     };
     hint.into()
@@ -94,15 +111,46 @@ fn capture_start_hint(label: &str, details: &Value) -> Option<String> {
                 format!("Other online devices: [{}].", others.join(", "))
             };
             Some(format!(
-                "Check online devices with `arb_devices`. {online} Settings were not changed; to reserve an offline device use `arb_config_update` device_serial."
+                "Connect the device. {online} Settings were not changed; device selection is managed by the human in Android Studio, arb-tray or arb-cli."
             ))
         }
-        "CONFLICT" if details["reason"] == "different_active_serial" => {
-            Some("To switch devices, call `arb_capture_stop` first, then start again.".to_owned())
-        }
+        "CONFLICT" if details["reason"] == "different_active_serial" => Some(
+            "Another device is being recorded; switching devices is managed by the human in Android Studio, arb-tray or arb-cli."
+                .to_owned(),
+        ),
         "CONFLICT" if details["reason"] == "attach_in_progress" => {
             Some("Device attach is in progress. Wait for it to finish, then retry.".to_owned())
         }
+        _ => None,
+    }
+}
+
+/// A hint derived from the `details` of a daemon or validation error, so an identified cause
+/// never falls back to the generic text.
+fn details_hint(label: &str, d: &Value) -> Option<String> {
+    match label {
+        "INVALID_PARAMS" => {
+            let field = d["field"].as_str()?;
+            let mut hint = format!("Fix `{field}`");
+            if let Some(allowed) = d["allowed"].as_array() {
+                let names: Vec<String> = allowed
+                    .iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+                    .collect();
+                let _ = write!(hint, " (allowed: {})", names.join(", "));
+            } else if d.get("min").is_some() || d.get("max").is_some() {
+                let _ = write!(hint, " (range {}..={})", d["min"], d["max"]);
+            }
+            if let Some(got) = d.get("got").filter(|g| !g.is_null()) {
+                let _ = write!(hint, "; got {got}");
+            }
+            hint.push('.');
+            Some(hint)
+        }
+        "CONFLICT" if d["reason"] == "already_exists" => Some(
+            "The output file already exists and is never overwritten. Pass a new output_path, or a directory for an auto-named file."
+                .to_owned(),
+        ),
         _ => None,
     }
 }
@@ -590,7 +638,8 @@ fn is_record_data(key: &str) -> bool {
     )
 }
 
-pub(super) const UNMANAGED_GC_HINT: &str = "Unmanaged bundles are never collected: delete their files manually, then run arb-cli bundles forget <id>.";
+/// The daemon's GC hint, for responses that still carry it (GC itself is human-managed).
+const UNMANAGED_GC_HINT: &str = "Unmanaged bundles are never collected: the human deletes their files, then runs arb-cli bundles forget <id>.";
 
 /// English replacement for a daemon free-text field that has no machine code beside it.
 fn free_text(key: &str) -> Option<&'static str> {
@@ -635,6 +684,43 @@ mod tests {
             assert!(!has_japanese(&message), "{code}: {message}");
             assert_eq!(error_message(code, "plain english"), "plain english");
         }
+    }
+
+    /// No hint sends an agent to a tool that MCP no longer exposes, with or without details.
+    #[test]
+    fn no_hint_names_a_removed_tool() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/specs/mcp-tools-table.json"
+        ))
+        .unwrap();
+        let details = [
+            None,
+            Some(json!({"selection":{"other_online_serials":["emu-2"]}})),
+            Some(json!({"reason":"different_active_serial"})),
+            Some(json!({"reason":"already_exists"})),
+            Some(json!({"field":"limit","min":1,"max":500,"got":0})),
+        ];
+        for code in table["$defs"]["ErrorFields"]["properties"]["error_code"]["enum"]
+            .as_array()
+            .unwrap()
+        {
+            for d in &details {
+                let hint = error_hint(code.as_str().unwrap(), d.as_ref());
+                for removed in super::super::boundary::REMOVED_TOOLS {
+                    assert!(!hint.contains(removed), "{code}: {hint}");
+                }
+            }
+        }
+        assert!(
+            error_hint("CAPTURE_NOT_RUNNING", None).contains("Ask the human to enable recording")
+        );
+        assert_eq!(
+            error_hint(
+                "INVALID_PARAMS",
+                Some(&json!({"field":"limit","min":1,"max":500,"got":0}))
+            ),
+            "Fix `limit` (range 1..=500); got 0."
+        );
     }
 
     /// Every daemon sentence translates to English and keeps each parameter in order.

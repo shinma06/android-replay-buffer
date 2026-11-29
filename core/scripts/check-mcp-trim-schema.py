@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Check the live stdio catalog and real trim results with python-jsonschema (Draft 2020-12).
 
-`tools/list` carries each tool's `inputSchema` only (at most 30,000 bytes per version). The complete
-`outputSchema` of every tool is read from `resources/read arb://schemas/{tool}` and checked too.
+`tools/list` carries the ten non-interfering tools with their `inputSchema` only (at most 15,000
+bytes per version). The complete `outputSchema` of every tool is read from
+`resources/read arb://schemas/{tool}` and checked too. The eleven tools removed from MCP
+(recording, devices, settings, bundle deletion, save-job recovery) answer `-32602`.
 """
 import argparse
 import json
@@ -18,7 +20,17 @@ from jsonschema import Draft202012Validator
 from referencing import Registry
 
 VERSIONS = runpy.run_path(str(Path(__file__).with_name("mcp_versions.py")))["VERSIONS"]
-TOOLS_LIST_BUDGET = 30_000
+TOOLS_LIST_BUDGET = 15_000
+TOOLS = (
+    "arb_status", "arb_list_bundles", "arb_save", "arb_save_and_inspect", "arb_screenshot",
+    "arb_timeline_overview", "arb_query_logs", "arb_inspect_frames", "arb_export_trim",
+    "arb_export_frame_png",
+)
+REMOVED_TOOLS = (
+    "arb_capture_start", "arb_capture_stop", "arb_config_get", "arb_config_update", "arb_devices",
+    "arb_jobs", "arb_save_logs", "arb_trash_bundle", "arb_restore_bundle", "arb_gc_bundles",
+    "arb_forget_bundle",
+)
 
 
 JAPANESE = re.compile("[\u3040-\u30ff\u4e00-\u9fff]")
@@ -140,7 +152,18 @@ def check_version(cli, flags, fixture, version, rows):
             result, size = call("tools/list", {})
             assert size <= TOOLS_LIST_BUDGET, size
             tools = result["tools"]
-            assert len(tools) == 21 and "nextCursor" not in result
+            assert sorted(t["name"] for t in tools) == sorted(TOOLS) and "nextCursor" not in result, \
+                sorted(t["name"] for t in tools)
+            # Shared-daemon non-interference: nothing destructive, no recording or config control.
+            assert all(t["annotations"]["destructiveHint"] is False for t in tools)
+            for name in REMOVED_TOOLS:
+                response, _ = request("tools/call", {"name": name, "arguments": {}})
+                assert response["error"]["code"] == -32602 and name in response["error"]["message"], response
+                response, _ = request("resources/read", {"uri": f"arb://schemas/{name}"})
+                assert response["error"]["code"] == -32602, response
+            if version == "2025-11-25":
+                long = sorted(t["name"] for t in tools if t.get("execution", {}).get("taskSupport") == "optional")
+                assert long == ["arb_export_trim", "arb_save", "arb_save_and_inspect"], long
             # The MCP surface is English; the IDE keeps its own Japanese UX.
             assert not JAPANESE.search(json.dumps(hello, ensure_ascii=False)), hello
             assert not JAPANESE.search(json.dumps(result, ensure_ascii=False))
@@ -170,10 +193,13 @@ def check_version(cli, flags, fixture, version, rows):
                 Draft202012Validator(outputs_by_tool["arb_status"], registry=Registry()).validate(body)
                 status_bytes.append(len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()))
                 if args:
-                    assert {"hello", "status", "input_capture"} == set(body)
+                    assert set(body) == slim_keys | {"daemon_hello", "raw_status"}, sorted(body)
                 else:
+                    slim_keys = set(body)
                     assert body["capture"]["buffer"]["state"] == "empty" and body["attention"] == []
-                    assert "hello" not in body and "status" not in body
+                    assert body["capture"]["buffer"]["can_save"] is False
+                    assert body["recording_control"] == "human_managed"
+                    assert "daemon_hello" not in body and "raw_status" not in body
             assert status_bytes[0] < status_bytes[1]
             print(f"{version} tools/list={size} B, status={status_bytes[0]} B, verbose={status_bytes[1]} B")
             check_silent_success(call, fixture, outputs_by_tool, rows, version)
@@ -200,7 +226,7 @@ def check_version(cli, flags, fixture, version, rows):
             assert "default_export_dir" in body["info_codes"]
             assert not inputs.is_valid({"bundle_id": str(fixture), "in_time_ns": 1})
             check_payloads(call, request, fixture, outputs_by_tool, version)
-            print(f"{version}: 21 tools, 21 inputSchema + 21 outputSchema (arb://schemas), "
+            print(f"{version}: 10 tools, 10 inputSchema + 10 outputSchema (arb://schemas), "
                   f"silent-success rows and real exports, tools/list {size} bytes")
         finally:
             proc.stdin.close()

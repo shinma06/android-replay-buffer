@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 #[test]
 fn tool_registry_matches_known_tools_with_valid_schemas() {
     let defs = catalog::for_version(ProtocolVersion::default());
-    assert_eq!(defs.len(), 21);
+    assert_eq!(defs.len(), 10);
     let mut names = BTreeSet::new();
     for def in defs {
         let name = def["name"].as_str().expect("tool must have string name");
@@ -31,17 +31,59 @@ fn tool_registry_matches_known_tools_with_valid_schemas() {
     }
 }
 
-/// One `tools/list` frame stays at or below 30,000 bytes on every negotiated version (#586-A).
-/// Output schemas are served separately by `arb://schemas/{tool}`.
+/// The ten non-interfering tools, identical on every version, none destructive (Item #21).
+const TOOLS: [&str; 10] = [
+    "arb_status",
+    "arb_list_bundles",
+    "arb_save",
+    "arb_save_and_inspect",
+    "arb_screenshot",
+    "arb_timeline_overview",
+    "arb_query_logs",
+    "arb_inspect_frames",
+    "arb_export_trim",
+    "arb_export_frame_png",
+];
+
+/// One `tools/list` frame stays at or below 15,000 bytes on every negotiated version and lists
+/// exactly the ten non-interfering tools, all with `destructiveHint: false`. Output schemas are
+/// served separately by `arb://schemas/{tool}`.
 #[test]
 fn tools_list_frame_fits_the_budget_on_every_version() {
+    let expected: BTreeSet<&str> = TOOLS.into_iter().collect();
     for version in ProtocolVersion::ALL {
         let listed = catalog::listed(version);
         let frame = super::rpc_ok(&json!(2), &json!({ "tools": listed }));
         let bytes = frame.to_string().len() + 1;
         eprintln!("tools/list {}: {bytes} bytes", version.as_str());
-        assert!(bytes <= 30_000, "{version:?}: {bytes} bytes");
-        assert_eq!(listed.len(), 21);
+        assert!(bytes <= 15_000, "{version:?}: {bytes} bytes");
+        let names: BTreeSet<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names, expected, "{version:?}");
+        for tool in listed {
+            assert_eq!(
+                tool["annotations"]["destructiveHint"], false,
+                "{}",
+                tool["name"]
+            );
+            for removed in super::boundary::REMOVED_TOOLS {
+                assert!(
+                    !tool.to_string().contains(removed),
+                    "{removed} in {}",
+                    tool["name"]
+                );
+            }
+        }
+        let long: BTreeSet<&str> = TOOLS
+            .into_iter()
+            .filter(|t| catalog::long_running(t))
+            .collect();
+        assert_eq!(
+            long,
+            ["arb_export_trim", "arb_save", "arb_save_and_inspect"]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(listed.len(), 10);
         for (tool, full) in listed.iter().zip(catalog::for_version(version)) {
             assert!(tool.get("outputSchema").is_none(), "{}", tool["name"]);
             let mut expected = full.clone();
@@ -173,7 +215,7 @@ fn round5_discovery_and_resource_cost() {
         .iter()
         .find(|t| t["uriTemplate"].as_str().unwrap().contains("/frame/"))
         .unwrap();
-    for token in ["500 KB", "45 KB", "arb_inspect_frames"] {
+    for token in ["250-350 KB", "65-105 KB", "arb_inspect_frames"] {
         assert!(
             frame["description"].as_str().unwrap().contains(token),
             "{frame}"
@@ -181,13 +223,26 @@ fn round5_discovery_and_resource_cost() {
         assert!(super::SERVER_INSTRUCTIONS.contains(token));
     }
     for token in [
-        "wait_connected:true",
+        "passive Android flight recorder",
+        "never controls the device",
+        "Android Studio, arb-tray or arb-cli",
         "crash_autosave.last_bundle_id",
-        "tasks/get",
-        "tasks/result",
-        "current stdio session",
+        "capture.buffer.can_save",
+        "retained_after_stop",
+        "adb screencap",
+        "ONE composite JPEG",
+        "detail:summary",
+        "params.task:{}",
+        "tasks/get {taskId}",
+        "tasks/result {taskId}",
+        "structuredContent",
     ] {
-        assert!(super::SERVER_INSTRUCTIONS.contains(token));
+        assert!(super::SERVER_INSTRUCTIONS.contains(token), "{token}");
+    }
+    let size = super::SERVER_INSTRUCTIONS.len();
+    assert!((1_200..=1_600).contains(&size), "{size} B");
+    for removed in super::boundary::REMOVED_TOOLS {
+        assert!(!super::SERVER_INSTRUCTIONS.contains(removed), "{removed}");
     }
     for version in ProtocolVersion::ALL {
         for tool in catalog::listed(version)
@@ -203,7 +258,7 @@ fn round5_discovery_and_resource_cost() {
 fn round5_save_summary_reflects_created_directory_and_visible_warnings() {
     let saved =
         json!({"bundle_id":"id","info_codes":["created_dest_dir"],"warnings":["save warning"]});
-    for tool in ["arb_save", "arb_save_logs", "arb_save_and_inspect"] {
+    for tool in ["arb_save", "arb_save_and_inspect"] {
         let body = if tool == "arb_save_and_inspect" {
             json!({"bundle_id":"id","save":saved,"warnings":[]})
         } else {
@@ -291,12 +346,27 @@ fn schema_resources_serve_every_complete_output_schema() {
         let names = complete(&mut srv, "tool", "arb_save").unwrap();
         assert_eq!(
             names["completion"],
-            json!({"values":["arb_save","arb_save_logs","arb_save_and_inspect"],"total":3,"hasMore":false})
+            json!({"values":["arb_save","arb_save_and_inspect"],"total":2,"hasMore":false})
         );
         assert_eq!(
             complete(&mut srv, "tool", "").unwrap()["completion"]["total"],
-            21
+            10
         );
+        // A removed tool's schema names the human-managed surface instead of a bare unknown.
+        for name in super::boundary::REMOVED_TOOLS {
+            let error = srv
+                .resource_request(
+                    "resources/read",
+                    &json!({ "uri": format!("arb://schemas/{name}") }),
+                )
+                .unwrap_err();
+            assert_eq!(error.rpc_code, -32_602, "{name}");
+            assert_eq!(
+                error.message,
+                super::boundary::removed_tool(name).unwrap(),
+                "{name}"
+            );
+        }
         assert!(complete(&mut srv, "bundle_id", "").is_err());
     }
 }
@@ -339,6 +409,11 @@ fn alias_groups() -> Vec<(Vec<String>, Vec<String>)> {
         .map(|g| (strings(g, "tools"), strings(g, "names")))
         .collect();
     assert_eq!(groups.len(), 3);
+    assert!(
+        groups
+            .iter()
+            .all(|(tools, _)| tools.iter().all(|t| TOOLS.contains(&t.as_str())))
+    );
     for g in table["argumentGroups"].as_array().unwrap() {
         if g["aliases"] != true {
             assert_ne!(g["allowEqual"], true, "exclusive groups always conflict");
@@ -626,10 +701,43 @@ fn investigation_parity_table_matches_both_schemas_and_the_projection() {
     let table_filters: BTreeSet<&str> = pairs
         .keys()
         .map(String::as_str)
-        .filter(|k| *k != "max_errors")
+        .filter(|k| !matches!(*k, "max_errors" | "detail"))
         .collect();
+    assert_eq!(pairs["detail"], "detail");
     let forwarded: BTreeSet<&str> = super::project::overview::FILTERS.into_iter().collect();
     assert_eq!(table_filters, forwarded);
+}
+
+/// A mistyped tool name gets the closest listed tool, never one the human surfaces own.
+#[test]
+fn unknown_tool_suggests_only_a_listed_tool() {
+    let mut srv = McpServer::new(unit_paths("unknown-tool"));
+    let mut call = |name: &str| {
+        srv.handle_line(
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}})
+                .to_string(),
+        )
+        .expect("tools/call must respond")["error"]
+            .clone()
+    };
+    for (name, expected) in [
+        ("arb_statsu", json!("arb_status")),
+        ("arb_screenshots", json!("arb_screenshot")),
+        ("arb_capture_starts", Value::Null),
+        ("arb_jobz", Value::Null),
+        ("arb_restore_bundles", Value::Null),
+        ("totally_unrelated", Value::Null),
+    ] {
+        let error = call(name);
+        assert_eq!(error["code"], -32_602, "{name}");
+        assert_eq!(error["data"]["did_you_mean"], expected, "{name}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(name), "{message}");
+        assert!(super::boundary::removed_tool(name).is_none());
+        for removed in super::boundary::REMOVED_TOOLS {
+            assert!(!message.contains(&format!("'{removed}'")), "{message}");
+        }
+    }
 }
 
 #[test]
@@ -801,8 +909,10 @@ fn json_rpc_batch_answers_each_request_and_omits_notifications() {
     let empty = srv.handle_line("[]").expect("empty batch error");
     assert_eq!(empty["error"]["code"], -32600);
 }
+/// An older daemon without `gc_dry_run` still yields a valid status in one shape for both forms,
+/// and a removed tool is refused before any request reaches the daemon.
 #[test]
-fn previous_daemon_reports_safe_gc_capability_and_actual_capture_state() {
+fn previous_daemon_status_has_one_shape_and_removed_tools_never_reach_it() {
     use arb_os::ipc::{
         DEFAULT_MAX_IPC_LINE_BYTES, LocalIpcListener, read_frame_line, write_frame_line,
     };
@@ -816,30 +926,20 @@ fn previous_daemon_reports_safe_gc_capability_and_actual_capture_state() {
     let listener = LocalIpcListener::bind(&endpoint).unwrap();
     let daemon = std::thread::spawn(move || {
         let mut reader = std::io::BufReader::new(listener.accept().unwrap());
-        for (method, result) in [
+        let replies = [
             (
                 "system.hello",
                 json!({"protocol_version":arb_os::rpc::EXPECTED_IPC_PROTOCOL_VERSION}),
             ),
-            ("system.status", json!({})),
-            (
-                "capture.start",
-                json!({"started":true,"serial":"fixture","capture_mode":"video_and_logs"}),
-            ),
-            (
-                "system.status",
-                json!({"capture":{"serial":"fixture","connected":true,"audio_state":"available"}}),
-            ),
-            (
-                "system.hello",
-                json!({"protocol_version":arb_os::rpc::EXPECTED_IPC_PROTOCOL_VERSION}),
-            ),
-        ] {
+            ("system.status", json!({"capture":{"buffer_state":"empty"}})),
+            ("config.get", json!({"config":{"save_window_secs":30}})),
+        ];
+        for (method, result) in replies.iter().cycle().take(6) {
             let line = read_frame_line(&mut reader, DEFAULT_MAX_IPC_LINE_BYTES)
                 .unwrap()
                 .unwrap();
             let req: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(req["method"], method);
+            assert_eq!(req["method"], *method);
             let reply = json!({"jsonrpc":"2.0","id":req["id"],"result":result});
             write_frame_line(
                 reader.get_mut(),
@@ -848,36 +948,40 @@ fn previous_daemon_reports_safe_gc_capability_and_actual_capture_state() {
             )
             .unwrap();
         }
-        reader.get_mut().drain().unwrap();
+        assert!(
+            read_frame_line(&mut reader, DEFAULT_MAX_IPC_LINE_BYTES)
+                .unwrap()
+                .is_none(),
+            "a removed tool must not reach the daemon"
+        );
     });
     let mut mcp = McpServer::new(paths);
     mcp.client = Some(super::RpcClient::connect_endpoint(&endpoint).unwrap());
-    assert_eq!(
-        mcp.tool_status(json!({"verbose":true}).as_object().unwrap())
-            .unwrap()
-            .body["hello"]["gc_dry_run"],
-        false
-    );
-    let capture = mcp
-        .tool_capture_start(&serde_json::Map::new())
+    let slim = mcp.tool_status(&serde_json::Map::new()).unwrap().body;
+    let verbose = mcp
+        .tool_status(json!({"verbose":true}).as_object().unwrap())
         .unwrap()
         .body;
-    assert_eq!(capture["connected"], true);
-    assert_eq!(capture["wait_timed_out"], false);
-    assert_eq!(capture["audio_state"], "available");
-    assert!(capture["audio_cause"].is_null());
-    let schema = catalog::for_version(ProtocolVersion::default())
-        .iter()
-        .find(|t| t["name"] == "arb_capture_start")
-        .unwrap();
-    super::validate::validate(&schema["outputSchema"], &capture, "capture.start").unwrap();
-    let error = mcp
-        .dispatch_tool("arb_gc_bundles", &serde_json::Map::new())
-        .unwrap_err();
-    assert_eq!(
-        error.label, "DAEMON_UNAVAILABLE",
-        "old sockets must only receive the capability probe"
-    );
+    assert_eq!(verbose["daemon_hello"]["gc_dry_run"], false);
+    let keys = |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let mut extended = keys(&slim);
+    extended.extend(["daemon_hello".to_owned(), "raw_status".to_owned()]);
+    assert_eq!(keys(&verbose), extended, "verbose only adds the raw views");
+    for (key, value) in slim.as_object().unwrap() {
+        assert_eq!(&verbose[key], value, "{key}");
+    }
+    assert_eq!(slim["recording_control"], "human_managed");
+    assert_eq!(slim["capture"]["buffer"]["can_save"], false);
+    assert_eq!(slim["config_summary"]["save_window_secs"], 30);
+    for name in super::boundary::REMOVED_TOOLS {
+        let response = mcp.handle_tools_call(&json!(9), &json!({"name":name,"arguments":{}}));
+        assert_eq!(response["error"]["code"], -32_602, "{name}");
+        assert_eq!(
+            response["error"]["message"],
+            super::boundary::removed_tool(name).unwrap()
+        );
+    }
+    drop(mcp);
     daemon.join().unwrap();
 }
 

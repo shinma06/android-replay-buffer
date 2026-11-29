@@ -14,7 +14,7 @@ Sections (each one is reported separately, a crash in one never hides the others
                         plugin.xml metadata, byte-identical host binaries)
   2  launchers          start-arb.sh / start-arb-tray.command / start-arb.ps1
   3  cold-start-ipc     arbd cold start, `status`, `config get` / `config set`, `bundles list`
-  4  mcp                `arb-cli mcp`: initialize, 21 tools, stderr 0 B, real-bundle overview + contact sheet
+  4  mcp                `arb-cli mcp`: initialize, 10 non-interfering tools, stderr 0 B, real-bundle overview + contact sheet
   5  legacy-read-only   schema 3 / schema 4 bundles: every file SHA-256 identical before and after
   6  suite-b            devin_verify_player_matrix.py 17/17 for 1 s GOP and 5 s GOP FHD30 `[47..=647]`
                         mid-GOP trims + open / seek / trim timings
@@ -74,26 +74,30 @@ UNIVERSAL_NATIVE_SLUGS = ("linux-x86_64", "macos-arm64", "windows-x86_64")
 BUNDLE_RE = re.compile(r"^arb-(linux|macos|windows)-([a-z0-9_]+)$")
 EXPECTED_MCP_TOOLS = (
     "arb_status",
-    "arb_devices",
-    "arb_capture_start",
-    "arb_capture_stop",
-    "arb_config_get",
-    "arb_config_update",
-    "arb_save",
-    "arb_screenshot",
-    "arb_jobs",
-    "arb_save_logs",
-    "arb_save_and_inspect",
     "arb_list_bundles",
-    "arb_trash_bundle",
-    "arb_restore_bundle",
-    "arb_gc_bundles",
-    "arb_forget_bundle",
+    "arb_save",
+    "arb_save_and_inspect",
+    "arb_screenshot",
     "arb_timeline_overview",
     "arb_query_logs",
     "arb_inspect_frames",
     "arb_export_trim",
     "arb_export_frame_png",
+)
+# Recording, device, settings, deletion and save-job recovery are human-managed (IDE, arb-tray,
+# arb-cli); MCP answers these names with -32602 so an agent never interferes with the human.
+REMOVED_MCP_TOOLS = (
+    "arb_capture_start",
+    "arb_capture_stop",
+    "arb_config_get",
+    "arb_config_update",
+    "arb_devices",
+    "arb_jobs",
+    "arb_save_logs",
+    "arb_trash_bundle",
+    "arb_restore_bundle",
+    "arb_gc_bundles",
+    "arb_forget_bundle",
 )
 # Same patterns as ide-plugin's ArbBrandingGuardTest: the retired product-version label.
 RETIRED_LABEL_PATTERNS = (
@@ -1028,7 +1032,7 @@ def section_cold_start(report: Report, ctx: dict[str, Any], iso: Isolated) -> No
 # --------------------------------------------------------------------------------------------
 
 def section_mcp(report: Report, ctx: dict[str, Any], iso: Isolated, fixture: Path, meta: dict[str, Any]) -> None:
-    with report.section("mcp", "MCP 21 ツールと実バンドル") as sec:
+    with report.section("mcp", "MCP 10 ツール（非干渉）と実バンドル") as sec:
         cfg_cli = (iso.cli("config", "get").data or {}).get("config", {})
         client = McpClient([iso.bin("arb-cli"), "mcp"], iso.env)
         try:
@@ -1039,11 +1043,14 @@ def section_mcp(report: Report, ctx: dict[str, Any], iso: Isolated, fixture: Pat
             sec.check("notifications/initialized emitted no stray frame", ping.get("id") is not None and not client.stray_frames, client.stray_frames)
             tools = client.request("tools/list", {})["result"]["tools"]
             names = [t["name"] for t in tools]
-            sec.check("tools/list returns exactly the 21 tools", sorted(names) == sorted(EXPECTED_MCP_TOOLS), f"{len(names)} tools: {sorted(set(EXPECTED_MCP_TOOLS) ^ set(names))}")
+            sec.check("tools/list returns exactly the 10 non-interfering tools", sorted(names) == sorted(EXPECTED_MCP_TOOLS), f"{len(names)} tools: {sorted(set(EXPECTED_MCP_TOOLS) ^ set(names))}")
+            sec.check("no MCP tool is destructive", all(t.get("annotations", {}).get("destructiveHint") is False for t in tools), [t["name"] for t in tools if t.get("annotations", {}).get("destructiveHint") is not False])
+            refused = {name: client.call_tool(name, {}).get("error", {}).get("code") for name in REMOVED_MCP_TOOLS}
+            sec.check("removed tools (recording, devices, config, deletion, jobs) answer -32602", all(code == -32602 for code in refused.values()), refused)
             status = client.call_tool("arb_status", {})
             sec.check("arb_status isError=false", status["result"]["isError"] is False)
-            cfg_mcp = tool_text(client.call_tool("arb_config_get", {}))
-            sec.check("CLI and MCP config get are identical", (cfg_mcp.get("config") or cfg_mcp) == cfg_cli, "")
+            summary = tool_text(status).get("config_summary") or {}
+            sec.check("CLI config get and MCP arb_status.config_summary agree", bool(summary) and all(cfg_cli.get(k) == v for k, v in summary.items()), {k: (cfg_cli.get(k), v) for k, v in summary.items() if cfg_cli.get(k) != v})
             overview = tool_text(client.call_tool("arb_timeline_overview", {"bundle_id": str(fixture)}))
             sec.check("timeline_overview on the real bundle: 720 frames, 1920x1080, audio present", overview.get("frame_count") == meta["frame_count"] and overview.get("width") == 1920 and overview.get("height") == 1080 and overview.get("audio_status") == "present", {k: overview.get(k) for k in ("frame_count", "width", "height", "audio_status")})
             taps = overview.get("taps", [])
@@ -1934,7 +1941,7 @@ def self_test() -> int:
 
     # MCP result framing: legacy JSON text versus structuredContent with a concise summary.
     legacy = {"result": {"content": [{"type": "text", "text": "{\"bundle_id\":\"b\"}"}]}}
-    modern = {"result": {"content": [{"type": "text", "text": "Timeline b: 3 frames. See structuredContent."}],
+    modern = {"result": {"content": [{"type": "text", "text": "Timeline b: 3 frames."}],
                          "structuredContent": {"bundle_id": "b"}}}
     doubled = {"result": {"content": [{"type": "text", "text": "{\"bundle_id\":\"b\"}"}],
                           "structuredContent": {"bundle_id": "b"}}}
@@ -1946,8 +1953,8 @@ def self_test() -> int:
     except AssertionError:
         pass
     require("Japanese MCP summary rejected", not concise_summary("保存しました"))
-    require("truncated echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/ab... See structuredContent.", {"path": "/ユーザー/abcdef.png"}))
-    require("echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/a.png. See structuredContent.", {"path": "/ユーザー/a.png"}))
+    require("truncated echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/ab...", {"path": "/ユーザー/abcdef.png"}))
+    require("echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/a.png.", {"path": "/ユーザー/a.png"}))
 
     # pure helpers
     require("normalize_os", normalize_os("Darwin") == "macos" and normalize_os("win32") == "windows" and normalize_os("Linux") == "linux")
@@ -1958,7 +1965,7 @@ def self_test() -> int:
     png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1020, 588) + b"\x08\x06\x00\x00\x00"
     require("png dims", png_dimensions(png) == (1020, 588) and png_dimensions(b"nope") is None)
     require("snapshot diff", diff_snapshots({"a": "1", "b": "2"}, {"a": "1", "b": "3", "c": "4"}) == ["modified: b", "added: c"])
-    require("tool names", len(set(EXPECTED_MCP_TOOLS)) == 21)
+    require("tool names", len(set(EXPECTED_MCP_TOOLS)) == 10 and len(set(REMOVED_MCP_TOOLS)) == 11 and not set(EXPECTED_MCP_TOOLS) & set(REMOVED_MCP_TOOLS))
     require("gesture probes", [p["label"] for p in gesture_probe_points({"gestures": [
         {"kind": "tap", "parent_frame": 20, "in_trim_range": False, "trim_frame": -27, "x": 1, "y": 1},
         {"kind": "tap", "parent_frame": 120, "in_trim_range": True, "trim_frame": 73, "x": 960.0, "y": 540.0},

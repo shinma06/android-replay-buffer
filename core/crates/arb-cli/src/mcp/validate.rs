@@ -350,9 +350,15 @@ fn declares_field(schema: &Value, key: &str, root: &Value) -> bool {
 // Property names are ASCII. Limit edit-distance work to the length of a known
 // name plus two, even for very long untrusted argument names.
 fn suggestion<'a>(unknown: &str, properties: &'a Value) -> Option<&'a str> {
-    properties
-        .as_object()?
-        .keys()
+    closest(unknown, properties.as_object()?.keys().map(String::as_str))
+}
+
+pub(super) fn closest<'a>(
+    unknown: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    names
+        .into_iter()
         .filter_map(|name| {
             let gap = name.len().abs_diff(unknown.len());
             let prefix =
@@ -375,7 +381,7 @@ fn suggestion<'a>(unknown: &str, properties: &'a Value) -> Option<&'a str> {
                 }
                 *row.last()?
             };
-            (distance <= 2 || prefix).then_some((distance, name.as_str()))
+            (distance <= 2 || prefix).then_some((distance, name))
         })
         .min()
         .map(|(_, name)| name)

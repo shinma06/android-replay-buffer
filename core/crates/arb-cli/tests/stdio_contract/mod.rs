@@ -27,8 +27,76 @@ mod arguments;
 #[path = "../../src/mcp/validate.rs"]
 mod validate;
 
-pub(super) fn assert_valid_jobs_response(schema: &Value, body: &Value) {
-    validate::validate(schema, body, "arb_jobs").unwrap();
+/// The ten non-interfering tools on every revision (Item #21).
+const TOOLS: [&str; 10] = [
+    "arb_status",
+    "arb_list_bundles",
+    "arb_save",
+    "arb_save_and_inspect",
+    "arb_screenshot",
+    "arb_timeline_overview",
+    "arb_query_logs",
+    "arb_inspect_frames",
+    "arb_export_trim",
+    "arb_export_frame_png",
+];
+
+/// Tools MCP no longer exposes: recording, devices, settings, deletion and job recovery are
+/// human-managed (Android Studio, arb-tray, arb-cli) so the shared daemon is never contended.
+const REMOVED_TOOLS: [&str; 11] = [
+    "arb_capture_start",
+    "arb_capture_stop",
+    "arb_config_get",
+    "arb_config_update",
+    "arb_devices",
+    "arb_jobs",
+    "arb_save_logs",
+    "arb_trash_bundle",
+    "arb_restore_bundle",
+    "arb_gc_bundles",
+    "arb_forget_bundle",
+];
+
+/// Every removed tool and its schema resource are a `-32602` naming the human-managed surface
+/// or the replacement, never a bare unknown tool.
+fn removed_tools_are_refused(c: &mut Client) {
+    for name in REMOVED_TOOLS {
+        let call = c.request("tools/call", json!({"name":name,"arguments":{}}));
+        let read = c.request(
+            "resources/read",
+            json!({"uri":format!("arb://schemas/{name}")}),
+        );
+        for response in [&call, &read] {
+            assert_eq!(response["error"]["code"], -32602, "{name}: {response}");
+            let message = response["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(name), "{message}");
+            assert!(!has_japanese(message), "{message}");
+            if name == "arb_save_logs" {
+                assert!(message.contains("logs_only: true"), "{message}");
+            } else {
+                assert!(message.contains("human"), "{message}");
+                assert!(message.contains("arb-cli"), "{message}");
+            }
+            if name == "arb_jobs" {
+                assert!(message.contains("arb_status.save.failed_jobs"), "{message}");
+            }
+        }
+    }
+}
+
+/// The JSON-RPC error of a direct daemon call: `(error_code, details)`.
+fn rpc_error(result: Result<Value, arb_os::rpc::RpcClientError>) -> (String, Value) {
+    match result {
+        Err(arb_os::rpc::RpcClientError::Rpc {
+            error_code,
+            details,
+            ..
+        }) => (
+            error_code.unwrap_or_default(),
+            details.unwrap_or(Value::Null),
+        ),
+        other => panic!("expected an RPC error, got {other:?}"),
+    }
 }
 
 /// Japanese script (hiragana, katakana, CJK ideographs) that must not reach MCP surface text.
@@ -456,13 +524,29 @@ fn round4_saved_investigation_and_gc_guidance() {
     let server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
     let mut c = Client::open(&paths);
     c.init(ProtocolVersion::default().as_str());
-    let empty = c.result("tools/call", json!({"name":"arb_save", "arguments":{}}));
-    let error = &empty["structuredContent"];
-    assert_eq!(empty["isError"], true);
-    assert_eq!(error["error_code"], "CAPTURE_NOT_RUNNING");
-    assert_eq!(error["retryable"], false);
-    assert!(error["hint"].as_str().unwrap().contains("arb_list_bundles"));
-    assert!(!has_japanese(&empty.to_string()));
+    // Recording off and nothing retained: both save tools say so and send the agent to the
+    // human or to saved bundles, never to a recording control.
+    let status = c.result("tools/call", json!({"name":"arb_status","arguments":{}}));
+    assert_eq!(
+        status["structuredContent"]["capture"]["buffer"]["state"],
+        "empty"
+    );
+    assert_eq!(
+        status["structuredContent"]["capture"]["buffer"]["can_save"],
+        false
+    );
+    for tool in ["arb_save", "arb_save_and_inspect"] {
+        let empty = c.result("tools/call", json!({"name":tool, "arguments":{}}));
+        let error = &empty["structuredContent"];
+        assert_eq!(empty["isError"], true, "{tool}");
+        assert_eq!(error["error_code"], "CAPTURE_NOT_RUNNING", "{tool}");
+        assert_eq!(error["retryable"], false);
+        let hint = error["hint"].as_str().unwrap();
+        assert!(hint.contains("arb_list_bundles"), "{hint}");
+        assert!(hint.contains("Ask the human to enable recording"), "{hint}");
+        assert!(!hint.contains("arb_capture_start"), "{hint}");
+        assert!(!has_japanese(&empty.to_string()));
+    }
     server
         .ingest_device_source_with_mode(
             &mut FaultScenario::NormalFhd30.build(),
@@ -479,10 +563,26 @@ fn round4_saved_investigation_and_gc_guidance() {
         json!({"dest_dir":dest,"drain_timeout_ms":0,"package":"com.example.demo"}),
     );
     let id = saved["save"]["bundle_id"].as_str().unwrap();
-    let second = call(
-        &mut c,
-        "arb_save_logs",
-        json!({"dest_dir":dest,"drain_timeout_ms":0}),
+    assert_eq!(saved["save"]["window_anchor"], "live_now", "{saved}");
+    // The human stops recording (IDE / arb-tray / arb-cli use this RPC); the agent's next save
+    // ends at the stopped buffer tail instead of failing.
+    let mut rpc = RpcClient::connect_endpoint(&paths.ipc_endpoint()).unwrap();
+    rpc.call("capture.stop", json!({})).unwrap();
+    let status = call(&mut c, "arb_status", json!({}));
+    assert_eq!(status["capture"]["buffer"]["state"], "retained_after_stop");
+    assert_eq!(status["capture"]["buffer"]["can_save"], true);
+    let second_result = c.result(
+        "tools/call",
+        json!({"name":"arb_save","arguments":{"dest_dir":dest,"drain_timeout_ms":0,"logs_only":true}}),
+    );
+    let second = second_result["structuredContent"].clone();
+    assert_eq!(second["window_anchor"], "retained_buffer_end", "{second}");
+    // The age is published when the host clock knows it.
+    assert!(
+        second
+            .get("retained_buffer_age_ms")
+            .is_none_or(Value::is_u64),
+        "{second}"
     );
     for save in [&saved["save"], &second] {
         assert_eq!(save["storage_scope"], "unmanaged");
@@ -493,13 +593,21 @@ fn round4_saved_investigation_and_gc_guidance() {
                 .contains(&json!("not_gc_managed"))
         );
     }
-    let jobs = call(
-        &mut c,
-        "arb_jobs",
-        json!({"action":"list","state":"failed_retryable"}),
+    let summary = second_result["content"][0]["text"].as_str().unwrap();
+    assert!(summary.contains("anchor=retained_buffer_end"), "{summary}");
+    assert!(
+        summary.contains("storage=unmanaged (not_gc_managed)"),
+        "{summary}"
     );
-    call(&mut c, "arb_trash_bundle", json!({"bundle_id":id}));
-    let gc = call(&mut c, "arb_gc_bundles", json!({"ignore_grace":true}));
+    assert!(!summary.contains("structuredContent"), "{summary}");
+    // Job recovery, trash and GC are the human's: the same daemon RPC the IDE and arb-cli use.
+    let jobs = rpc
+        .call("save.list_jobs", json!({"state":"failed_retryable"}))
+        .unwrap();
+    rpc.call("bundle.trash", json!({"bundle_id":id})).unwrap();
+    let gc = rpc
+        .call("bundle.gc", json!({"ignore_grace":true,"dry_run":true}))
+        .unwrap();
     let feedback: Value = serde_json::from_str(include_str!(
         "../../../../../docs/specs/ui-feedback-contract-table.json"
     ))
@@ -709,7 +817,37 @@ fn registry(c: &mut Client) {
             version >= ProtocolVersion::V2025_11_25.as_str()
         );
         let tools = c.result("tools/list", json!({}));
-        assert_eq!(tools["tools"].as_array().unwrap().len(), 21);
+        let names: BTreeSet<&str> = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, TOOLS.into_iter().collect(), "{version}");
+        for tool in tools["tools"].as_array().unwrap() {
+            assert_eq!(tool["annotations"]["destructiveHint"], false, "{tool}");
+        }
+        let screenshot = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "arb_screenshot")
+            .unwrap();
+        assert!(
+            screenshot["inputSchema"]["properties"]
+                .get("serial")
+                .is_none()
+        );
+        let description = screenshot["description"].as_str().unwrap();
+        for word in [
+            "adb screencap",
+            "~67 ms",
+            "zero device load",
+            "fallback_reason",
+        ] {
+            assert!(description.contains(word), "{description}");
+        }
+        removed_tools_are_refused(c);
         for (name, flag) in [
             ("arb_export_trim", "trash_original"),
             ("arb_screenshot", "overwrite"),
@@ -766,7 +904,6 @@ fn registry(c: &mut Client) {
                 "output_path" => json!("out.png"),
                 "frame_index" => json!(0),
                 "mode" => json!("single"),
-                "action" => json!("list"),
                 _ => panic!("unexpected required {name}.{k}"),
             };
         }
@@ -884,7 +1021,26 @@ fn resources_and_prompts(c: &mut Client, id: &str) {
         }
     }
     let prompts = c.result("prompts/list", json!({}));
-    assert_eq!(prompts["prompts"].as_array().unwrap().len(), 3);
+    let names: Vec<_> = prompts["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "investigate_crash",
+            "triage_recent_bug",
+            "export_evidence_clip"
+        ]
+    );
+    for name in ["safe_cleanup_review", "absent"] {
+        let reply = c.request("prompts/get", json!({ "name": name }));
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("export_evidence_clip"), "{message}");
+    }
     for p in prompts["prompts"].as_array().unwrap() {
         assert!(
             c.result("prompts/get", json!({"name":p["name"]}))["messages"][0]["content"]["text"]
@@ -903,22 +1059,44 @@ fn resources_and_prompts(c: &mut Client, id: &str) {
             "arb_save_and_inspect({\"duration_secs\":15})",
         ),
         (
-            "safe_cleanup_review",
-            json!({"ignore_grace":"true"}),
-            "\"ignore_grace\":true",
+            "export_evidence_clip",
+            json!({"bundle_id":"fixture","goal":"show the failed login"}),
+            "\"mode\":\"contact_sheet\"",
         ),
+        (
+            "export_evidence_clip",
+            json!({}),
+            "crash_autosave.last_bundle_id",
+        ),
+        ("investigate_crash", json!({}), "capture.buffer.can_save"),
     ] {
         let prompt = c.result("prompts/get", json!({"name":name,"arguments":args}));
         let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
         assert!(text.contains(expected), "{text}");
         if name == "triage_recent_bug" {
             assert!(text.contains("\"keyword\":\"DOGFOOD_ERR_001\""));
+            assert!(text.contains("crash_autosave.last_bundle_id"), "{text}");
+            assert!(text.contains("can_save"), "{text}");
+        }
+        if name == "export_evidence_clip" {
+            for word in [
+                "arb_timeline_overview",
+                "arb_export_trim",
+                "burn_taps",
+                "arb_export_frame_png",
+            ] {
+                assert!(text.contains(word), "{text}");
+            }
+        }
+        for removed in REMOVED_TOOLS {
+            assert!(!text.contains(removed), "{name}: {text}");
         }
         assert!(!has_japanese(text), "{text}");
     }
     for reference in [
         json!({"type":"ref/resource","uri":"arb://bundles/{bundle_id}/manifest"}),
         json!({"type":"ref/prompt","name":"investigate_crash"}),
+        json!({"type":"ref/prompt","name":"export_evidence_clip"}),
     ] {
         let r = c.result(
             "completion/complete",
@@ -1024,9 +1202,8 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     let mut c = Client::open(&paths);
     registry(&mut c);
     let target = json!({"bundle_id":id});
-    let listed = c.tool("arb_jobs", json!({"action":"list"}));
-    assert!(listed["jobs"].is_array());
     let status = c.tool("arb_status", json!({}));
+    assert_eq!(status["recording_control"], "human_managed");
     assert_eq!(
         status["capture"].get("configured_device_serial"),
         Some(&Value::Null)
@@ -1037,32 +1214,51 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     assert_eq!(status["device_clock_offset"]["reason"], "not_connected");
     let verbose = c.tool("arb_status", json!({"verbose":true}));
     assert_eq!(
-        verbose["status"]["device_clock_offset"],
+        verbose["raw_status"]["device_clock_offset"],
         status["device_clock_offset"]
     );
-    for name in ["arb_devices", "arb_config_get", "arb_list_bundles"] {
-        c.tool(name, json!({}));
+    // One top-level shape: verbose only adds the raw daemon views.
+    let keys = |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let mut extended = keys(&status);
+    extended.extend(["daemon_hello".to_owned(), "raw_status".to_owned()]);
+    assert_eq!(keys(&verbose), extended);
+    for key in [
+        "recording_control",
+        "capture",
+        "config_summary",
+        "save",
+        "crash_autosave",
+    ] {
+        assert_eq!(verbose[key], status[key], "{key}");
     }
-    c.tool("arb_config_update", json!({"save_window_secs":10}));
-    let cap = c.tool(
-        "arb_capture_start",
-        json!({"wait_connected":true,"wait_timeout_ms":1000,"capture_mode":"logs_only"}),
-    );
-    assert!(cap["connected"].is_boolean());
+    c.tool("arb_list_bundles", json!({}));
+    // The human changes settings and recording through the daemon RPC the IDE and arb-cli use;
+    // arb_status reads them back read-only.
+    rpc.call("config.update", json!({"save_window_secs":10}))
+        .unwrap();
+    let config = rpc.call("config.get", json!({})).unwrap()["config"].clone();
+    let summary = c.tool("arb_status", json!({}))["config_summary"].clone();
+    for (key, value) in summary.as_object().unwrap() {
+        assert_eq!(&config[key], value, "{key}");
+    }
+    assert_eq!(summary["save_window_secs"], 10);
+    let cap = rpc
+        .call(
+            "capture.start",
+            json!({"wait_connected":true,"wait_timeout_ms":1000,"capture_mode":"logs_only"}),
+        )
+        .unwrap();
     assert_eq!(cap["serial_source"], "auto");
     assert!(cap["config_changed"].is_object());
-    let stopped = c.tool("arb_capture_stop", json!({}));
+    let stopped = rpc.call("capture.stop", json!({})).unwrap();
     assert_eq!(
         stopped["config_changed"]["capture_enabled"],
         json!([true, false])
     );
-    for (name, logs_only) in [
-        ("arb_save", false),
-        ("arb_save", true),
-        ("arb_save_logs", true),
-    ] {
+    for logs_only in [false, true] {
+        let name = "arb_save";
         let mut args = json!({"window_secs":5,"note":"調査記録"});
-        if name == "arb_save" && logs_only {
+        if logs_only {
             args["logs_only"] = json!(true);
         }
         let r = c.result("tools/call", json!({"name":name,"arguments":args}));
@@ -1120,7 +1316,9 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         build_minimal_valid_png(10, 20),
     )
     .unwrap();
-    fs::write(adb_dir.join("devices"), "contract-device\tdevice\n").unwrap();
+    // S1: no serial over MCP. The screenshot follows the last recording device, so the human's
+    // device is the one online.
+    fs::write(adb_dir.join("devices"), "mock-normal-fhd30\tdevice\n").unwrap();
     // #586-B: every version saves without an inline PNG unless asked, and returns `path`,
     // `file_uri` and `resource_links` for `resources/read`.
     for (version, inline, expected) in [
@@ -1135,7 +1333,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         c.init(version);
         c.load_schemas();
         let out = root.path().join(format!("shot-{version}-{expected}.png"));
-        let mut args = json!({"serial":"contract-device","output_path":out});
+        let mut args = json!({"output_path":out});
         if inline == Some(true) {
             args["source"] = json!("screencap");
         }
@@ -1148,7 +1346,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         );
         let unavailable = c.result(
             "tools/call",
-            json!({"name":"arb_screenshot","arguments":{"serial":"unrecorded","source":"capture"}}),
+            json!({"name":"arb_screenshot","arguments":{"source":"capture"}}),
         );
         let failure: Value = tool_body(&unavailable);
         assert_eq!(failure["error_code"], "INVALID_PARAMS");
@@ -1210,7 +1408,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     c.init(ProtocolVersion::V2025_11_25.as_str());
     let shot = c.tool(
         "arb_screenshot",
-        json!({"serial":"contract-device","output_dir":root.path().join("shots"),"time_zone":"host"}),
+        json!({"output_dir":root.path().join("shots"),"time_zone":"host"}),
     );
     assert_local_time(&shot["captured_at_local"]);
     // #591: the UTC capture time is always present, whatever `time_zone` is.
@@ -1219,7 +1417,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     fs::remove_file(adb_dir.join("devices")).unwrap();
     let offline = c.result(
         "tools/call",
-        json!({"name":"arb_screenshot","arguments":{"serial":"absent-device"}}),
+        json!({"name":"arb_screenshot","arguments":{}}),
     );
     let error = &offline["structuredContent"];
     assert_eq!(error["error_code"], "DEVICE_NOT_FOUND");
@@ -1227,19 +1425,15 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
     assert!(error["message"].as_str().unwrap().contains("evice"));
     assert!(error["hint"].as_str().unwrap().contains("Connect"));
     assert!(!has_japanese(&offline.to_string()), "{offline}");
-    // #583: an absent explicit serial fails the start and leaves config.json untouched.
-    let before = c.tool("arb_config_get", json!({}))["config"].clone();
-    let start = c.result(
-        "tools/call",
-        json!({"name":"arb_capture_start","arguments":{"serial":"1.2.3.4:5555"}}),
-    );
-    assert_eq!(start["isError"], true, "{start}");
-    let error = &start["structuredContent"];
-    assert_eq!(error["error_code"], "DEVICE_NOT_FOUND", "{start}");
-    assert_eq!(error["details"]["serial"], "1.2.3.4:5555");
-    assert_eq!(error["details"]["config_changed"], json!({}));
-    assert!(error["hint"].as_str().unwrap().contains("arb_devices"));
-    assert_eq!(c.tool("arb_config_get", json!({}))["config"], before);
+    assert!(!error["hint"].as_str().unwrap().contains("arb_devices"));
+    // #583 (human surface): an absent explicit serial fails the start and leaves config.json
+    // untouched; arb_status reads the same settings back.
+    let before = rpc.call("config.get", json!({})).unwrap()["config"].clone();
+    let (code, details) = rpc_error(rpc.call("capture.start", json!({"serial":"1.2.3.4:5555"})));
+    assert_eq!(code, "DEVICE_NOT_FOUND");
+    assert_eq!(details["serial"], "1.2.3.4:5555");
+    assert_eq!(details["config_changed"], json!({}));
+    assert_eq!(rpc.call("config.get", json!({})).unwrap()["config"], before);
     let overview = c.tool("arb_timeline_overview", target.clone());
     assert!(overview["logcat_completeness"].is_object());
     assert_eq!(overview["noise_candidates"], json!([]));
@@ -1270,6 +1464,12 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         payload_slimming(&mut c, id, version);
         let dest = root.path().join(format!("external-{version}"));
         assert!(!dest.exists());
+        // Both detail levels keep exact parity between the two investigation tools.
+        let detail = if version >= ProtocolVersion::V2025_06_18.as_str() {
+            "summary"
+        } else {
+            "full"
+        };
         for (tool, args) in [
             (
                 "arb_inspect_frames",
@@ -1277,7 +1477,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             ),
             (
                 "arb_save_and_inspect",
-                json!({"dest_dir":dest,"drain_timeout_ms":0,"logs_only":version<ProtocolVersion::V2025_06_18.as_str(),"memo":"調査","exclude_tags":["VendorHal"],"max_errors":5}),
+                json!({"dest_dir":dest,"drain_timeout_ms":0,"logs_only":version<ProtocolVersion::V2025_06_18.as_str(),"memo":"調査","exclude_tags":["VendorHal"],"max_errors":5,"detail":detail}),
             ),
         ] {
             let result = c.result("tools/call", json!({"name":tool,"arguments":args}));
@@ -1310,7 +1510,9 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                         .unwrap()
                         .contains(&json!("created_dest_dir"))
                 );
-                let completed = c.tool("arb_jobs", json!({"action":"list","state":"completed"}));
+                let completed = rpc
+                    .call("save.list_jobs", json!({"state":"completed"}))
+                    .unwrap();
                 assert_ne!(completed["jobs"].as_array().unwrap().len(), 0);
                 assert!(
                     completed["jobs"]
@@ -1319,10 +1521,9 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                         .iter()
                         .all(|j| j["state"] == "completed")
                 );
-                let failed = c.tool(
-                    "arb_jobs",
-                    json!({"action":"list","state":"failed_retryable"}),
-                );
+                let failed = rpc
+                    .call("save.list_jobs", json!({"state":"failed_retryable"}))
+                    .unwrap();
                 assert!(
                     failed["jobs"]
                         .as_array()
@@ -1333,11 +1534,13 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                 let path = Path::new(checked["save"]["bundle_path"].as_str().unwrap());
                 assert!(path.is_dir() && path.starts_with(public_path(&dest)));
                 assert_eq!(checked["save"]["note"], "調査");
+                assert_eq!(checked["detail_applied"], detail);
+                assert_eq!(checked["summary_truncation"].is_null(), detail == "full");
                 same_errors_as_overview(
                     &mut c,
                     &mut rpc,
                     &checked,
-                    &json!({"exclude_tags":["VendorHal"]}),
+                    &json!({"exclude_tags":["VendorHal"],"detail":detail}),
                     5,
                 );
             } else {
@@ -1345,13 +1548,48 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             }
         }
     }
-    c.tool(
+    let clip = c.tool(
         "arb_export_trim",
         json!({"bundle_id":id,"full_range":true,"output_path":root.path().join("clip.mp4")}),
     );
-    c.tool(
+    let bundle_cut = c.tool(
         "arb_export_trim",
         json!({"bundle_id":id,"format":"bundle","in_frame_index":0,"out_frame_index":4}),
+    );
+    // The daemon's frame accounting passes through, and MCP adds its code without dropping any.
+    for (body, method, params) in [
+        (
+            &clip,
+            "export.share_mp4",
+            json!({"bundle_id":id,"output_path":root.path().join("raw-clip.mp4")}),
+        ),
+        (
+            &bundle_cut,
+            "export.trim",
+            json!({"bundle_id_or_path":id,"in_frame_index":0,"out_frame_index":4,"include_share_mp4":true}),
+        ),
+    ] {
+        let raw = rpc.call(method, params).unwrap();
+        for key in [
+            "encoding_mode",
+            "source_frame_count",
+            "exported_frame_count",
+            "frame_count_note",
+        ] {
+            assert_eq!(body.get(key), raw.get(key), "{method} {key}");
+        }
+        for code in raw["info_codes"].as_array().into_iter().flatten() {
+            assert!(
+                body["info_codes"].as_array().unwrap().contains(code),
+                "{method}: {code}"
+            );
+        }
+    }
+    assert!(
+        bundle_cut["info_codes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("default_export_dir"))
     );
     c.tool(
         "arb_export_frame_png",
@@ -1404,49 +1642,44 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         );
     }
     resources_and_prompts(&mut c, id);
-    let mut verbose_target = target.clone();
-    verbose_target["verbose"] = json!(true);
-    let trashed = c.tool("arb_trash_bundle", verbose_target.clone());
+    // Trash, restore, GC and forget are the human's (IDE / arb-cli) on the same daemon.
+    let trashed = rpc.call("bundle.trash", target.clone()).unwrap();
     assert_eq!(trashed["frame_count"], 18);
-    assert!(trashed.get("created_utc").is_none());
-    let duplicate = c.result(
-        "tools/call",
-        json!({"name":"arb_trash_bundle","arguments":target}),
+    let (code, _) = rpc_error(rpc.call("bundle.trash", target.clone()));
+    assert_eq!(code, "ALREADY_TRASHED");
+    rpc.call("config.update", json!({"gc_grace_secs":0}))
+        .unwrap();
+    let preview = rpc.call("bundle.gc", json!({"dry_run":true})).unwrap();
+    assert!(
+        preview["preview"]["candidate_bundle_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id))
     );
-    assert_eq!(
-        duplicate["structuredContent"]["error_code"],
-        "ALREADY_TRASHED"
-    );
-    assert_eq!(duplicate["structuredContent"]["retryable"], false);
-    c.tool("arb_config_update", json!({"gc_grace_secs":0}));
+    assert!(path.is_dir());
     for version in ProtocolVersion::ALL {
         c.init(version.as_str());
         c.load_schemas();
-        let preview = c.tool("arb_gc_bundles", json!({}));
-        assert_eq!(preview["dry_run"], true);
+        // The agent still sees the trashed bundle in the catalog, read-only.
+        let listed = c.tool("arb_list_bundles", json!({"state":"trashed","limit":200}));
         assert!(
-            preview["preview"]["candidate_bundle_ids"]
+            listed["bundles"]
                 .as_array()
                 .unwrap()
-                .contains(&json!(id))
+                .iter()
+                .any(|b| b["bundle_id"] == id)
         );
-        assert!(preview["hint"].as_str().unwrap().contains("dry_run: false"));
+        removed_tools_are_refused(&mut c);
         assert!(path.is_dir());
     }
     c.init(ProtocolVersion::V2025_11_25.as_str());
     c.load_schemas();
-    let restored = c.tool("arb_restore_bundle", verbose_target);
+    let restored = rpc.call("bundle.restore", target.clone()).unwrap();
     assert_eq!(restored["frame_count"], trashed["frame_count"]);
-    let duplicate = c.result(
-        "tools/call",
-        json!({"name":"arb_restore_bundle","arguments":target}),
-    );
-    assert_eq!(
-        duplicate["structuredContent"]["error_code"],
-        "ALREADY_ACTIVE"
-    );
-    c.tool("arb_forget_bundle", target.clone());
-    c.tool("arb_trash_bundle", target);
+    let (code, _) = rpc_error(rpc.call("bundle.restore", target.clone()));
+    assert_eq!(code, "ALREADY_ACTIVE");
+    rpc.call("bundle.forget", target.clone()).unwrap();
+    rpc.call("bundle.trash", target).unwrap();
     let cli_gc = |extra: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_arb-cli"))
             .arg("--data-dir")
@@ -1559,23 +1792,46 @@ fn tasks(c: &mut Client) {
         c.request("tasks/get", json!({"taskId":tiny["task"]["taskId"]}))["error"]["code"],
         -32602
     );
-    let dir = std::path::PathBuf::from(std::env::var_os("FAKE_DEVICE_STATE").unwrap());
-    fs::write(dir.join("block"), []).unwrap();
+    // Exactly the three long-running tools accept `task`; the rest are refused.
+    for name in TOOLS {
+        let long = matches!(
+            name,
+            "arb_save" | "arb_save_and_inspect" | "arb_export_trim"
+        );
+        let schema = &c.schemas[name];
+        assert_eq!(
+            schema["execution"]["taskSupport"] == "optional",
+            long,
+            "{name}"
+        );
+        if !long {
+            let refused = c.request("tools/call", json!({"name":name,"arguments":{},"task":{}}));
+            assert_eq!(refused["error"]["code"], -32602, "{name}");
+        }
+    }
+    // A cancel either wins the race (the waiter gets CANCELLED) or finds the task already
+    // settled (-32602); the deterministic cancellation is covered by the unit tests.
     let task = c.result(
         "tools/call",
-        json!({"name":"arb_capture_start","arguments":{"wait_connected":true},"task":{}}),
+        json!({"name":"arb_save","arguments":{"logs_only":true},"task":{}}),
     )["task"]
         .clone();
     let params = json!({"taskId":task["taskId"]});
     let waiter = c.send("tasks/result", params.clone());
-    let result = c.result("tasks/cancel", params.clone());
-    fs::remove_file(dir.join("block")).unwrap();
-    assert_eq!(result["status"], "cancelled");
-    assert_eq!(
-        c.recv(waiter)["result"]["structuredContent"]["error_code"],
-        "CANCELLED"
-    );
-    assert_eq!(c.result("tasks/get", params)["status"], "cancelled");
+    let cancel = c.request("tasks/cancel", params.clone());
+    let settled = c.recv(waiter);
+    if cancel.get("error").is_none() {
+        assert_eq!(cancel["result"]["status"], "cancelled");
+        assert_eq!(
+            settled["result"]["structuredContent"]["error_code"],
+            "CANCELLED"
+        );
+        assert_eq!(c.result("tasks/get", params)["status"], "cancelled");
+    } else {
+        assert_eq!(cancel["error"]["code"], -32602);
+        assert_eq!(settled["result"]["isError"], false, "{settled}");
+        assert_eq!(c.result("tasks/get", params)["status"], "completed");
+    }
 }
 
 /// `time_zone: "host"` adds RFC 3339 local time with an explicit numeric offset.
@@ -1670,6 +1926,8 @@ fn noise_and_local_time(c: &mut Client, work: &Path, paths: &ArbPaths) {
     assert_eq!(excluded["total_error_logs"], 12);
     assert_eq!(excluded["noise_candidates"], json!([]));
     assert_eq!(excluded["crashes"], all["crashes"]);
+    assert_eq!(all["suggested_exclude_tags"], json!(["VendorHal"]));
+    assert_eq!(excluded["suggested_exclude_tags"], json!([]));
     let rows = c.tool(
         "arb_query_logs",
         json!({"bundle_id":bundle,"tag":"VendorHal","time_zone":"host"}),
@@ -1677,6 +1935,10 @@ fn noise_and_local_time(c: &mut Client, work: &Path, paths: &ArbPaths) {
     assert_eq!(
         rows["returned_count"], 12,
         "query_logs is never filtered by suggestions"
+    );
+    assert!(
+        rows.get("applied_exclude_tags").is_none(),
+        "off by default (#574)"
     );
     assert_eq!(rows["fields"], "compact");
     assert_eq!(rows["boot_id"], "boot-mcp");
@@ -1736,6 +1998,51 @@ fn noise_and_local_time(c: &mut Client, work: &Path, paths: &ArbPaths) {
             unfiltered["total_matched"], all["total_error_logs"],
             "{version:?}"
         );
+        // Opt-in noise exclusion applies exactly the candidates and says so. AudioHal repeats
+        // too, but its tag has an F row, so it is never a candidate: no Fatal row is hidden.
+        let quiet = c.tool(
+            "arb_query_logs",
+            json!({"bundle_id":bundle,"min_level":"E","bucket":"main","exclude_noise_candidates":true}),
+        );
+        assert_eq!(
+            quiet["applied_exclude_tags"],
+            json!(["VendorHal"]),
+            "{version:?}"
+        );
+        assert_eq!(seqs(&quiet), seqs(&raw), "{version:?}");
+        let fatal = |page: &Value| {
+            page["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["level"] == "F")
+                .count()
+        };
+        assert_eq!(fatal(&quiet), fatal(&unfiltered));
+        assert!(fatal(&quiet) >= 1);
+        // Caller tags stay first and are merged without duplicates (case-insensitive).
+        let merged = c.tool(
+            "arb_query_logs",
+            json!({"bundle_id":bundle,"min_level":"E","exclude_tags":["MyApp","vendorhal"],"exclude_noise_candidates":true}),
+        );
+        assert_eq!(
+            merged["applied_exclude_tags"],
+            json!(["MyApp", "vendorhal"])
+        );
+        let off = c.tool(
+            "arb_query_logs",
+            json!({"bundle_id":bundle,"min_level":"E","exclude_noise_candidates":false}),
+        );
+        assert_eq!(off["total_matched"], all["total_error_logs"]);
+        assert!(off.get("applied_exclude_tags").is_none());
+        // Crashes come from the overview, which exclusion never touches.
+        let summary = c.tool(
+            "arb_timeline_overview",
+            json!({"bundle_id":bundle,"detail":"summary"}),
+        );
+        assert_eq!(summary["crashes"], all["crashes"]);
+        assert_eq!(summary["noise_candidates"], all["noise_candidates"]);
+        assert_eq!(summary["detail_applied"], "summary");
     }
     c.init(ProtocolVersion::V2025_11_25.as_str());
     let listed = c.tool("arb_list_bundles", json!({"time_zone":"host"}));
@@ -2075,8 +2382,8 @@ fn seqs(page: &Value) -> Vec<u64> {
 }
 
 /// #586-D〜G on every version: the logs resource is the `arb_query_logs` page for its query
-/// variables, the bundle list pages by a stable cursor without `created_utc`, trash/restore are
-/// four fields unless verbose, and inline frames are JPEG tiles unless `image_format: "png"`.
+/// variables (including opt-in noise exclusion), the bundle list pages by a stable cursor without
+/// `created_utc`, and inline frames are JPEG tiles unless `image_format: "png"`.
 fn payload_slimming(c: &mut Client, id: &str, version: &str) {
     // D: the plain URI is the default compact page; query variables page and filter it.
     let base = format!("arb://bundles/{id}/logs");
@@ -2126,6 +2433,7 @@ fn payload_slimming(c: &mut Client, id: &str, version: &str) {
         "unknown=1",
         "limit=1&limit=2",
         "cursor=abc",
+        "exclude_noise_candidates=1",
         "package=%FF",
         "package=com.example%ZZ",
     ] {
@@ -2144,7 +2452,7 @@ fn payload_slimming(c: &mut Client, id: &str, version: &str) {
             .unwrap()
             .iter()
             .any(|t| t["uriTemplate"]
-                == "arb://bundles/{bundle_id}/logs{?min_level,package,cursor,limit}")
+                == "arb://bundles/{bundle_id}/logs{?min_level,package,cursor,limit,exclude_noise_candidates}")
     );
 
     // E: newest-first pages with a stable cursor; `created_utc` is gone on every version.
@@ -2211,28 +2519,27 @@ fn payload_slimming(c: &mut Client, id: &str, version: &str) {
         );
     }
 
-    // F: four fields by default, the whole catalog row with `verbose: true`.
-    let light = c.tool("arb_trash_bundle", json!({"bundle_id":id}));
-    let keys: BTreeSet<_> = light.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(
-        keys,
-        ["bundle_id", "disk_state", "state", "trashed_at_utc"]
-            .map(String::from)
-            .into_iter()
-            .collect()
-    );
-    assert_eq!(light["state"], "trashed");
-    assert!(light["trashed_at_utc"].is_string());
-    let full = c.tool("arb_restore_bundle", json!({"bundle_id":id,"verbose":true}));
-    assert_eq!(full["state"], "active");
-    assert_eq!(full["frame_count"], 18);
-    assert!(full.get("created_utc").is_none());
-    let full_trash = c.tool("arb_trash_bundle", json!({"bundle_id":id,"verbose":true}));
-    let light_restore = c.tool("arb_restore_bundle", json!({"bundle_id":id}));
-    assert_eq!(light_restore["state"], "active");
-    assert_eq!(light_restore["trashed_at_utc"], Value::Null);
-    let (light_len, full_len) = (light.to_string().len(), full_trash.to_string().len());
-    assert!(light_len * 2 < full_len, "{light_len} vs {full_len}");
+    // The logs resource accepts the same opt-in noise exclusion as the tool.
+    for flag in [true, false] {
+        let (resource, _) = read_json(
+            c,
+            &format!("{base}?min_level=E&limit=500&exclude_noise_candidates={flag}"),
+        );
+        let tool = c.tool(
+            "arb_query_logs",
+            json!({"bundle_id":id,"min_level":"E","limit":500,"exclude_noise_candidates":flag}),
+        );
+        assert_eq!(seqs(&resource), seqs(&tool), "{version} {flag}");
+        assert_eq!(
+            resource.get("applied_exclude_tags"),
+            tool.get("applied_exclude_tags"),
+            "{version} {flag}"
+        );
+    }
+    let (paged, _) = read_json(c, &format!("{base}?limit=1&exclude_noise_candidates=true"));
+    if let Some(next) = paged["next_uri"].as_str() {
+        assert!(next.contains("exclude_noise_candidates=true"), "{next}");
+    }
 
     // G: JPEG tiles by default, the lossless PNG on request; the body shape is the same.
     for mode in [
@@ -2583,12 +2890,23 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
         assert_english_surface(&init, "initialize");
         let instructions = init["instructions"].as_str().unwrap();
         assert!(
-            (900..=1_200).contains(&instructions.len()),
+            (1_200..=1_600).contains(&instructions.len()),
             "{}",
             instructions.len()
         );
         let tools = c.result("tools/list", json!({}));
         assert_english_surface(&tools, "tools/list");
+        // No surface text sends an agent to a tool that MCP no longer exposes.
+        let prompts = c.result("prompts/list", json!({}));
+        for removed in REMOVED_TOOLS {
+            for (what, text) in [
+                ("instructions", instructions.to_owned()),
+                ("tools/list", tools.to_string()),
+                ("prompts/list", prompts.to_string()),
+            ] {
+                assert!(!text.contains(removed), "{removed} in {what}");
+            }
+        }
         for tool in tools["tools"].as_array().unwrap() {
             let uri = format!("arb://schemas/{}", tool["name"].as_str().unwrap());
             let schema = c.result("resources/read", json!({ "uri": uri }));
@@ -2614,10 +2932,14 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
                 "triage_recent_bug",
                 json!({"duration_secs":"30","keyword":"boom"}),
             ),
-            ("safe_cleanup_review", json!({"ignore_grace":"true"})),
+            ("export_evidence_clip", json!({"goal":"login failure"})),
+            ("triage_recent_bug", json!({})),
         ] {
             let prompt = c.result("prompts/get", json!({"name":name,"arguments":args}));
             assert_english_surface(&prompt, name);
+            for removed in REMOVED_TOOLS {
+                assert!(!prompt.to_string().contains(removed), "{name}: {removed}");
+            }
         }
         // Protocol and resource errors.
         for (method, params) in [
@@ -2627,7 +2949,17 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
                 json!({"uri":"arb://bundles/absent/frame/x"}),
             ),
             ("resources/read", json!({"uri":"arb://schemas/absent"})),
+            (
+                "resources/read",
+                json!({"uri":"arb://schemas/arb_gc_bundles"}),
+            ),
             ("tools/call", json!({"name":"arb_status","task":{}})),
+            (
+                "tools/call",
+                json!({"name":"arb_capture_start","arguments":{}}),
+            ),
+            ("tools/call", json!({"name":"arb_jobs","arguments":{}})),
+            ("prompts/get", json!({"name":"safe_cleanup_review"})),
         ] {
             let response = c.request(method, params);
             assert_english_surface(&response, method);
@@ -2648,15 +2980,18 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
                 "arb_timeline_overview",
                 json!({"bundle_id":"absent-bundle"}),
             ),
-            ("arb_restore_bundle", json!({"bundle_id":"absent-bundle"})),
-            ("arb_jobs", json!({"action":"retry","job_id":"absent-job"})),
             ("arb_screenshot", json!({"serial":"absent-device"})),
-            ("arb_capture_start", json!({"serial":"absent-device"})),
         ] {
             let r = c.result("tools/call", json!({"name":tool,"arguments":args}));
             assert_eq!(r["isError"], true, "{tool}: {r}");
             let body = tool_body(&r);
             assert_english_surface(&body, tool);
+            for removed in REMOVED_TOOLS {
+                assert!(
+                    !body["hint"].as_str().unwrap().contains(removed),
+                    "{tool}: {body}"
+                );
+            }
             if version.as_str() >= "2025-06-18" {
                 let text = r["content"][0]["text"].as_str().unwrap();
                 assert!(
@@ -2683,6 +3018,14 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
             (
                 "arb_save_and_inspect",
                 json!({"duration_secs":60,"drain_timeout_ms":0,"logs_only":true}),
+            ),
+            (
+                "arb_timeline_overview",
+                json!({"bundle_id":bundle,"detail":"summary"}),
+            ),
+            (
+                "arb_query_logs",
+                json!({"bundle_id":bundle,"exclude_noise_candidates":true}),
             ),
         ]
         .into_iter()

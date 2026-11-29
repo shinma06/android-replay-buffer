@@ -14,47 +14,6 @@ pub(super) fn save_method(args: &Map<String, Value>) -> &'static str {
     }
 }
 impl McpServer {
-    pub(super) fn tool_jobs(&mut self, args: &Map<String, Value>) -> Result<ToolOutput, Failure> {
-        let action = args["action"]
-            .as_str()
-            .ok_or_else(|| Failure::invalid("action is required"))?;
-        if action == "list" {
-            let params = args
-                .get("state")
-                .map_or_else(|| json!({}), |state| json!({"state":state}));
-            let mut result = self.call_daemon("save.list_jobs", &params)?;
-            let jobs = result["jobs"]
-                .as_array_mut()
-                .ok_or_else(|| Failure::unavailable("the job list response has no jobs"))?;
-            for job in jobs {
-                *job = project_job(job);
-            }
-            return Ok(ToolOutput::new(result));
-        }
-        let id = args
-            .get("job_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| Failure::invalid("job_id is required"))?;
-        let mut params = json!({"job_id":id});
-        let method = match action {
-            "retarget" => {
-                if let Some(dest) = crate::mcp::args::optional_abs_path(args, "dest_dir")? {
-                    params["dest_dir"] = json!(dest);
-                }
-                "save.retarget"
-            }
-            "retry" => "save.retry",
-            "discard" => "save.discard",
-            _ => return Err(Failure::invalid("unknown job action")),
-        };
-        let result = self.call_daemon(method, &params)?;
-        if action == "discard" {
-            Ok(ToolOutput::new(json!({"job":project_job(&result)})))
-        } else {
-            save_content(result)
-        }
-    }
     pub(super) fn tool_save(
         &mut self,
         method: &str,
@@ -93,11 +52,17 @@ impl McpServer {
         if !overview["unique_error_logs"].is_u64() {
             return Err(Failure::unavailable("update arbd to group error logs"));
         }
-        project::overview::project(&mut overview, self.version, Zone::from_args(args));
+        let detail = project::overview::Detail::from_args(args);
+        project::overview::project(&mut overview, self.version, Zone::from_args(args), detail);
         let error_logs = project::overview::error_groups(&mut overview, &id, args);
         let screens = overview["screens"].take();
         result.add_link(resources::bundle_link(&id, "crashes"));
-        if args.get("include_key_frame_links") != Some(&Value::Bool(false)) {
+        // Key frame links follow `detail` unless the caller asks explicitly.
+        let key_frames = args
+            .get("include_key_frame_links")
+            .and_then(Value::as_bool)
+            .unwrap_or(detail == project::overview::Detail::Full);
+        if key_frames {
             for frame in screens
                 .as_array()
                 .into_iter()
@@ -123,7 +88,14 @@ impl McpServer {
             "process_events":overview["process_events"].take(),"package_filter":overview["package_filter"].take(),
             "warnings":overview["warnings"].take(),"error_logs":error_logs,
             "noise_candidates":overview["noise_candidates"].take(),"input_capture":overview["input_capture"].take(),"memo":args.get("note")});
-        for key in ["taps", "injected_inputs", "injected_inputs_truncated"] {
+        for key in [
+            "taps",
+            "injected_inputs",
+            "injected_inputs_truncated",
+            "suggested_exclude_tags",
+            "detail_applied",
+            "summary_truncation",
+        ] {
             if let Some(value) = overview.get_mut(key) {
                 result.body[key] = value.take();
             }

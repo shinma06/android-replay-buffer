@@ -34,7 +34,7 @@ K1・K2 は時間窓と選別、K3 は時計、K4 はリング、K5 は状態遷
 
 条件を取り除くなどの変異を入れ、期待する反例が出ることを確認する。S6 では到着フレーム時刻の書き戻し、失効した失敗応答の受理、再取得中の reader 解放漏れが対象。全状態数だけで非空虚性の証拠としない。Kani の到達性・変異は実施した個々のハーネスの範囲で評価する。[S6 モデル](../../core/crates/arbd/tests/pdd_stateright_playback_s6.rs)・[共有トレース](playback-s6-traces.json)
 
-`check-mcp-trim-schema.py` は実 stdio で 4 版を交渉し、各版の `tools/list`（30,000 バイト以下、`outputSchema` なし）の 20 `inputSchema` と、`resources/read arb://schemas/{tool}` で取得した 20 `outputSchema`（4 版で 80 件）、外部参照なしの Draft 2020-12、未知名・パストラバーサルの `-32602`、2 形式の実時間書き出しを検査する。`ArbBrandingGuardTest` は IDE の表示・メタデータに加え `docs/*.md` と `docs/specs/` 以下の全 Markdown を走査する。[スキーマ検査](../../core/scripts/check-mcp-trim-schema.py)・[表示名ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ide/ArbBrandingGuardTest.kt)
+`check-mcp-trim-schema.py` は実 stdio で 4 版を交渉し、各版の `tools/list`（15,000 バイト以下、`outputSchema` なし、全ツール `destructiveHint: false`）の 10 `inputSchema` と、`resources/read arb://schemas/{tool}` で取得した 10 `outputSchema`（4 版で 40 件）、外部参照なしの Draft 2020-12、未知名・パストラバーサルと撤去した 11 ツール名の `-32602`、`arb_status` の通常形と詳細形のトップレベル形状、2 形式の実時間書き出しを検査する。`ArbBrandingGuardTest` は IDE の表示・メタデータに加え `docs/*.md` と `docs/specs/` 以下の全 Markdown を走査する。[スキーマ検査](../../core/scripts/check-mcp-trim-schema.py)・[表示名ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ide/ArbBrandingGuardTest.kt)
 
 通常の単体テストは実装の入口、過去データの回帰、OS・IPC・FS 障害注入に使う。実 SQLite、実 IPC、外部プレイヤー、デバイスの動作をモデルだけで代用してはならない。[統合試験](../../core/crates/arbd/tests)・[端末スモーク](../testing/work-device-smoke-checklist.md)
 
@@ -54,9 +54,9 @@ K1・K2 は時間窓と選別、K3 は時計、K4 はリング、K5 は状態遷
 
 ## 実エミュレータからのブラックボックス検証
 
-実 AVD を起動し、外部クライアントの `arb-cli mcp` から初期化・ツール列挙 → 端末選択と録画開始 → 画面変化・ログ発生 → 保存と調査 → フレーム照合 → 共有動画・GC プレビューの順に操作する。エージェントが受け取った ID・尺・件数・エラーを、保存ファイルの再生尺、実画素、カタログ行と比較する。タッチはカーネルに届く操作かを記録する。観測した差は仕様番号・前提・再現入力とともに記録し、修正後に同じ入力で再実行する。
+実 AVD を起動し、人間役のハーネスが IDE・`arb-tray`・`arb-cli` で端末選択と録画開始・停止を行う。外部クライアントの `arb-cli mcp` からは初期化・ツール列挙 → 画面変化・ログ発生 → 保存と調査 → フレーム照合 → 共有動画・フレーム PNG の書き出しの順に操作する。エージェントが受け取った ID・尺・件数・エラーを、保存ファイルの再生尺、実画素、カタログ行と比較する。タッチはカーネルに届く操作かを記録する。観測した差は仕様番号・前提・再現入力とともに記録し、修正後に同じ入力で再実行する。
 
-過去の API 37 AVD 実走は当時の 17 ツール構成での記録。現行の全 21 ツールに対する実 stdio の合成データ試験や、API 28／33 の USB 実機・OEM・IDE 受け入れとは対象が異なる。[VER-31](../verifications/VER-31-pre-develop-acceptance-e2e.md)・[複数 OS 試験手順](../testing/devin-multi-os-test-plan.md)
+過去の API 37 AVD 実走は当時の 17 ツール構成での記録。現行の 10 ツールに対する実 stdio の合成データ試験や、API 28／33 の USB 実機・OEM・IDE 受け入れとは対象が異なる。[VER-31](../verifications/VER-31-pre-develop-acceptance-e2e.md)・[複数 OS 試験手順](../testing/devin-multi-os-test-plan.md)
 
 ## 仕様 vs バグ
 

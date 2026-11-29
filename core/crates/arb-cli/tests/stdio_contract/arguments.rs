@@ -36,11 +36,31 @@ pub(super) fn verify(c: &mut Client) {
     );
     rejected(
         c,
-        "arb_restore_bundle",
+        "arb_timeline_overview",
         &json!({}),
         &json!({"field":"bundle_id","missing":"bundle_id"}),
         &["bundle_id"],
         &["bundle_id"],
+    );
+    // S1: device selection is human-managed, so arb_screenshot has no serial argument.
+    rejected(
+        c,
+        "arb_screenshot",
+        &json!({"serial":"emulator-5554"}),
+        &json!({"field":"serial","unknown":"serial"}),
+        &["serial"],
+        &[
+            "device selection is managed by the human",
+            "recording device",
+        ],
+    );
+    rejected(
+        c,
+        "arb_timeline_overview",
+        &json!({"bundle_id":"fixture","detail":"brief"}),
+        &json!({"field":"detail","allowed":["full","summary"],"got":"brief"}),
+        &["detail"],
+        &["full", "summary"],
     );
     rejected(
         c,
@@ -50,17 +70,9 @@ pub(super) fn verify(c: &mut Client) {
         &["flag"],
         &["flag"],
     );
-    rejected(
-        c,
-        "arb_forget_bundle",
-        &json!({"bundle_id":"test","all_missing":true}),
-        &json!({"conflicts":["bundle_id","all_missing"]}),
-        &["bundle_id", "all_missing"],
-        &["one of"],
-    );
     for (name, key, got, min, max) in [
         ("arb_save", "duration_secs", 3, 5, 600),
-        ("arb_config_update", "save_window_secs", 9999, 5, 600),
+        ("arb_save_and_inspect", "duration_secs", 9999, 5, 600),
         ("arb_save_and_inspect", "drain_timeout_ms", 999_999, 0, 5000),
     ] {
         let range = format!("{min}..={max}");
@@ -201,14 +213,6 @@ pub(super) fn verify(c: &mut Client) {
             &["one of"],
         );
     }
-    rejected(
-        c,
-        "arb_forget_bundle",
-        &json!({}),
-        &json!({"one_of_required":["bundle_id","all_missing"]}),
-        &["bundle_id", "all_missing"],
-        &["bundle_id", "all_missing"],
-    );
     // #572: exactly one PNG destination, and no way to replace an existing file.
     rejected(
         c,
@@ -248,7 +252,7 @@ pub(super) fn verify(c: &mut Client) {
 /// supplied key. Acceptance is observed through a later, unrelated range error, so no save runs.
 fn aliases(c: &mut Client) {
     let past_aliases = json!({"field":"drain_timeout_ms","min":0,"max":5000,"got":999_999});
-    for tool in ["arb_save", "arb_save_logs", "arb_save_and_inspect"] {
+    for tool in ["arb_save", "arb_save_and_inspect"] {
         for args in [
             json!({"duration_secs":10,"window_secs":10}),
             json!({"duration_secs":10,"duration_sec":10}),

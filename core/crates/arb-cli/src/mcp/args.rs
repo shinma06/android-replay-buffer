@@ -291,17 +291,6 @@ pub(super) fn optional_abs_path(
     Ok(Some(abs.to_string_lossy().into_owned()))
 }
 
-pub(super) fn absolutize_optional_path_field(
-    params: &mut Map<String, Value>,
-    key: &str,
-) -> Result<(), String> {
-    if let Some(raw) = params.get(key).and_then(Value::as_str) {
-        let abs = absolutize_path(Path::new(raw)).map_err(|e| e.message)?;
-        params.insert(key.to_owned(), json!(abs));
-    }
-    Ok(())
-}
-
 /// Resolve the two historical tool names before looking up their canonical catalog entry.
 pub(super) fn tool_name<'a>(name: &'a str, args: &mut Value) -> Result<&'a str, Violation> {
     let format = match name {

@@ -1,7 +1,7 @@
 {
   "investigationParity": {
     "description": "arb_timeline_overview with the same filters as arb_save_and_inspect returns the same error groups, recommendations, screens, crashes, process events, package annotations and warnings (#563, #574, #584, #589).",
-    "arguments": {"max_errors": "max_error_logs", "package": "package", "tag": "tag", "exclude_tags": "exclude_tags"},
+    "arguments": {"max_errors": "max_error_logs", "package": "package", "tag": "tag", "exclude_tags": "exclude_tags", "detail": "detail"},
     "fields": {
       "/error_logs/logs": "/error_log_highlights",
       "/error_logs/total_matched": "/total_error_logs",
@@ -18,13 +18,16 @@
       "/process_events": "/process_events",
       "/bundle_id": "/bundle_id",
       "/package_filter": "/package_filter",
-      "/warnings": "/warnings"
+      "/warnings": "/warnings",
+      "/suggested_exclude_tags": "/suggested_exclude_tags",
+      "/detail_applied": "/detail_applied",
+      "/summary_truncation": "/summary_truncation"
     }
   },
   "argumentGroups": [
     {"tools":["arb_query_logs","arb_timeline_overview","arb_inspect_frames","arb_export_trim","arb_export_frame_png"],"names":["bundle_id","bundle_id_or_path"],"aliases":true,"required":true,"allowEqual":true},
-    {"tools":["arb_save","arb_save_logs","arb_save_and_inspect"],"names":["duration_secs","window_secs","duration_sec"],"aliases":true,"allowEqual":true},
-    {"tools":["arb_save","arb_save_logs","arb_save_and_inspect"],"names":["note","memo"],"aliases":true,"allowEqual":true},
+    {"tools":["arb_save","arb_save_and_inspect"],"names":["duration_secs","window_secs","duration_sec"],"aliases":true,"allowEqual":true},
+    {"tools":["arb_save","arb_save_and_inspect"],"names":["note","memo"],"aliases":true,"allowEqual":true},
     {"tools":["arb_query_logs"],"names":["cursor","after_seq"]},
     {"tools":["arb_query_logs"],"names":["start_ns","start_frame","start_offset_ms"],"allowEqual":false},
     {"tools":["arb_query_logs"],"names":["end_ns","end_frame","end_offset_ms"],"allowEqual":false},
@@ -35,110 +38,20 @@
   "overlays": [
     {"when":"legacyExportFlags","tools":{
       "arb_screenshot":{"inputSchema":{"properties":{"overwrite":{"type":"boolean","const":false,"description":"Existing files are preserved."}}}},
-      "arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","const":false,"description":"Use arb_trash_bundle to trash the source."}}}}
+      "arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","const":false,"description":"Never trashes the source; trash is human-managed (IDE/arb-cli)."}}}}
     }},
-    {"when":"legacyAssertAbbreviation","tools":{"arb_query_logs":{"inputSchema":{"properties":{"level":{"description":"Exact level (case-insensitive): V/D/I/W/E/F or VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT. A = F.","pattern":"^([Aa]|[Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"}}}}}}
+    {"when":"legacyAssertAbbreviation","tools":{"arb_query_logs":{"inputSchema":{"properties":{"level":{"description":"Exact level, case-insensitive (V..F or VERBOSE..ASSERT; A = F).","pattern":"^([Aa]|[Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"}}}}}}
   ],
   "tools": [
     {
-      "name": "arb_jobs",
-      "description": "List, retry, retarget or discard save jobs. list filters by state.",
-      "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["list","retry","retarget","discard"]},"state":{"enum":["all","failed_retryable","completed","discarded","in_progress"],"default":"all"},"job_id":{"type":"string","minLength":1},"dest_dir":{"type":"string","minLength":1}},"required":["action"],"additionalProperties":false,"if":{"properties":{"action":{"enum":["retry","retarget","discard"]}}},"then":{"required":["job_id"],"not":{"required":["state"]}}},
-      "outputType":"Jobs",
-      "errorTypes":["ToolError","SaveError"],
-      "annotations":{"title":"Save jobs","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
-    },
-    {
-      "description": "Check capture and input state; save a fresh bug with arb_save_and_inspect.",
+      "description": "Read-only entry: human-managed recording state, buffer.can_save, config_summary, failed jobs, crash_autosave.last_bundle_id (check first).",
       "inputSchema": {"additionalProperties": false, "properties": {"verbose":{"type":"boolean","default":false}}, "type": "object"},
       "name": "arb_status",
       "outputType": "Status",
       "annotations": {"title": "Status", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "List connected devices; pass a serial to arb_capture_start.",
-      "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
-      "name": "arb_devices",
-      "outputType": "DeviceListResponse",
-      "annotations": {"title": "Devices", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
-    },
-    {
-      "description": "Start capture on a device, then check arb_status (offline: DEVICE_NOT_FOUND; another device recording: CONFLICT; reserve offline devices with arb_config_update).",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "audio_enabled": {"description": "Device audio. Defaults to config.", "type": "boolean"},
-          "capture_mode": {"description": "Capture mode. Defaults to config.", "enum": ["video_and_logs", "logs_only"], "type": "string"},
-          "companion_jar": {"description": "Device agent JAR.", "type": "string"},
-          "heartbeat_ms": {"description": "Device heartbeat interval (ms).", "minimum": 50, "type": "integer", "maximum": 4294967295},
-          "input_enabled": {"description": "Record taps.", "type": "boolean", "default": true},
-          "logcat_enabled": {"description": "Record logcat.", "type": "boolean", "default": true},
-          "max_fps": {"description": "Max video fps.", "maximum": 120, "minimum": 1, "type": "integer"},
-          "max_size": {"description": "Max video long edge (px).", "maximum": 4096, "minimum": 256, "type": "integer"},
-          "scrcpy_jar": {"description": "scrcpy server JAR.", "type": "string"},
-          "serial": {"description": "ADB serial of an online device. Default: config or auto-select.", "type": "string"},
-          "video_bit_rate": {"description": "Target video bps.", "minimum": 100000, "type": "integer", "maximum": 4294967295},
-          "wait_connected": {"type": "boolean", "description": "Wait until the device connects.", "default": false},
-          "wait_timeout_ms": {"type": "integer", "description": "Connect wait timeout (ms).", "minimum": 0, "maximum": 30000, "default": 5000}
-        },
-        "type": "object"
-      },
-      "name": "arb_capture_start",
-      "outputType": "CaptureStartResponse",
-      "annotations": {"title": "Start capture", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
-      "execution": {"taskSupport": "optional"}
-    },
-    {
-      "description": "Stop capture and keep the buffer; check what remains with arb_status.",
-      "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
-      "name": "arb_capture_stop",
-      "outputType": "CaptureStopResponse",
-      "annotations": {"title": "Stop capture", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
-    },
-    {
-      "description": "Read capture and save settings; pass changes to arb_config_update.",
-      "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
-      "name": "arb_config_get",
-      "outputType": "ConfigResponse",
-      "annotations": {"title": "Get config", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
-    },
-    {
-      "description": "Update the given settings; verify with arb_config_get.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "audio_capture_mode": {
-            "description": "Playback duplication needs API 33+. Output mode needs API 30+ and mutes the device while recording.",
-            "enum": ["playback_dup", "output_compat"],
-            "type": "string"
-          },
-          "audio_enabled": {"type": "boolean", "description": "Device audio. Defaults to config."},
-          "capture_mode": {"enum": ["video_and_logs", "logs_only"], "type": "string", "description": "Capture mode. Defaults to config."},
-          "crash_autosave_post_roll_ms": {"type":"integer","minimum":0,"maximum":10000,"description":"Keep recording this long after a crash (ms)."},
-          "crash_autosave_cooldown_secs": {"maximum": 3600, "minimum": 1, "type": "integer", "description": "Min interval between crash autosaves (s)."},
-          "crash_autosave_enabled": {"type": "boolean", "description": "Autosave on crash."},
-          "device_serial": {"type": ["string", "null"], "description": "Preferred device; null clears. Offline devices can be reserved."},
-          "ide_default_save_action": {"enum": ["save_and_open", "save_only"], "type": "string", "description": "Whether the IDE opens the bundle after save."},
-          "min_free_disk_bytes": {"minimum": 67108864, "type": "integer", "maximum": 1099511627776, "description": "Free disk space to keep (B)."},
-          "output_dir_override": {"type": ["string", "null"], "description": "Default save directory; null clears."},
-          "ring_budget_bytes": {"minimum": 16777216, "type": "integer", "maximum": 68719476736, "description": "Ring buffer size limit (B)."},
-          "save_window_secs": {"maximum": 600, "minimum": 5, "type": "integer", "description": "Seconds to save."},
-          "screenshot_dir_override": {"type": ["string", "null"], "description": "PNG save directory; null clears."},
-          "video_max_fps": {"maximum": 120, "minimum": 1, "type": "integer", "description": "Max capture fps."},
-          "video_max_size": {"maximum": 4096, "minimum": 256, "type": "integer", "description": "Max capture long edge (px)."},
-          "capture_enabled": {"type": "boolean", "description": "Enable background capture."},
-        "failed_job_rescue_after_secs":{"type":"integer","minimum":0},
-        "max_pinned_ring_fraction":{"type":"number","exclusiveMinimum":0,"maximum":1},
-          "gc_grace_secs": {"type": "integer", "description": "Trash grace period (s).", "minimum": 0}
-        },
-        "type": "object"
-      },
-      "name": "arb_config_update",
-      "outputType": "ConfigResponse",
-      "annotations": {"title": "Update config", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
-    },
-    {
-      "description": "Save the recent recording, then inspect with arb_timeline_overview (logs only: logs_only: true).",
+      "description": "Save the recent buffer as a new bundle (logs_only: true for logs; after a stop it ends at the retained tail), then arb_timeline_overview.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -163,15 +76,14 @@
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "Save the current device screen as PNG; open it via file_uri.",
+      "description": "Save the screen as PNG (file_uri). While ARB records it beats adb screencap: ~67 ms from the ring, zero device load, UTC/staleness metadata; else screencap (source, fallback_reason).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "source": {"type":"string","enum":["auto","capture","screencap"],"default":"auto"},
+          "source": {"type":"string","enum":["auto","capture","screencap"],"default":"auto","description":"capture: ring buffer only (zero device load). screencap: adb."},
           "include_image": {"description": "Attach the PNG. Default: file_uri and resource_links only.", "type": "boolean", "default": false},
           "output_dir": {"description": "Directory for an auto-named file.", "type": "string"},
           "output_path": {"description": "Absolute output path.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
-          "serial": {"description": "ADB serial. Default: auto-select.", "type": "string"},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "type": "object"
@@ -187,30 +99,7 @@
       }
     },
     {
-      "description": "Compatibility shortcut for logs-only save (= arb_save(logs_only: true)); then read with arb_query_logs.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "note": {"type": "string", "description": "Memo stored and shown in the catalog."},
-          "dest_dir": {"type": "string", "description": "Parent directory (outside the managed area: not GC'd)."},
-          "drain_timeout_ms": {
-            "minimum": 0,
-            "type": "integer",
-            "description": "Save boundary wait (ms).",
-            "maximum": 5000,
-            "default": 500
-          },
-          "duration_secs": {"maximum": 600, "minimum": 5, "type": "integer", "description": "Recent seconds. Default save_window_secs."}
-        },
-        "type": "object"
-      },
-      "name": "arb_save_logs",
-      "outputType": "SaveWithLinks",
-      "errorTypes": ["ToolError","SaveError"],
-      "annotations": {"title": "Save logs", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
-    },
-    {
-      "description": "Find saved bundles; pass an ID to arb_timeline_overview.",
+      "description": "Find saved bundles (incl. crash autosaves), newest first; pass an ID to arb_timeline_overview.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -226,71 +115,16 @@
       "annotations": {"title": "List bundles", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Move a bundle to trash; review reclaim candidates with arb_gc_bundles.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {"bundle_id": {"description": "Bundle ID.", "type": "string", "pattern": "\\S"}, "verbose": {"type": "boolean", "default": false, "description": "true returns the full catalog row."}},
-        "required": ["bundle_id"],
-        "type": "object"
-      },
-      "name": "arb_trash_bundle",
-      "outputType": "BundleStateChange",
-      "annotations": {"title": "Trash bundle", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
-    },
-    {
-      "description": "Restore a bundle from trash; check with arb_list_bundles.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {"bundle_id": {"description": "Bundle ID.", "type": "string", "pattern": "\\S"}, "verbose": {"type": "boolean", "default": false, "description": "true returns the full catalog row."}},
-        "required": ["bundle_id"],
-        "type": "object"
-      },
-      "name": "arb_restore_bundle",
-      "outputType": "BundleStateChange",
-      "annotations": {"title": "Restore bundle", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
-    },
-    {
-      "description": "Clean up trash. Default is a preview (dry_run: true); review, then run with dry_run: false.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "ignore_grace": {"default": false, "type": "boolean", "description": "Ignore the grace period."},
-          "dry_run": {"type": "boolean", "description": "Show reclaim estimate and protection reasons. Deletes nothing.", "default": true}
-        },
-        "type": "object"
-      },
-      "name": "arb_gc_bundles",
-      "outputType": "BundleGcResponse",
-      "annotations": {"title": "Clean up trash", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
-    },
-    {
-      "description": "Unregister bundles whose files were deleted manually; check with arb_list_bundles.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "all_missing": {"description": "Forget every catalog row with no files.", "type": "boolean"},
-          "bundle_id": {"description": "Bundle ID.", "type": "string", "pattern": "\\S"}
-        },
-        "type": "object",
-        "oneOf": [
-          {"required": ["bundle_id"]},
-          {"properties": {"all_missing": {"const": true}}, "required": ["all_missing"]}
-        ]
-      },
-      "name": "arb_forget_bundle",
-      "outputType": "BundleForgetResponse",
-      "annotations": {"title": "Forget bundle", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
-    },
-    {
-      "description": "Summarize crashes, screens and input of a saved bundle; open key frames with arb_inspect_frames.",
+      "description": "Summarize crashes, screens, input and errors of a saved bundle; open key frames with arb_inspect_frames.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
-          "package": {"description": "Exact package. Filters error groups and noise_candidates; annotates every crash, process event, screen and app log with matches_package (0 matches: warnings).", "type": "string"},
+          "package": {"description": "Exact package: filters error groups and noise_candidates; other rows get matches_package.", "type": "string"},
           "tag": {"description": "Tag substring (case-insensitive).", "type": "string"},
           "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
           "max_error_logs": {"description": "Return the newest N groups in time order.", "maximum": 200, "minimum": 0, "type": "integer", "default": 50},
+          "detail": {"enum": ["full", "summary"], "default": "full", "description": "summary: same fields; newest 12 screens/taps/injected, 8 error groups."},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "type": "object"
@@ -305,13 +139,13 @@
         "additionalProperties": false,
         "properties": {
           "after_seq": {
-            "description": "Legacy. Page by passing next_cursor as cursor.",
+            "description": "Legacy; use cursor.",
             "deprecated": true,
             "minimum": 0,
             "type": "integer"
           },
           "bucket": {
-            "description": "main = in the recording window; unanchored = untimed rows (count: unanchored_count); all = both.",
+            "description": "main: recording window; unanchored: untimed rows; all: both.",
             "enum": ["main", "unanchored", "all"],
             "type": "string",
             "default": "main"
@@ -319,25 +153,26 @@
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
           "end_frame": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
           "end_ns": {"type": "integer", "description": "Range end, device boottime ns (epochs axis).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "keyword": {"description": "Keyword matched against message or tag.", "type": "string"},
+          "keyword": {"description": "Matches message or tag.", "type": "string"},
           "level": {
             "type": "string",
-            "description": "Exact level (case-insensitive): V/D/I/W/E/F or VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT.",
+            "description": "Exact level, case-insensitive (V..F or VERBOSE..ASSERT).",
             "pattern": "^([Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"
           },
           "min_level": {"enum":["V","D","I","W","E","F"],"description":"Minimum level; E means E and F. Excludes level."},
-          "limit": {"maximum": 500, "minimum": 1, "type": "integer", "default": 100, "description": "Max rows per page. Bodies over 48 KB continue via next_cursor."},
+          "limit": {"maximum": 500, "minimum": 1, "type": "integer", "default": 100, "description": "Rows per page; bodies over 48 KB continue via next_cursor."},
           "package": {"description": "Android package (exact).", "type": "string"},
           "start_frame": {"minimum": 0, "type": "integer", "description": "First frame (0-based)."},
           "start_ns": {"type": "integer", "description": "Range start, device boottime ns (epochs axis).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "start_offset_ms": {"type": "integer", "description": "Range start as row offset_ms (ms from bundle start, inclusive).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "end_offset_ms": {"type": "integer", "description": "Range end as row offset_ms (inclusive).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "start_offset_ms": {"type": "integer", "description": "Lowest row offset_ms (ms from bundle start).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "end_offset_ms": {"type": "integer", "description": "Highest row offset_ms.", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
           "tag": {"description": "Tag substring.", "type": "string"},
           "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
+          "exclude_noise_candidates": {"type": "boolean", "default": false, "description": "Also exclude noise_candidates tags (never F/crash); see applied_exclude_tags."},
           "cursor": {"type": "string", "description": "next_cursor of the previous page.", "pattern": "^[0-9]+$"},
-          "whole_word": {"type": "boolean", "description": "Match keyword and tag on word boundaries.", "default": false},
-          "fields": {"enum": ["compact", "full"], "default": "compact", "description": "compact = time, position, level, tag, message. full = all fields."},
-          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host replaces timestamp_utc with timestamp_local (numeric offset)."}
+          "whole_word": {"type": "boolean", "description": "keyword/tag on word boundaries.", "default": false},
+          "fields": {"enum": ["compact", "full"], "default": "compact", "description": "compact: time, position, level, tag, message. full: all."},
+          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host: timestamp_local (numeric offset) replaces timestamp_utc."}
         },
         "type": "object"
       },
@@ -352,8 +187,8 @@
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
           "columns": {"maximum": 16, "minimum": 1, "type": "integer", "description": "Contact sheet columns.", "default": 4},
-          "display_height": {"description": "Display height for tap mapping (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
-          "display_width": {"description": "Display width for tap mapping (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
+          "display_height": {"description": "Display height for taps (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
+          "display_width": {"description": "Display width for taps (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
           "end_frame": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
           "frame_index": {"minimum": 0, "type": "integer", "description": "0-based frame index."},
           "frame_indices": {
@@ -372,8 +207,8 @@
           "tap_index": {"description": "Overview tap index (0-based).", "minimum": 0, "type": "integer"},
           "tap_x": {"minimum": 0, "type": "integer", "description": "Tap x (video px).", "maximum": 4294967295},
           "tap_y": {"minimum": 0, "type": "integer", "description": "Tap y (video px).", "maximum": 4294967295},
-          "include_images": {"type": "boolean", "description": "Also put images in content. The body is unchanged.", "default": false},
-          "image_format": {"enum": ["jpeg", "png"], "default": "jpeg", "description": "Image format. jpeg: long edge 1024 px, quality 80. png: lossless."}
+          "include_images": {"type": "boolean", "description": "Add the image to content (contact_sheet: one JPEG).", "default": false},
+          "image_format": {"enum": ["jpeg", "png"], "default": "jpeg", "description": "jpeg: long edge 1024 px, q80. png: lossless."}
         },
         "required": ["mode"],
         "type": "object",
@@ -386,20 +221,20 @@
       "annotations": {"title": "Inspect frames", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "Export a range as MP4 or a bundle. burn_taps draws physical taps and coordinate-bearing adbd_command injected taps/swipes in distinct colors.",
+      "description": "Export an exact range as MP4 (default) or a trimmed bundle; the source bundle is never modified.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
-          "burn_taps": {"description": "Draw physical taps and coordinate-bearing adbd_command injected taps/swipes in distinct colors.", "type": "boolean", "default": false},
+          "burn_taps": {"description": "Draw physical and injected (adbd) taps/swipes in distinct colors.", "type": "boolean", "default": false},
           "dest_dir": {"description": "Parent directory.", "type": "string"},
           "format": {"description": "Shared MP4 or edited bundle.", "enum": ["share_mp4", "bundle"], "type": "string", "default": "share_mp4"},
           "full_range": {"type":"boolean","description":"Export the whole recording without a range."},
           "in_time_ns": {"type": "integer", "minimum": 0, "description": "Start ns from the beginning (inclusive)."},
           "out_time_ns": {"type": "integer", "minimum": 1, "description": "End ns from the beginning (exclusive)."},
           "in_frame_index": {"minimum": 0, "type": "integer", "description": "First frame (inclusive)."},
-          "keep_bundle": {"description": "Save both the shared MP4 and the edited bundle in dest_dir.", "type": "boolean", "default": false},
-          "include_share_mp4": {"description": "Include a shared MP4 in the edited bundle. Default true for format=bundle.", "type": "boolean"},
+          "keep_bundle": {"description": "Also keep the trimmed bundle in dest_dir.", "type": "boolean", "default": false},
+          "include_share_mp4": {"description": "Add a share MP4 to the bundle (format=bundle; default true).", "type": "boolean"},
           "out_frame_index": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
           "output_path": {"description": "Absolute MP4 path (omit dest_dir).", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
         },
@@ -419,7 +254,7 @@
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "Write one frame to a PNG file only (to view frames use arb_inspect_frames or arb://bundles/{id}/frame/{n}).",
+      "description": "Write one frame to a PNG file (to view frames use arb_inspect_frames).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -447,15 +282,16 @@
           "dest_dir": {"type": "string", "description": "Parent directory (outside the managed area: not GC'd)."},
           "drain_timeout_ms": {"type":"integer","minimum":0,"maximum":5000,"default":500,"description":"Save boundary wait (ms)."},
           "max_errors": {"type": "integer", "description": "Return the newest N groups in time order.", "minimum": 1, "maximum": 200, "default": 20},
-          "package": {"description": "Exact package. Filters error groups and noise_candidates; annotates every crash, process event, screen and app log with matches_package (0 matches: warnings).", "type": "string"},
+          "package": {"description": "Exact package: filters error groups and noise_candidates; other rows get matches_package.", "type": "string"},
           "tag": {"description": "Tag substring (case-insensitive).", "type": "string"},
           "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
-          "include_key_frame_links": {"type": "boolean", "description": "Also link the first frame of each screen.", "default": true},
+          "include_key_frame_links": {"type": "boolean", "description": "Link each screen's first frame. Default: detail is full."},
+        "detail": {"enum": ["full", "summary"], "default": "full", "description": "summary: same fields; newest 12 screens/taps/injected, 8 error groups."},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "additionalProperties": false
       },
-      "description": "Save the recent bug and get its overview; confirm with arb_inspect_frames and arb_query_logs.",
+      "description": "Save the recent bug and get its arb_timeline_overview in one call; confirm with arb_inspect_frames and arb_query_logs.",
       "outputType": "Investigation",
       "errorTypes": ["InvestigationError","SaveError"],
       "annotations": {"title": "Save and inspect", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
@@ -466,30 +302,6 @@
     "Strings": {"type": "array", "items": {"type": "string"}},
     "UIntOrNull": {"type": ["integer", "null"], "minimum": 0},
     "UInt": {"type": "integer", "minimum": 0},
-    "AdbDeviceInfo": {
-      "type": "object",
-      "properties": {
-        "serial": {"type": "string"},
-        "state": {"$ref": "#/$defs/AdbDeviceState"},
-        "product": {"type": ["string", "null"]},
-        "model": {"type": ["string", "null"]},
-        "device": {"type": ["string", "null"]},
-        "transport_id": {"type": ["string", "null"]}
-      },
-      "required": ["serial", "state", "product", "model", "device", "transport_id"],
-      "additionalProperties": false
-    },
-    "AdbDeviceState": {
-      "oneOf": [
-        {"enum": ["device", "offline", "unauthorized", "recovery", "bootloader"]},
-        {
-          "type": "object",
-          "properties": {"unknown": {"type": "string"}},
-          "required": ["unknown"],
-          "additionalProperties": false
-        }
-      ]
-    },
     "AppLogSummary": {
       "type": "object",
       "properties": {
@@ -501,51 +313,6 @@
         "matches_package": {"type": "boolean", "description": "Only with package."}
       },
       "required": ["package_name", "relative_path", "line_count", "crash_count", "sha256"],
-      "additionalProperties": false
-    },
-    "ArbConfig": {
-      "type": "object",
-      "properties": {
-        "config_version": {"$ref":"#/$defs/UInt"},
-        "capture_enabled": {"type": "boolean"},
-        "capture_mode": {"$ref": "#/$defs/CaptureMode"},
-        "device_serial": {"type": ["string", "null"]},
-        "save_window_secs": {"$ref":"#/$defs/UInt"},
-        "failed_job_rescue_after_secs":{"type":"integer","minimum":0},
-        "max_pinned_ring_fraction":{"type":"number","exclusiveMinimum":0,"maximum":1},
-        "gc_grace_secs": {"$ref":"#/$defs/UInt"},
-        "ring_budget_bytes": {"$ref":"#/$defs/UInt"},
-        "min_free_disk_bytes": {"$ref":"#/$defs/UInt"},
-        "video_max_size": {"$ref":"#/$defs/UInt"},
-        "video_max_fps": {"$ref":"#/$defs/UInt"},
-        "audio_enabled": {"type": "boolean"},
-        "audio_capture_mode": {"$ref": "#/$defs/AudioCaptureMode"},
-        "crash_autosave_enabled": {"type": "boolean"},
-        "crash_autosave_post_roll_ms": {"type":"integer","minimum":0,"maximum":10000},
-        "crash_autosave_cooldown_secs": {"$ref":"#/$defs/UInt"},
-        "output_dir_override": {"type": ["string", "null"]},
-        "screenshot_dir_override": {"type": ["string", "null"]},
-        "ide_default_save_action": {"$ref": "#/$defs/IdeDefaultSaveAction"}
-      },
-      "required": [
-        "config_version",
-        "capture_enabled",
-        "capture_mode",
-        "device_serial",
-        "save_window_secs",
-        "gc_grace_secs",
-        "ring_budget_bytes",
-        "min_free_disk_bytes",
-        "video_max_size",
-        "video_max_fps",
-        "audio_enabled",
-        "audio_capture_mode",
-        "crash_autosave_enabled",
-        "crash_autosave_cooldown_secs",
-        "output_dir_override",
-        "screenshot_dir_override",
-        "ide_default_save_action"
-      ],
       "additionalProperties": false
     },
     "AudioCaptureMode": {"enum": ["playback_dup", "output_compat"]},
@@ -613,95 +380,7 @@
       "additionalProperties": false
     },
     "BundleDiskState": {"enum": ["present", "missing", "storage_unavailable"]},
-    "BundleEntryView": {
-      "type": "object",
-      "properties": {
-        "bundle_kind": {"type": "string"},
-        "duration_ms": {"$ref":"#/$defs/UInt"},
-        "frame_count": {"$ref":"#/$defs/UInt"},
-        "has_video": {"type": "boolean"},
-        "has_audio": {"type": "boolean"},
-        "log_count": {"$ref":"#/$defs/UInt"},
-        "crash_marker_count": {"$ref":"#/$defs/UInt"},
-        "memo": {"type": ["string", "null"]},
-        "created_utc": {"description": "Legacy name of created_at_utc.", "deprecated": true, "type": "string"},
-        "bundle_id": {"type": "string"},
-        "path": {"type": "string"},
-        "format_version": {"$ref": "#/$defs/CatalogFormatVersion"},
-        "state": {"$ref": "#/$defs/BundleLifecycleState"},
-        "trashed_at_utc": {"type": ["string", "null"]},
-        "parent_bundle_id": {"type": ["string", "null"]},
-        "created_at_utc": {"type": "string"},
-        "active_leases": {"$ref":"#/$defs/UInt"},
-        "disk_state": {"$ref": "#/$defs/BundleDiskState"}
-      },
-      "required": [
-        "memo",
-        "bundle_id",
-        "path",
-        "format_version",
-        "state",
-        "trashed_at_utc",
-        "parent_bundle_id",
-        "created_at_utc",
-        "active_leases",
-        "disk_state"
-      ],
-      "additionalProperties": false
-    },
-    "BundleForgetResponse": {
-      "type": "object",
-      "properties": {
-        "forgotten_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_present_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_storage_unavailable_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_leased_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_active_job_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "reaped_lease_ids": {"$ref":"#/$defs/Strings"}
-      },
-      "required": [
-        "forgotten_bundle_ids",
-        "skipped_present_bundle_ids",
-        "skipped_storage_unavailable_bundle_ids",
-        "skipped_leased_bundle_ids",
-        "skipped_active_job_bundle_ids",
-        "reaped_lease_ids"
-      ],
-      "additionalProperties": false
-    },
     "BundleFormat": {"enum": ["v2", "legacy_schema4", "legacy_schema3"]},
-    "BundleGcFailure": {
-      "type": "object",
-      "properties": {"bundle_id": {"type": "string"}, "error": {"type": "string"}},
-      "required": ["bundle_id", "error"],
-      "additionalProperties": false
-    },
-    "BundleGcResponse": {
-      "type": "object",
-      "properties": {
-        "dry_run": {"type": "boolean"},
-        "hint": {"type":"string"},
-        "preview": {"$ref": "#/$defs/GcPreview"},
-        "counts": {"type": "object", "additionalProperties": {"$ref":"#/$defs/UInt"}},
-        "purged_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_leased_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_active_job_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_unmanaged_or_legacy_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "skipped_in_grace_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "failed": {"type": "array", "items": {"$ref": "#/$defs/BundleGcFailure"}},
-        "reaped_lease_ids": {"$ref":"#/$defs/Strings"}
-      },
-      "required": [
-        "purged_bundle_ids",
-        "skipped_leased_bundle_ids",
-        "skipped_active_job_bundle_ids",
-        "skipped_unmanaged_or_legacy_bundle_ids",
-        "skipped_in_grace_bundle_ids",
-        "failed",
-        "reaped_lease_ids"
-      ],
-      "additionalProperties": false
-    },
     "BundleKind": {"enum": ["full", "logs_only"]},
     "BundleLifecycleState": {"enum": ["active", "trashed", "purging"]},
     "BundleListResponse": {
@@ -715,51 +394,7 @@
       "required": ["bundles", "total_count", "has_more", "next_cursor"],
       "additionalProperties": false
     },
-    "BundleStateChange": {
-      "description": "Default: bundle_id, state, trashed_at_utc, disk_state only. verbose: true returns ListedBundle.",
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "bundle_id": {"type": "string"},
-            "state": {"$ref": "#/$defs/BundleLifecycleState"},
-            "trashed_at_utc": {"type": ["string", "null"]},
-            "disk_state": {"$ref": "#/$defs/BundleDiskState"}
-          },
-          "required": ["bundle_id", "state", "trashed_at_utc", "disk_state"],
-          "additionalProperties": false
-        },
-        {"$ref": "#/$defs/ListedBundle"}
-      ]
-    },
     "CaptureMode": {"enum": ["video_and_logs", "logs_only"]},
-    "CaptureConfigChanges": {
-      "type": "object",
-      "properties": {
-        "capture_enabled": {"type": "array", "items": {"type": "boolean"}, "minItems": 2, "maxItems": 2},
-        "device_serial": {"type": "array", "items": {"type": ["string", "null"]}, "minItems": 2, "maxItems": 2}
-      },
-      "additionalProperties": false
-    },
-    "CaptureStartResponse": {
-      "type": "object",
-      "properties": {
-        "connected": {"type": "boolean"},
-        "wait_timed_out": {"type": "boolean"},
-        "config_changed": {"$ref": "#/$defs/CaptureConfigChanges"},
-        "serial_source": {"enum": ["argument", "config", "auto"]},
-        "audio_state": {"$ref": "#/$defs/AudioCaptureState"},
-        "audio_cause": {"anyOf": [{"$ref": "#/$defs/AudioCause"}, {"type": "null"}]},
-        "serial": {"type": "string"},
-        "started": {"type": "boolean"},
-        "capture_mode": {"$ref": "#/$defs/CaptureMode"},
-        "selection": {"$ref": "#/$defs/DeviceSelectionOutcome"},
-        "already_active": {"type": "boolean"},
-        "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}}
-      },
-      "required": ["serial", "started", "capture_mode", "connected", "wait_timed_out", "audio_state", "audio_cause"],
-      "additionalProperties": false
-    },
     "CaptureStatusView": {
       "type": "object",
       "properties": {
@@ -804,19 +439,7 @@
       ],
       "additionalProperties": false
     },
-    "CaptureStopResponse": {
-      "type": "object",
-      "properties": {"config_changed": {"$ref": "#/$defs/CaptureConfigChanges"}, "stopped": {"type": "boolean"}, "capture": {"$ref": "#/$defs/CaptureStatusView"}},
-      "required": ["stopped", "capture"],
-      "additionalProperties": false
-    },
     "CatalogFormatVersion": {"enum": ["v2", "legacy_ro"]},
-    "ConfigResponse": {
-      "type": "object",
-      "properties": {"config": {"$ref": "#/$defs/ArbConfig"}, "config_path": {"type": "string"}},
-      "required": ["config", "config_path"],
-      "additionalProperties": false
-    },
     "CrashAutoSaveStatusView": {
       "type": "object",
       "properties": {
@@ -891,47 +514,6 @@
       },
       "required": ["offset_ms", "uncertainty_ms", "source", "sampled_at_utc"],
       "additionalProperties": false
-    },
-    "DeviceListResponse": {
-      "type": "object",
-      "properties": {"devices": {"type": "array", "items": {"$ref": "#/$defs/AdbDeviceInfo"}}},
-      "required": ["devices"],
-      "additionalProperties": false
-    },
-    "DeviceSelectionOutcome": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {"serial": {"type": "string"}, "status": {"const": "selected"}},
-          "required": ["serial", "status"],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "preferred_serial": {"type": "string"},
-            "other_online_serials": {"$ref":"#/$defs/Strings"},
-            "status": {"const": "waiting_for_preferred_device"}
-          },
-          "required": ["preferred_serial", "other_online_serials", "status"],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {"status": {"const": "no_online_devices"}},
-          "required": ["status"],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "online_serials": {"$ref":"#/$defs/Strings"},
-            "status": {"const": "multiple_devices_need_selection"}
-          },
-          "required": ["online_serials", "status"],
-          "additionalProperties": false
-        }
-      ]
     },
     "DiscontinuityEvent": {
       "type": "object",
@@ -1111,28 +693,7 @@
       ],
       "additionalProperties": false
     },
-    "GcPreview": {
-      "type": "object",
-      "properties": {
-        "candidate_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "missing_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "legacy_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "unmanaged_bundle_ids": {"$ref":"#/$defs/Strings"},
-        "expired_lease_ids": {"$ref":"#/$defs/Strings"},
-        "estimated_reclaim_bytes": {"$ref":"#/$defs/UInt"}
-      },
-      "required": [
-        "candidate_bundle_ids",
-        "missing_bundle_ids",
-        "legacy_bundle_ids",
-        "unmanaged_bundle_ids",
-        "expired_lease_ids",
-        "estimated_reclaim_bytes"
-      ],
-      "additionalProperties": false
-    },
     "GestureKind": {"enum": ["tap", "swipe"]},
-    "IdeDefaultSaveAction": {"enum": ["save_and_open", "save_only"]},
     "ResourceLinks": {"type":"array","items":{"type":"object","properties":{"uri":{"type":"string"},"name":{"type":"string"},"mimeType":{"type":"string"}},"required":["uri","name","mimeType"],"additionalProperties":false}},
     "Inspect": {
       "type": "object",
@@ -1197,7 +758,7 @@
     "InspectFramesMode": {"enum": ["contact_sheet", "single", "tap_crop"]},
     "Investigation": {
       "type": "object",
-      "properties": {"bundle_id":{"type":"string"},"taps":{"type":"array","items":{"$ref":"#/$defs/OverviewTapItem"}},
+      "properties": {"detail_applied": {"$ref": "#/$defs/DetailApplied"}, "summary_truncation": {"$ref": "#/$defs/SummaryTruncation"}, "suggested_exclude_tags": {"$ref": "#/$defs/SuggestedExcludeTags"},"bundle_id":{"type":"string"},"taps":{"type":"array","items":{"$ref":"#/$defs/OverviewTapItem"}},
         "injected_inputs":{"type":"array","items":{"$ref":"#/$defs/InjectedInput"}}, "injected_inputs_truncated":{"type":"boolean"},"input_capture":{"$ref":"#/$defs/InputCapture"},
         "carried_in": {"$ref":"#/$defs/CarriedIn"},
         "resource_links": {"$ref":"#/$defs/ResourceLinks"},
@@ -1212,7 +773,7 @@
         "noise_candidates": {"$ref": "#/$defs/NoiseCandidates"},
         "memo": {"type": ["string", "null"]}
       },
-      "required": ["bundle_id","input_capture","carried_in", "resource_links", "save", "summary", "screens", "crashes", "process_events", "package_filter", "warnings", "error_logs", "noise_candidates", "memo"],
+      "required": ["bundle_id","detail_applied","summary_truncation","suggested_exclude_tags","input_capture","carried_in", "resource_links", "save", "summary", "screens", "crashes", "process_events", "package_filter", "warnings", "error_logs", "noise_candidates", "memo"],
       "additionalProperties": false
     },
     "ListedBundle": {
@@ -1449,7 +1010,6 @@
       "unevaluatedProperties":false
     },
     "SaveJobState": {"enum": ["pinned", "draining", "materializing", "failed_retryable", "completed", "discarded"]},
-    "Jobs": {"oneOf":[{"type":"object","properties":{"jobs":{"type":"array","items":{"$ref":"#/$defs/SaveJobView"}}},"required":["jobs"],"additionalProperties":false},{"type":"object","properties":{"job":{"$ref":"#/$defs/SaveJobView"}},"required":["job"],"additionalProperties":false},{"$ref":"#/$defs/SaveWithLinks"}]},
     "SaveJobView": {
       "type":"object",
       "properties":{
@@ -1541,7 +1101,6 @@
       "required": ["source","staleness_ms","resource_links", "file_uri", "path", "width", "height", "sha256", "captured_at_unix_ms", "captured_at_utc", "serial"],
       "additionalProperties": false
     },
-    "SaveTriggerKind": {"enum": ["manual", "crash_auto_save"]},
     "CarriedIn": {"type":["object","null"],"properties":{"frame_index":{"$ref":"#/$defs/UInt"},"captured_boottime_ns":{"type":"integer"},"display_start_boottime_ns":{"type":"integer"},"evidence":{"const":"coverage"}},"required":["frame_index","captured_boottime_ns","display_start_boottime_ns","evidence"],"additionalProperties":false},
     "ProcessEventKind": {"enum": ["force_stop", "lmk_kill", "anr", "died", "killed"]},
     "ProcessEvent": {
@@ -1603,27 +1162,57 @@
       "required": ["start_ns", "end_ns", "start_frame_index", "end_frame_index", "package_name", "activity_name", "short_name", "start_offset_ms", "end_offset_ms"],
       "additionalProperties": false
     },
-    "Status": {"oneOf":[{"$ref":"#/$defs/StatusSummary"},{"$ref":"#/$defs/StatusVerbose"}]},
+    "Status": {"description": "verbose: true adds daemon_hello and raw_status; every other field is the same.", "oneOf":[{"$ref":"#/$defs/StatusSummary"},{"$ref":"#/$defs/StatusVerbose"}]},
     "BufferState": {"enum":["live","retained_after_stop","empty"]},
-    "StatusSummary": {
+    "StatusFields": {
       "type":"object",
       "properties":{
         "daemon":{"type":"object","required":["version","build_id"]},
-        "capture":{"type":"object","required":["enabled","active","connected","serial","configured_device_serial","serial_mismatch","mode","audio_state","buffer"],"properties":{"buffer":{"type":"object","properties":{"state":{"$ref":"#/$defs/BufferState"},"buffered_secs":{"type":"number"},"newest_age_secs":{"type":["number","null"]}},"required":["state","buffered_secs","newest_age_secs"]}}},
+        "recording_control":{"const":"human_managed","description":"Recording, device and settings are changed by the human (Android Studio, arb-tray, arb-cli), never over MCP."},
+        "capture":{"type":"object","required":["enabled","active","connected","serial","configured_device_serial","serial_mismatch","mode","audio_state","buffer"],"properties":{"buffer":{"type":"object","properties":{"state":{"$ref":"#/$defs/BufferState"},"buffered_secs":{"type":"number"},"newest_age_secs":{"type":["number","null"]},"can_save":{"type":"boolean","description":"state != empty: arb_save has evidence to save."}},"required":["state","buffered_secs","newest_age_secs","can_save"]}}},
+        "config_summary":{"$ref":"#/$defs/ConfigSummary"},
         "input_capture":{"$ref":"#/$defs/InputChannels"},
         "device_clock_offset":{"oneOf":[{"$ref":"#/$defs/DeviceClockOffset"},{"type":"null"}]},
         "save":{"type":"object","required":["active_jobs","failed_jobs","oldest_failed_job_id","ring_pinned_chunk_count"]},
         "crash_autosave":{"type":"object","required":["enabled","in_flight","post_roll_until_utc","last_bundle_id","last_error"]},
         "attention":{"type":"array","items":{"type":"object","required":["kind"]}}
       },
-      "required":["daemon","capture","input_capture","device_clock_offset","save","crash_autosave","attention"],"additionalProperties":false
+      "required":["daemon","recording_control","capture","config_summary","input_capture","device_clock_offset","save","crash_autosave","attention"]
     },
+    "StatusSummary": {"allOf":[{"$ref":"#/$defs/StatusFields"}],"unevaluatedProperties":false},
     "StatusVerbose": {
+      "allOf":[{"$ref":"#/$defs/StatusFields"}],
+      "properties": {"daemon_hello": {"$ref": "#/$defs/SystemHelloResponse"}, "raw_status": {"$ref": "#/$defs/SystemStatusResponse"}},
+      "required": ["daemon_hello", "raw_status"],
+      "unevaluatedProperties": false
+    },
+    "ConfigSummary": {
       "type": "object",
-      "properties": {"input_capture":{"$ref":"#/$defs/InputCapture"},"hello": {"$ref": "#/$defs/SystemHelloResponse"}, "status": {"$ref": "#/$defs/SystemStatusResponse"}},
-      "required": ["input_capture","hello", "status"],
+      "description": "Read-only view of config.get; edit settings in Android Studio, arb-tray or arb-cli config set. A field an older arbd omits is null.",
+      "properties": {
+        "capture_enabled": {"type": ["boolean", "null"]},
+        "capture_mode": {"anyOf": [{"$ref": "#/$defs/CaptureMode"}, {"type": "null"}]},
+        "device_serial": {"type": ["string", "null"]},
+        "save_window_secs": {"$ref":"#/$defs/UIntOrNull"},
+        "audio_enabled": {"type": ["boolean", "null"]},
+        "audio_capture_mode": {"anyOf": [{"$ref": "#/$defs/AudioCaptureMode"}, {"type": "null"}]},
+        "crash_autosave_enabled": {"type": ["boolean", "null"]},
+        "crash_autosave_post_roll_ms": {"type": ["integer", "null"], "minimum": 0},
+        "output_dir_override": {"type": ["string", "null"]},
+        "screenshot_dir_override": {"type": ["string", "null"]}
+      },
+      "required": ["capture_enabled", "capture_mode", "device_serial", "save_window_secs", "audio_enabled", "audio_capture_mode", "crash_autosave_enabled", "crash_autosave_post_roll_ms", "output_dir_override", "screenshot_dir_override"],
       "additionalProperties": false
     },
+    "DetailApplied": {"enum": ["full", "summary"]},
+    "SummaryTruncation": {
+      "description": "detail: summary only. Lists cut to their newest rows; pass detail: full or read arb://bundles/{id}/screens for every row.",
+      "anyOf": [
+        {"type": "object", "properties": {"truncated": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "total": {"$ref":"#/$defs/UInt"}, "returned": {"$ref":"#/$defs/UInt"}}, "required": ["field", "total", "returned"], "additionalProperties": false}}, "hint": {"type": "string"}}, "required": ["truncated", "hint"], "additionalProperties": false},
+        {"type": "null"}
+      ]
+    },
+    "SuggestedExcludeTags": {"description": "noise_candidates tags, ready for exclude_tags or arb_query_logs exclude_noise_candidates: true.", "$ref": "#/$defs/Strings"},
     "StreamKind": {"enum": ["video", "audio", "logcat", "input"]},
     "StreamStatus": {"enum": ["present", "partial", "absent", "excluded"]},
     "SystemHelloResponse": {
@@ -1763,14 +1352,15 @@
         "returned_count": {"$ref":"#/$defs/UInt"},
         "has_more": {"type": "boolean"},
         "next_cursor": {"type": ["string", "null"]},
-        "truncated_by_byte_budget": {"description": "true when fewer than limit rows fit the 48 KB body; continue with next_cursor.", "type": "boolean"}
+        "truncated_by_byte_budget": {"description": "true when fewer than limit rows fit the 48 KB body; continue with next_cursor.", "type": "boolean"},
+        "applied_exclude_tags": {"description": "exclude_noise_candidates: true only. Every tag excluded from this page (exclude_tags plus noise_candidates).", "$ref": "#/$defs/Strings"}
       },
       "required": ["fields", "logs", "total_matched", "returned_count", "has_more", "next_cursor", "truncated_by_byte_budget"],
       "additionalProperties": false
     },
     "TimelineOverviewResponse": {
       "type": "object",
-      "properties": {"input_capture":{"$ref":"#/$defs/InputCapture"},"injected_inputs_truncated":{"type":"boolean"},"injected_inputs":{"type":"array","items":{"$ref":"#/$defs/InjectedInput"}},
+      "properties": {"detail_applied": {"$ref": "#/$defs/DetailApplied"}, "summary_truncation": {"$ref": "#/$defs/SummaryTruncation"}, "suggested_exclude_tags": {"$ref": "#/$defs/SuggestedExcludeTags"},"input_capture":{"$ref":"#/$defs/InputCapture"},"injected_inputs_truncated":{"type":"boolean"},"injected_inputs":{"type":"array","items":{"$ref":"#/$defs/InjectedInput"}},
         "carried_in": {"$ref":"#/$defs/CarriedIn"},
         "device_clock_offset": {"$ref": "#/$defs/DeviceClockOffset"},
         "bundle_id": {"type": "string"},
@@ -1804,7 +1394,7 @@
         "unanchored_truncated_count": {"$ref":"#/$defs/UInt"},
         "app_logs": {"type": "array", "items": {"$ref": "#/$defs/AppLogSummary"}}
       },
-      "required": ["input_capture","injected_inputs","process_events","package_filter","warnings",
+      "required": ["input_capture","injected_inputs","process_events","package_filter","warnings","detail_applied","summary_truncation","suggested_exclude_tags",
         "bundle_id",
         "kind",
         "carried_in",

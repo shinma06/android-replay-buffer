@@ -6,11 +6,10 @@
 use serde_json::Value;
 use std::fmt::Write as _;
 
-/// Upper bound of a success summary, including the trailing pointer.
+/// Upper bound of a success summary.
 pub(super) const MAX_SUMMARY_BYTES: usize = 240;
 /// Upper bound of an error summary (`<code>: <message> Hint: <hint>`).
 pub(super) const MAX_ERROR_BYTES: usize = 480;
-const SUFFIX: &str = " See structuredContent.";
 
 fn len(v: &Value) -> usize {
     v.as_array().map_or(0, Vec::len)
@@ -61,19 +60,9 @@ fn truncate(mut s: String, max: usize) -> String {
     s
 }
 
-/// One-line summary of a successful tool result.
+/// One-line summary of a successful tool result. The body itself is in `structuredContent`.
 pub(super) fn summarize_tool_result(tool: &str, body: &Value) -> String {
-    let core = summary_core(tool, body);
-    // Cleanup summaries list every nonempty bucket with its count and are never cut; their
-    // short labels keep them within MAX_ERROR_BYTES.
-    let budget = if matches!(tool, "arb_gc_bundles" | "arb_forget_bundle") {
-        MAX_ERROR_BYTES
-    } else {
-        MAX_SUMMARY_BYTES
-    };
-    let mut line = truncate(core, budget - SUFFIX.len());
-    line.push_str(SUFFIX);
-    line
+    truncate(summary_core(tool, body), MAX_SUMMARY_BYTES)
 }
 
 /// `<error_code>: <message> Hint: <hint>` for an error body.
@@ -93,52 +82,6 @@ fn warnings(body: &Value) -> usize {
 fn summary_core(tool: &str, b: &Value) -> String {
     match tool {
         "arb_status" => status(b),
-        "arb_devices" => {
-            let serials: Vec<Value> = b["devices"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|d| d["serial"].clone())
-                .collect();
-            format!(
-                "Found {} device(s): {}.",
-                serials.len(),
-                list(&Value::Array(serials), 5)
-            )
-        }
-        "arb_capture_start" => format!(
-            "Capture start: started={}, already_active={}, connected={}, serial={}, audio={}, warnings={}.",
-            flag(&b["started"]),
-            flag(&b["already_active"]),
-            flag(&b["connected"]),
-            text(&b["serial"]),
-            text(&b["audio_state"]),
-            warnings(b)
-        ),
-        "arb_capture_stop" => format!(
-            "Capture stop: stopped={}, serial={}, buffer={}, frames={}, logs={}.",
-            flag(&b["stopped"]),
-            text(&b["capture"]["serial"]),
-            text(&b["capture"]["buffer_state"]),
-            num(&b["capture"]["video_frames"]),
-            num(&b["capture"]["log_records"])
-        ),
-        "arb_config_get" | "arb_config_update" => {
-            let c = &b["config"];
-            format!(
-                "{} capture_enabled={}, device_serial={}, save_window_secs={}, capture_mode={}, audio={}.",
-                if tool == "arb_config_get" {
-                    "Config:"
-                } else {
-                    "Config updated:"
-                },
-                flag(&c["capture_enabled"]),
-                text(&c["device_serial"]),
-                num(&c["save_window_secs"]),
-                text(&c["capture_mode"]),
-                flag(&c["audio_enabled"])
-            )
-        }
         "arb_screenshot" => format!(
             "Screenshot saved ({}, {}x{}, staleness={}ms) -> {}.",
             text(&b["source"]),
@@ -149,32 +92,8 @@ fn summary_core(tool: &str, b: &Value) -> String {
                 .map_or_else(|| "0".to_owned(), |n| n.to_string()),
             text(&b["path"])
         ),
-        "arb_save" | "arb_save_logs" => save(b),
-        "arb_jobs" => {
-            if let Some(jobs) = b["jobs"].as_array() {
-                let failed = jobs
-                    .iter()
-                    .filter(|j| j["state"].as_str().is_some_and(|s| s.starts_with("failed")))
-                    .count();
-                format!("{} save job(s), {failed} failed.", jobs.len())
-            } else if b["job"].is_object() && b.get("bundle_id").is_none() {
-                format!(
-                    "Job {} is {}.",
-                    text(&b["job"]["job_id"]),
-                    text(&b["job"]["state"])
-                )
-            } else {
-                save(b)
-            }
-        }
+        "arb_save" => save(b),
         "arb_save_and_inspect" => save_and_inspect(b),
-        other => library_summary(other, b),
-    }
-}
-
-/// Catalog, timeline, frame and export tools.
-fn library_summary(tool: &str, b: &Value) -> String {
-    match tool {
         "arb_list_bundles" => format!(
             "{} of {} bundle(s) listed (has_more={}): {}.",
             len(&b["bundles"]),
@@ -192,26 +111,6 @@ fn library_summary(tool: &str, b: &Value) -> String {
                 3
             )
         ),
-        "arb_trash_bundle" | "arb_restore_bundle" => format!(
-            "Bundle {} is now {} (disk={}).",
-            text(&b["bundle_id"]),
-            text(&b["state"]),
-            text(&b["disk_state"])
-        ),
-        "arb_gc_bundles" => {
-            let mode = if b["dry_run"] == true {
-                "GC preview (run dry_run:false to delete)"
-            } else {
-                "GC"
-            };
-            let mut nonempty = buckets(&b["preview"]);
-            nonempty.extend(buckets(b));
-            let reclaim = b["preview"]["estimated_reclaim_bytes"]
-                .as_u64()
-                .map_or_else(String::new, |n| format!(", ~{n} B reclaimable"));
-            format!("{mode}: {}{reclaim}.", join_buckets(&nonempty))
-        }
-        "arb_forget_bundle" => format!("Forget: {}.", join_buckets(&buckets(b))),
         other => evidence_summary(other, b),
     }
 }
@@ -220,7 +119,7 @@ fn library_summary(tool: &str, b: &Value) -> String {
 fn evidence_summary(tool: &str, b: &Value) -> String {
     match tool {
         "arb_timeline_overview" => format!(
-            "Timeline {}: {} frames, {} crashes, {} process_events, {} screens, {} taps, {} injected, {} error groups (warnings={}).",
+            "Timeline {}: {} frames, {} crashes, {} process_events, {} screens, {} taps, {} injected, {} error groups (warnings={}){}.",
             text(&b["bundle_id"]),
             num(&b["frame_count"]),
             len(&b["crashes"]),
@@ -232,7 +131,8 @@ fn evidence_summary(tool: &str, b: &Value) -> String {
                 .as_u64()
                 .or_else(|| b["unique_error_logs"].as_u64())
                 .map_or_else(|| "0".to_owned(), |n| n.to_string()),
-            warnings(b)
+            warnings(b),
+            detail_note(b)
         ),
         "arb_query_logs" => format!(
             "Logs: {} row(s) returned of {} matched (has_more={}, unanchored={}, warnings={}).",
@@ -263,11 +163,12 @@ fn evidence_summary(tool: &str, b: &Value) -> String {
                 ("MP4", path.unwrap_or("none").to_owned())
             };
             format!(
-                "Exported {kind} -> {path} (burned_tap_count={}, warnings={}).",
+                "Exported {kind} -> {path} (burned_tap_count={}, warnings={}{}).",
                 b["burned_tap_count"]
                     .as_u64()
                     .map_or_else(|| "0".to_owned(), |n| n.to_string()),
-                warnings(b)
+                warnings(b),
+                encoding_note(b)
             )
         }
         "arb_export_frame_png" => format!(
@@ -290,31 +191,42 @@ fn duration_ms(save: &Value) -> String {
         .map_or_else(|| "?".to_owned(), |n| n.to_string())
 }
 
-/// Every nonempty result bucket (an array of IDs or failures) with its count, in key order.
-fn buckets(v: &Value) -> Vec<(String, usize)> {
-    v.as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, value)| {
-            let n = value.as_array()?.len();
-            let label = key
-                .trim_end_matches("_ids")
-                .trim_start_matches("skipped_")
-                .trim_end_matches("_bundle");
-            (n > 0).then(|| (label.to_owned(), n))
-        })
-        .collect()
+/// A re-encoded export splits held frames at overlay boundaries, so its frame count differs.
+fn encoding_note(b: &Value) -> String {
+    if b["encoding_mode"] == "reencode_overlay" {
+        format!(
+            ", reencode_overlay frames {}->{}",
+            num(&b["source_frame_count"]),
+            num(&b["exported_frame_count"])
+        )
+    } else {
+        String::new()
+    }
 }
 
-fn join_buckets(buckets: &[(String, usize)]) -> String {
-    if buckets.is_empty() {
-        return "nothing to do".to_owned();
+/// `detail: "summary"` names how many lists it cut.
+fn detail_note(b: &Value) -> String {
+    let cut = len(&b["summary_truncation"]["truncated"]);
+    if b["detail_applied"] == "summary" {
+        format!(", detail=summary, {cut} list(s) cut")
+    } else {
+        String::new()
     }
-    buckets
-        .iter()
-        .map(|(name, n)| format!("{name}={n}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+}
+
+/// Where the save window ended and whether GC manages the destination.
+fn save_notes(save: &Value) -> String {
+    let mut notes = String::new();
+    if save["window_anchor"] == "retained_buffer_end" {
+        notes.push_str(", anchor=retained_buffer_end");
+        if let Some(age) = save["retained_buffer_age_ms"].as_u64() {
+            let _ = write!(notes, " age={age}ms");
+        }
+    }
+    if save["storage_scope"] == "unmanaged" {
+        notes.push_str(", storage=unmanaged (not_gc_managed)");
+    }
+    notes
 }
 
 fn created_dest_dir(save: &Value) -> &'static str {
@@ -337,7 +249,7 @@ fn save_and_inspect(b: &Value) -> String {
         format!(", save_warnings={save_warnings}")
     };
     format!(
-        "Saved{} {} ({}ms, crashes={}, process_events={}, error_groups={}, taps={}, injected={}, warnings={}{save_note}).",
+        "Saved{} {} ({}ms, crashes={}, process_events={}, error_groups={}, taps={}, injected={}, warnings={}{save_note}{}{}).",
         created_dest_dir(s),
         text(&b["bundle_id"]),
         duration_ms(s),
@@ -348,13 +260,15 @@ fn save_and_inspect(b: &Value) -> String {
             .map_or_else(|| "0".to_owned(), |n| n.to_string()),
         len(&b["taps"]),
         len(&b["injected_inputs"]),
-        len(&b["warnings"])
+        len(&b["warnings"]),
+        save_notes(s),
+        detail_note(b)
     )
 }
 
 fn save(b: &Value) -> String {
     format!(
-        "Saved{} {} ({}ms, frames={}, logs={}, warnings={}).",
+        "Saved{} {} ({}ms, frames={}, logs={}, warnings={}{}).",
         created_dest_dir(b),
         text(&b["bundle_id"]),
         duration_ms(b),
@@ -364,29 +278,16 @@ fn save(b: &Value) -> String {
         b["log_count"]
             .as_u64()
             .map_or_else(|| "0".to_owned(), |n| n.to_string()),
-        warnings(b)
+        warnings(b),
+        save_notes(b)
     )
 }
 
+/// The same line for both forms: `verbose: true` only adds raw daemon views to the body.
 fn status(b: &Value) -> String {
-    if b.get("hello").is_some() {
-        let cap = &b["status"]["capture"];
-        return format!(
-            "ARB daemon {}: capture={} (serial={}), buffer={}s, failed_jobs={} (verbose).",
-            text(&b["hello"]["daemon_version"]),
-            if cap["active"] == true {
-                "active"
-            } else {
-                "stopped"
-            },
-            text(&cap["serial"]),
-            num(&b["status"]["buffered_secs"]),
-            num(&b["status"]["failed_save_jobs"])
-        );
-    }
     let cap = &b["capture"];
     format!(
-        "ARB daemon {}: capture={} (serial={}), buffer={} ({}s), failed_jobs={}, attention={}.",
+        "ARB daemon {}: capture={} (serial={}), buffer={} ({}s, can_save={}), failed_jobs={}, attention={}.",
         text(&b["daemon"]["version"]),
         if cap["active"] == true {
             "active"
@@ -396,6 +297,7 @@ fn status(b: &Value) -> String {
         text(&cap["serial"]),
         text(&cap["buffer"]["state"]),
         num(&cap["buffer"]["buffered_secs"]),
+        flag(&cap["buffer"]["can_save"]),
         num(&b["save"]["failed_jobs"]),
         len(&b["attention"])
     )
@@ -421,7 +323,8 @@ mod tests {
             ] {
                 let line = summarize_tool_result(name, &body);
                 assert!(line.len() <= MAX_SUMMARY_BYTES, "{name}: {line}");
-                assert!(line.ends_with("See structuredContent."), "{name}: {line}");
+                assert!(!line.contains("structuredContent"), "{name}: {line}");
+                assert!(line.ends_with('.'), "{name}: {line}");
                 assert!(!line.contains('\n'), "{name}");
                 assert!(serde_json::from_str::<serde_json::Value>(&line).is_err());
             }
@@ -453,13 +356,8 @@ mod tests {
             for tool in table["tools"].as_array().unwrap() {
                 let name = tool["name"].as_str().unwrap();
                 let line = summarize_tool_result(name, &body);
-                let max = if matches!(name, "arb_gc_bundles" | "arb_forget_bundle") {
-                    MAX_ERROR_BYTES
-                } else {
-                    MAX_SUMMARY_BYTES
-                };
-                assert!(line.len() <= max, "{line}");
-                assert!(line.ends_with("See structuredContent."), "{line}");
+                assert!(line.len() <= MAX_SUMMARY_BYTES, "{line}");
+                assert!(line.ends_with('.'), "{line}");
             }
             let line = summarize_error(&body);
             assert!(
@@ -471,35 +369,59 @@ mod tests {
 
     #[test]
     fn status_and_overview_summaries_name_the_next_facts() {
-        let status = json!({"daemon":{"version":"1.2.3"},"capture":{"active":true,"serial":"emu-1","buffer":{"state":"live","buffered_secs":42}},"save":{"failed_jobs":1},"attention":[{"kind":"failed_jobs","count":1}]});
+        let status = json!({"daemon":{"version":"1.2.3"},"capture":{"active":true,"serial":"emu-1","buffer":{"state":"live","buffered_secs":42,"can_save":true}},"save":{"failed_jobs":1},"attention":[{"kind":"failed_jobs","count":1}]});
         assert_eq!(
             summarize_tool_result("arb_status", &status),
-            "ARB daemon 1.2.3: capture=active (serial=emu-1), buffer=live (42s), failed_jobs=1, attention=1. See structuredContent."
+            "ARB daemon 1.2.3: capture=active (serial=emu-1), buffer=live (42s, can_save=true), failed_jobs=1, attention=1."
+        );
+        let mut verbose = status.clone();
+        verbose["daemon_hello"] = json!({"daemon_version":"1.2.3"});
+        verbose["raw_status"] = json!({});
+        assert_eq!(
+            summarize_tool_result("arb_status", &verbose),
+            summarize_tool_result("arb_status", &status)
         );
         let overview = json!({"bundle_id":"b1","frame_count":90,"crashes":[{}],"process_events":[],"screens":[{},{}],"taps":[{}],"injected_inputs":[],"warnings":[],"unique_error_logs":3});
         assert_eq!(
             summarize_tool_result("arb_timeline_overview", &overview),
-            "Timeline b1: 90 frames, 1 crashes, 0 process_events, 2 screens, 1 taps, 0 injected, 3 error groups (warnings=0). See structuredContent."
+            "Timeline b1: 90 frames, 1 crashes, 0 process_events, 2 screens, 1 taps, 0 injected, 3 error groups (warnings=0)."
         );
-        let gc = json!({"dry_run":true,"preview":{"candidate_bundle_ids":[],"missing_bundle_ids":[],"legacy_bundle_ids":[],"unmanaged_bundle_ids":[],"expired_lease_ids":["l1"],"estimated_reclaim_bytes":0},"purged_bundle_ids":[],"skipped_leased_bundle_ids":["b1","b2"],"skipped_active_job_bundle_ids":[],"skipped_unmanaged_or_legacy_bundle_ids":[],"skipped_in_grace_bundle_ids":["b3"],"failed":[],"reaped_lease_ids":[]});
-        assert_eq!(
-            summarize_tool_result("arb_gc_bundles", &gc),
-            "GC preview (run dry_run:false to delete): expired_lease=1, in_grace=1, leased=2, ~0 B reclaimable. See structuredContent."
+        let mut summary = overview;
+        summary["detail_applied"] = json!("summary");
+        summary["summary_truncation"] =
+            json!({"truncated":[{"field":"screens","total":20,"returned":12}],"hint":"h"});
+        assert!(
+            summarize_tool_result("arb_timeline_overview", &summary)
+                .ends_with("(warnings=0), detail=summary, 1 list(s) cut.")
         );
-        let every = |n: usize| json!(vec!["bundle-0000000000000-00000-0000"; n]);
-        let full = json!({"dry_run":true,"preview":{"candidate_bundle_ids":every(9),"missing_bundle_ids":every(9),"legacy_bundle_ids":every(9),"unmanaged_bundle_ids":every(9),"expired_lease_ids":every(9),"estimated_reclaim_bytes":123_456_789_012_u64},"purged_bundle_ids":every(9),"skipped_leased_bundle_ids":every(9),"skipped_active_job_bundle_ids":every(9),"skipped_unmanaged_or_legacy_bundle_ids":every(9),"skipped_in_grace_bundle_ids":every(9),"failed":every(9),"reaped_lease_ids":every(9)});
-        let line = summarize_tool_result("arb_gc_bundles", &full);
-        assert_eq!(line.matches("=9").count(), 12, "{line}");
-        assert!(line.ends_with("See structuredContent."), "{line}");
         let committed = json!({"bundle_id":"b3","actual_video_duration_ms":900,"warnings":[],"warning":"parent directory could not be fsynced"});
         assert!(summarize_tool_result("arb_save", &committed).contains("warnings=1"));
         let trimmed = json!({"share_mp4_path":"/x.mp4","warnings":[{"code":"no_taps_to_burn","message":"m"}],"warning":"trash failed"});
         assert!(summarize_tool_result("arb_export_trim", &trimmed).contains("warnings=2"));
+        let burned = json!({"share_mp4_path":"/x.mp4","burned_tap_count":2,"warnings":[],"encoding_mode":"reencode_overlay","source_frame_count":10,"exported_frame_count":14,"frame_count_note":"overlay_split_held_frames"});
+        assert_eq!(
+            summarize_tool_result("arb_export_trim", &burned),
+            "Exported MP4 -> /x.mp4 (burned_tap_count=2, warnings=0, reencode_overlay frames 10->14)."
+        );
         let logs_only = json!({"bundle_id":"b2","actual_video_duration_ms":0,"actual_log_duration_ms":60000,"video_frame_count":0,"log_count":12,"warnings":[]});
         assert_eq!(
             summarize_tool_result("arb_save", &logs_only),
-            "Saved b2 (60000ms, frames=0, logs=12, warnings=0). See structuredContent."
+            "Saved b2 (60000ms, frames=0, logs=12, warnings=0)."
         );
+        let stopped = json!({"bundle_id":"b4","actual_video_duration_ms":5000,"video_frame_count":150,"log_count":3,"warnings":[],
+            "window_anchor":"retained_buffer_end","retained_buffer_age_ms":42000,"storage_scope":"unmanaged","info_codes":["not_gc_managed"]});
+        assert_eq!(
+            summarize_tool_result("arb_save", &stopped),
+            "Saved b4 (5000ms, frames=150, logs=3, warnings=0, anchor=retained_buffer_end age=42000ms, storage=unmanaged (not_gc_managed))."
+        );
+        let inspected = json!({"bundle_id":"b4","save":stopped,"crashes":[],"process_events":[],"error_logs":{"unique_count":0},"taps":[],"injected_inputs":[],"warnings":[]});
+        let line = summarize_tool_result("arb_save_and_inspect", &inspected);
+        assert!(
+            line.contains("anchor=retained_buffer_end age=42000ms"),
+            "{line}"
+        );
+        assert!(line.contains("storage=unmanaged"), "{line}");
+        assert!(line.len() <= MAX_SUMMARY_BYTES, "{line}");
         let error = json!({"error_code":"BUNDLE_NOT_FOUND","message":"Bundle not found.","hint":"Check the bundle ID."});
         assert_eq!(
             summarize_error(&error),
