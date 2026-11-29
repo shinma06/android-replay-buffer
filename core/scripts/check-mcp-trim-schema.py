@@ -6,6 +6,7 @@
 """
 import argparse
 import json
+import re
 import runpy
 import shutil
 import subprocess
@@ -18,6 +19,53 @@ from referencing import Registry
 
 VERSIONS = runpy.run_path(str(Path(__file__).with_name("mcp_versions.py")))["VERSIONS"]
 TOOLS_LIST_BUDGET = 30_000
+
+
+JAPANESE = re.compile("[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def generated_text(text, body):
+    """`text` without the string values of `body`: echoed paths and IDs may be Japanese."""
+    values = []
+
+    def collect(node):
+        if isinstance(node, str):
+            values.append(node)
+        elif isinstance(node, dict):
+            for child in node.values():
+                collect(child)
+        elif isinstance(node, list):
+            for child in node:
+                collect(child)
+
+    collect(body)
+    values = sorted(filter(None, values), key=len, reverse=True)
+    for value in values:
+        text = text.replace(value, "")
+    # A summary cut at its budget ends with `...`: drop the echoed value prefix before it.
+    cut = text.rfind("...")
+    if cut >= 0:
+        head = text[:cut]
+        longest = max((n for v in values for n in range(1, len(v) + 1) if head.endswith(v[:n])), default=0)
+        text = head[:cut - longest] + text[cut:]
+    return text
+
+
+def tool_body(result, version):
+    """The tool body for the negotiated revision. `2025-06-18`+ carries it once in
+    `structuredContent` with a short English summary (never the JSON again) in `content[0].text`;
+    older revisions carry the complete JSON text and no `structuredContent`."""
+    text = result["content"][0]["text"]
+    if version < VERSIONS["V2025_06_18"]:
+        assert "structuredContent" not in result, result
+        return json.loads(text)
+    assert text.strip() and len(text.encode()) <= 480 and len(text.splitlines()) <= 2, text
+    assert not JAPANESE.search(generated_text(text, result.get("structuredContent"))), text
+    try:
+        json.loads(text)
+    except ValueError:
+        return result["structuredContent"]
+    raise AssertionError(f"content[0].text repeats the JSON body: {text[:120]}")
 
 
 def check_refs(node, root):
@@ -34,14 +82,14 @@ def check_refs(node, root):
             check_refs(child, root)
 
 
-def check_silent_success(call, fixture, outputs, rows):
+def check_silent_success(call, fixture, outputs, rows, version):
     for row in rows:
         name = row["tool"]
         args = dict(row["arguments"])
         if name != "arb_screenshot":
             args["bundle_id"] = str(fixture)
         response, _ = call("tools/call", {"name": name, "arguments": args})
-        body = json.loads(response["content"][0]["text"])
+        body = tool_body(response, version)
         Draft202012Validator(outputs[name], registry=Registry()).validate(body)
         assert response["isError"] == ("error" in row), (row["id"], body)
         if "error" in row:
@@ -93,6 +141,9 @@ def check_version(cli, flags, fixture, version, rows):
             assert size <= TOOLS_LIST_BUDGET, size
             tools = result["tools"]
             assert len(tools) == 21 and "nextCursor" not in result
+            # The MCP surface is English; the IDE keeps its own Japanese UX.
+            assert not JAPANESE.search(json.dumps(hello, ensure_ascii=False)), hello
+            assert not JAPANESE.search(json.dumps(result, ensure_ascii=False))
             outputs_by_tool = {}
             for tool in tools:
                 assert "outputSchema" not in tool, tool["name"]
@@ -101,6 +152,7 @@ def check_version(cli, flags, fixture, version, rows):
                 content = read["contents"][0]
                 assert content["uri"] == uri and content["mimeType"] == "application/schema+json"
                 output = json.loads(content["text"])
+                assert not JAPANESE.search(content["text"]), uri
                 assert output["$schema"] == "https://json-schema.org/draft/2020-12/schema"
                 outputs_by_tool[tool["name"]] = output
                 for schema in (tool["inputSchema"], output):
@@ -114,7 +166,7 @@ def check_version(cli, flags, fixture, version, rows):
             for args in ({}, {"verbose": True}):
                 status, _ = call("tools/call", {"name":"arb_status", "arguments":args})
                 assert not status["isError"], status
-                body = json.loads(status["content"][0]["text"])
+                body = tool_body(status, version)
                 Draft202012Validator(outputs_by_tool["arb_status"], registry=Registry()).validate(body)
                 status_bytes.append(len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()))
                 if args:
@@ -124,7 +176,7 @@ def check_version(cli, flags, fixture, version, rows):
                     assert "hello" not in body and "status" not in body
             assert status_bytes[0] < status_bytes[1]
             print(f"{version} tools/list={size} B, status={status_bytes[0]} B, verbose={status_bytes[1]} B")
-            check_silent_success(call, fixture, outputs_by_tool, rows)
+            check_silent_success(call, fixture, outputs_by_tool, rows, version)
             trim = next(t for t in tools if t["name"] == "arb_export_trim")
             inputs = Draft202012Validator(trim["inputSchema"], registry=Registry())
             outputs = Draft202012Validator(outputs_by_tool[trim["name"]], registry=Registry())
@@ -134,9 +186,7 @@ def check_version(cli, flags, fixture, version, rows):
                 inputs.validate(args)
                 exported, _ = call("tools/call", {"name": trim["name"], "arguments": args})
                 assert exported["isError"] is False, exported
-                body = json.loads(exported["content"][0]["text"])
-                if version >= VERSIONS["V2025_06_18"]:
-                    assert exported["structuredContent"] == body
+                body = tool_body(exported, version)
                 outputs.validate(body)
                 for key in ("in_time_ns", "out_time_ns"):
                     assert body[key] == args[key]
@@ -144,7 +194,7 @@ def check_version(cli, flags, fixture, version, rows):
             result, _ = call("tools/call", {"name": trim["name"], "arguments": {
                 "bundle_id": str(fixture), "format": "bundle", "output_path": str(copied_share),
                 "in_frame_index": 0, "out_frame_index": 0}})
-            body = json.loads(result["content"][0]["text"])
+            body = tool_body(result, version)
             outputs.validate(body)
             assert copied_share.is_file() and Path(body["output_path"]).is_dir()
             assert "default_export_dir" in body["info_codes"]
@@ -161,7 +211,7 @@ def check_payloads(call, request, fixture, outputs, version):
     inline JPEG tiles versus the lossless PNG. Prints the measured body sizes."""
     compact = lambda value: len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
     listed, _ = call("tools/call", {"name": "arb_list_bundles", "arguments": {"limit": 1}})
-    body = json.loads(listed["content"][0]["text"])
+    body = tool_body(listed, version)
     Draft202012Validator(outputs["arb_list_bundles"], registry=Registry()).validate(body)
     assert {"bundles", "total_count", "has_more", "next_cursor"} <= set(body), body
     assert all("created_utc" not in row for row in body["bundles"])
@@ -171,7 +221,7 @@ def check_payloads(call, request, fixture, outputs, version):
                 "include_images": True, "image_format": image_format}
         result, _ = call("tools/call", {"name": "arb_inspect_frames", "arguments": args})
         assert result["isError"] is False, result
-        body = json.loads(result["content"][0]["text"])
+        body = tool_body(result, version)
         Draft202012Validator(outputs["arb_inspect_frames"], registry=Registry()).validate(body)
         block = next(b for b in result["content"] if b["type"] == "image")
         assert block["mimeType"] == f"image/{image_format}" and body["image_format"] == image_format

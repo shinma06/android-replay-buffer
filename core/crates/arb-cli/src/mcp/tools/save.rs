@@ -17,7 +17,7 @@ impl McpServer {
     pub(super) fn tool_jobs(&mut self, args: &Map<String, Value>) -> Result<ToolOutput, Failure> {
         let action = args["action"]
             .as_str()
-            .ok_or_else(|| Failure::invalid("action を指定してください。"))?;
+            .ok_or_else(|| Failure::invalid("action is required"))?;
         if action == "list" {
             let params = args
                 .get("state")
@@ -25,7 +25,7 @@ impl McpServer {
             let mut result = self.call_daemon("save.list_jobs", &params)?;
             let jobs = result["jobs"]
                 .as_array_mut()
-                .ok_or_else(|| Failure::unavailable("ジョブ一覧を取得できません。"))?;
+                .ok_or_else(|| Failure::unavailable("the job list response has no jobs"))?;
             for job in jobs {
                 *job = project_job(job);
             }
@@ -35,7 +35,7 @@ impl McpServer {
             .get("job_id")
             .and_then(Value::as_str)
             .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| Failure::invalid("job_id を指定してください。"))?;
+            .ok_or_else(|| Failure::invalid("job_id is required"))?;
         let mut params = json!({"job_id":id});
         let method = match action {
             "retarget" => {
@@ -46,7 +46,7 @@ impl McpServer {
             }
             "retry" => "save.retry",
             "discard" => "save.discard",
-            _ => return Err(Failure::invalid("未知のジョブ操作です。")),
+            _ => return Err(Failure::invalid("unknown job action")),
         };
         let result = self.call_daemon(method, &params)?;
         if action == "discard" {
@@ -69,7 +69,8 @@ impl McpServer {
     ) -> Result<ToolOutput, Failure> {
         let method = save_method(args);
         let mut result = self.tool_save(method, args)?;
-        self.activity.notify(&self.session, "保存完了・証跡を確認");
+        self.activity
+            .notify(&self.session, "saved; reading evidence");
         if let Err(mut error) = self.inspect_saved(args, &mut result) {
             error.add_save(result.body);
             return Err(error);
@@ -90,9 +91,7 @@ impl McpServer {
         let params = project::overview::params(id.clone(), Some(&limit), args);
         let mut overview = self.call_daemon("timeline.overview", &params)?;
         if !overview["unique_error_logs"].is_u64() {
-            return Err(Failure::unavailable(
-                "エラーを集約するには arbd を更新してください",
-            ));
+            return Err(Failure::unavailable("update arbd to group error logs"));
         }
         project::overview::project(&mut overview, self.version, Zone::from_args(args));
         let error_logs = project::overview::error_groups(&mut overview, &id, args);
@@ -202,7 +201,7 @@ pub(crate) fn save_content(mut response: Value) -> Result<ToolOutput, Failure> {
                 Some("integrity") => "SAVE_FAILED",
                 _ => "FAILED_RETRYABLE",
             },
-            message: "保存に失敗しました。ジョブの状態を確認してください。".into(),
+            message: "Save failed. Check the job state.".into(),
             detail: Some(response),
             hint: None,
         });

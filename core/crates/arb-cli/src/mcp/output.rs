@@ -28,30 +28,42 @@ impl ToolOutput {
     pub(super) fn add_link(&mut self, link: ResourceLink) {
         self.links.get_or_insert_with(Vec::new).push(link);
     }
-    pub(super) fn result(mut self, version: ProtocolVersion) -> Value {
+    /// The negotiated result envelope. Revisions with `structuredContent` carry the body once
+    /// there and a one-line English summary in `content[0].text`; older revisions carry the
+    /// complete JSON text. Image and `resource_link` blocks follow in both cases.
+    pub(super) fn result(mut self, tool: &str, version: ProtocolVersion) -> Value {
         if let Some(links) = &self.links {
             self.body["resource_links"] = json!(links);
         }
-        let mut content = vec![text_block(&self.body)];
+        super::english::project(&mut self.body);
+        let concise = version.concise_text_with_structured_content();
+        let text = if concise {
+            super::summary::summarize_tool_result(tool, &self.body)
+        } else {
+            self.body.to_string()
+        };
+        let mut content = vec![text_block(&text)];
         content.extend(self.image);
         if version.supports_resource_link_block() {
             content.extend(self.links.iter().flatten().map(ResourceLink::block));
         }
         let mut result = json!({"isError":false,"content":content});
-        if version.supports_structured_content() {
+        if concise {
             result["structuredContent"] = self.body;
         }
         result
     }
 }
 
-fn text_block(body: &Value) -> Value {
-    json!({"type":"text","text":body.to_string()})
+fn text_block(text: &str) -> Value {
+    json!({"type":"text","text":text})
 }
-pub(super) fn error(body: Value, version: ProtocolVersion) -> Value {
-    let mut result = json!({"isError":true,"content":[text_block(&body)]});
-    if version.supports_structured_content() {
-        result["structuredContent"] = body;
+pub(super) fn error(mut body: Value, version: ProtocolVersion) -> Value {
+    super::english::project(&mut body);
+    if version.concise_text_with_structured_content() {
+        let text = super::summary::summarize_error(&body);
+        json!({"isError":true,"content":[text_block(&text)],"structuredContent":body})
+    } else {
+        json!({"isError":true,"content":[text_block(&body.to_string())]})
     }
-    result
 }

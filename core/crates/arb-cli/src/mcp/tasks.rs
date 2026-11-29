@@ -83,10 +83,10 @@ impl Activity {
             return;
         }
         if error.is_none() {
-            self.notify(s, "完了");
+            self.notify(s, "completed");
         } else {
-            self.notify(s, "失敗");
-            self.log(s, 4, "失敗");
+            self.notify(s, "failed");
+            self.log(s, 4, "failed");
         }
     }
 }
@@ -99,7 +99,7 @@ fn now() -> String {
     arb_core::time::format_unix_secs_iso8601(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 fn cancelled() -> Failure {
-    Failure::new(-32800, "CANCELLED", "タスクはキャンセルされました")
+    Failure::new(-32800, "CANCELLED", "the task was cancelled")
 }
 
 struct Task {
@@ -155,7 +155,7 @@ impl Session {
                 .store(u8::try_from(n).expect("eight levels"), Ordering::Relaxed);
             rpc_ok(id, &json!({}))
         } else {
-            rpc_error(id, -32602, "未知のログレベルです")
+            rpc_error(id, -32602, "unknown log level")
         }
     }
     pub(super) fn shutdown(&self) {
@@ -179,20 +179,20 @@ impl Session {
             ));
         }
         let Some(key) = p.get("taskId") else {
-            return Some(rpc_error(id, -32602, "taskId は必須です"));
+            return Some(rpc_error(id, -32602, "taskId is required"));
         };
         let Some(key) = key.as_str() else {
-            return Some(rpc_error(id, -32602, "taskId は文字列で指定してください"));
+            return Some(rpc_error(id, -32602, "taskId must be a string"));
         };
         let Some(t) = tasks.get_mut(key) else {
-            return Some(rpc_error(id, -32602, "未知または期限切れの taskId です"));
+            return Some(rpc_error(id, -32602, "unknown or expired taskId"));
         };
         Some(match method {
             "tasks/get" => rpc_ok(id, &t.view),
             "tasks/cancel" if t.result.is_none() => {
                 let replies = t.settle(
                     "cancelled",
-                    "キャンセル",
+                    "cancelled",
                     cancelled().result(super::ProtocolVersion::V2025_11_25),
                 );
                 let view = t.view.clone();
@@ -200,12 +200,12 @@ impl Session {
                 send_replies(replies);
                 rpc_ok(id, &view)
             }
-            "tasks/cancel" => rpc_error(id, -32602, "終了済みタスクです"),
+            "tasks/cancel" => rpc_error(id, -32602, "the task has already finished"),
             _ => {
                 if let Some(r) = &t.result {
                     rpc_ok(id, r)
                 } else if t.waiters.len() >= MAX_TASKS {
-                    rpc_error(id, -32603, "待機要求が上限に達しました")
+                    rpc_error(id, -32603, "too many pending tasks/result requests")
                 } else {
                     t.waiters.push(id.clone());
                     return None;
@@ -220,9 +220,9 @@ impl Session {
             if t.result.is_none() {
                 let failed = result["isError"] == true;
                 let (status, msg) = if failed {
-                    ("failed", "実行に失敗しました")
+                    ("failed", "the tool call failed")
                 } else {
-                    ("completed", "完了")
+                    ("completed", "completed")
                 };
                 let replies = t.settle(status, msg, result);
                 drop(tasks);
@@ -245,7 +245,7 @@ impl McpServer {
                 .get("ttl")
                 .is_some_and(|v| !v.is_null() && !v.is_u64())
         {
-            return rpc_error(id, -32602, "task.ttl はミリ秒単位の非負整数です");
+            return rpc_error(id, -32602, "task.ttl must be a non-negative integer (ms)");
         }
         self.session.reap();
         let ttl = params["ttl"]
@@ -254,11 +254,11 @@ impl McpServer {
             .clamp(1, MAX_RETENTION_MS);
         let key = self.session.seq.fetch_add(1, Ordering::Relaxed).to_string();
         let created = now();
-        let view = json!({"taskId":key,"status":"working","statusMessage":"実行中","createdAt":created,"lastUpdatedAt":created,"ttl":ttl,"pollInterval":100});
+        let view = json!({"taskId":key,"status":"working","statusMessage":"working","createdAt":created,"lastUpdatedAt":created,"ttl":ttl,"pollInterval":100});
         {
             let mut tasks = self.session.tasks.lock().expect("task registry");
             if tasks.len() >= MAX_TASKS {
-                return rpc_error(id, -32603, "保持中のタスクが上限に達しました");
+                return rpc_error(id, -32603, "too many retained tasks");
             }
             tasks.insert(
                 key.clone(),

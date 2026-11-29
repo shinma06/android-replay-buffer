@@ -507,9 +507,50 @@ class McpClient:
         return self._stderr
 
 
+JAPANESE_SCRIPT = re.compile("[\u3040-\u30ff\u4e00-\u9fff]")
+
+
+def _strings(node: Any) -> list[str]:
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, dict):
+        return [s for child in node.values() for s in _strings(child)]
+    if isinstance(node, list):
+        return [s for child in node for s in _strings(child)]
+    return []
+
+
+def concise_summary(text: str, body: Any = None) -> bool:
+    """`content[0].text` on MCP `2025-06-18`+: a short English line, never the JSON body again.
+    String values echoed from `body` (paths, IDs) may contain Japanese and are not judged."""
+    generated = text
+    values = sorted(filter(None, _strings(body)), key=len, reverse=True)
+    for value in values:
+        generated = generated.replace(value, "")
+    cut = generated.rfind("...")
+    if cut >= 0:  # a summary cut at its budget: drop the echoed value prefix before `...`
+        head = generated[:cut]
+        longest = max((n for v in values for n in range(1, len(v) + 1) if head.endswith(v[:n])), default=0)
+        generated = head[:cut - longest] + generated[cut:]
+    if not text.strip() or len(text.encode()) > 480 or len(text.splitlines()) > 2 or JAPANESE_SCRIPT.search(generated):
+        return False
+    try:
+        json.loads(text)
+    except ValueError:
+        return True
+    return False
+
+
 def tool_text(response: dict[str, Any]) -> Any:
-    block = response["result"]["content"][0]
-    return json.loads(block["text"])
+    """The tool body: `structuredContent` (primary payload on `2025-06-18`+, whose text block is a
+    concise summary) or the complete JSON text on older revisions."""
+    result = response["result"]
+    text = result["content"][0]["text"]
+    if "structuredContent" in result:
+        if not concise_summary(text, result["structuredContent"]):
+            raise AssertionError(f"content[0].text is not a concise summary: {text[:120]!r}")
+        return result["structuredContent"]
+    return json.loads(text)
 
 
 # --------------------------------------------------------------------------------------------
@@ -1038,6 +1079,8 @@ def section_mcp(report: Report, ctx: dict[str, Any], iso: Isolated, fixture: Pat
                 "mode": "single", "bundle_id": str(fixture), "frame_index": 32,
             })["result"]
             links = [block for block in frame["content"] if block["type"] == "resource_link"]
+            sec.check("current MCP carries the body once with a concise text summary",
+                      concise_summary(frame["content"][0]["text"], frame.get("structuredContent")))
             sec.check("default inspection returns metadata and a PNG link",
                       frame["structuredContent"]["frames"][0]["frame_index"] == 32
                       and len(links) == 1 and not any(block["type"] == "image" for block in frame["content"]))
@@ -1888,6 +1931,23 @@ def self_test() -> int:
     for mutation in [True, None, 0]:
         require(f"capture_enabled mutation {mutation!r} rejected", not fresh_config_matches(dict(defaults, capture_enabled=mutation)))
     require("missing capture_enabled rejected", not fresh_config_matches({k: v for k, v in defaults.items() if k != "capture_enabled"}))
+
+    # MCP result framing: legacy JSON text versus structuredContent with a concise summary.
+    legacy = {"result": {"content": [{"type": "text", "text": "{\"bundle_id\":\"b\"}"}]}}
+    modern = {"result": {"content": [{"type": "text", "text": "Timeline b: 3 frames. See structuredContent."}],
+                         "structuredContent": {"bundle_id": "b"}}}
+    doubled = {"result": {"content": [{"type": "text", "text": "{\"bundle_id\":\"b\"}"}],
+                          "structuredContent": {"bundle_id": "b"}}}
+    require("legacy MCP text is the body", tool_text(legacy) == {"bundle_id": "b"})
+    require("modern MCP body is structuredContent", tool_text(modern) == {"bundle_id": "b"})
+    try:
+        tool_text(doubled)
+        require("doubled MCP JSON rejected", False)
+    except AssertionError:
+        pass
+    require("Japanese MCP summary rejected", not concise_summary("保存しました"))
+    require("truncated echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/ab... See structuredContent.", {"path": "/ユーザー/abcdef.png"}))
+    require("echoed Japanese path accepted", concise_summary("Saved -> /ユーザー/a.png. See structuredContent.", {"path": "/ユーザー/a.png"}))
 
     # pure helpers
     require("normalize_os", normalize_os("Darwin") == "macos" and normalize_os("win32") == "windows" and normalize_os("Linux") == "linux")

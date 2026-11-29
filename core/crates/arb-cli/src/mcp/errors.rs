@@ -2,7 +2,7 @@ use super::{JSONRPC_INVALID_PARAMS, validate::Violation, version::ProtocolVersio
 use crate::rpc::RpcClientError;
 use serde_json::{Value, json};
 /// PNG export never replaces a file, so the remedy is always a new destination.
-const EXPORT_PNG_CONFLICT: &str = "既存のファイルは上書きされません。別の output_path、または自動命名の output_dir を指定してください。";
+const EXPORT_PNG_CONFLICT: &str = "Existing files are never overwritten. Pass a new output_path, or output_dir for an auto-named file.";
 
 #[derive(Debug)]
 pub(crate) struct Failure {
@@ -54,10 +54,10 @@ impl Failure {
             super::project::logs::limit_hint(&mut violation.hint);
         }
         let hint = match (tool, violation.details["unknown"].as_str()) {
-            ("arb_screenshot", Some("overwrite")) => "別の output_path を指定してください。".into(),
+            ("arb_screenshot", Some("overwrite")) => "Pass a different output_path.".into(),
             ("arb_export_frame_png", Some("overwrite")) => EXPORT_PNG_CONFLICT.into(),
             ("arb_export_trim", Some("trash_original")) => {
-                "元バンドルをごみ箱に移すには arb_trash_bundle を実行してください。".into()
+                "To move the source bundle to trash, call arb_trash_bundle.".into()
             }
             _ => violation.hint,
         };
@@ -85,10 +85,10 @@ impl Failure {
                 {
                     if version.allows_legacy_screenshot_overwrite() {
                         Some(
-                            "別の output_path を指定するか、上書きする場合は overwrite: true を指定してください。",
+                            "Pass a different output_path, or overwrite: true to replace the file.",
                         )
                     } else {
-                        Some("別の output_path を指定してください。")
+                        Some("Pass a different output_path.")
                     }
                 }
                 "arb_export_frame_png" => Some(EXPORT_PNG_CONFLICT),
@@ -101,14 +101,26 @@ impl Failure {
 
     pub(crate) fn result(&self, version: ProtocolVersion) -> Value {
         let mut body = self.detail.clone().unwrap_or_else(|| json!({}));
-        let (kind, hint, retryable) =
+        // Category and retry policy are shared with the CLI; the text is the MCP English view.
+        let (kind, _, retryable) =
             arb_os::rpc::error_guidance_with_details(self.label, body.get("details"));
+        let hint = super::english::error_hint(self.label, body.get("details"));
         body["kind"] = json!(kind);
-        body["hint"] = json!(self.hint.as_deref().unwrap_or(&hint));
+        body["hint"] = json!(
+            self.hint
+                .as_deref()
+                .filter(|h| !super::english::has_japanese(h))
+                .unwrap_or(&hint)
+        );
         body["retryable"] = json!(retryable);
         body["error_code"] = json!(self.label);
         body["rpc_code"] = json!(self.rpc_code);
-        body["message"] = json!(self.message);
+        body["message"] = json!(super::english::error_message(self.label, &self.message));
+        if let Some(cause) = body.pointer_mut("/details/cause")
+            && let Some(text) = cause.as_str()
+        {
+            *cause = json!(super::english::error_cause(text));
+        }
         super::output::error(body, version)
     }
 }
@@ -120,5 +132,69 @@ impl From<String> for Failure {
 impl From<&str> for Failure {
     fn from(s: &str) -> Self {
         Self::invalid(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, ProtocolVersion};
+    use crate::rpc::RpcClientError;
+    use serde_json::json;
+
+    /// Daemon error sentences in `message` and `details.cause` reach MCP clients in English,
+    /// with their parameters, on every protocol revision.
+    #[test]
+    fn daemon_error_message_and_cause_are_english_with_their_facts() {
+        let daemon = |message: &str, details| {
+            Failure::from_rpc(RpcClientError::Rpc {
+                code: -32602,
+                message: message.into(),
+                error_code: Some("INVALID_PARAMS".into()),
+                details: Some(details),
+            })
+        };
+        let reason = "start_offset_ms (5000) は end_offset_ms (10) 以下にしてください。";
+        let failure = daemon(
+            &format!("指定された引数を確認してください。 {reason}"),
+            json!({"cause": reason}),
+        );
+        let text = "start_offset_ms (5000) must be <= end_offset_ms (10).";
+        for version in ProtocolVersion::ALL {
+            let result = failure.result(version);
+            let body = result.get("structuredContent").cloned().unwrap_or_else(|| {
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+            });
+            assert!(
+                !super::super::english::has_japanese(&result.to_string()),
+                "{result}"
+            );
+            assert_eq!(body["details"]["cause"], text, "{version:?}");
+            assert_eq!(body["message"], format!("Invalid arguments. {text}"));
+        }
+        let path = daemon(
+            "保存データを読み書きできませんでした。",
+            json!({"cause": "remove_staging_dir /home/山田/x: Permission denied (os error 13)"}),
+        )
+        .result(ProtocolVersion::V2025_11_25);
+        assert_eq!(
+            path["structuredContent"]["details"]["cause"],
+            "remove_staging_dir /home/山田/x: Permission denied (os error 13)",
+            "a recorded path is data, not daemon prose"
+        );
+        assert_eq!(
+            path["structuredContent"]["message"],
+            "Could not read or write saved data."
+        );
+        let stale = Failure::from_rpc(RpcClientError::Rpc {
+            code: -32601,
+            message: "GC プレビューには arbd の更新が必要です".into(),
+            error_code: None,
+            details: None,
+        })
+        .result(ProtocolVersion::V2025_11_25);
+        assert_eq!(
+            stale["structuredContent"]["message"],
+            "GC preview (dry_run) requires a newer arbd."
+        );
     }
 }

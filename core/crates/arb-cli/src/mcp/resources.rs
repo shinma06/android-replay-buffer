@@ -6,16 +6,19 @@ use sha2::{Digest, Sha256};
 
 use super::{Failure, McpServer, catalog, take_png};
 
-const RESOURCES: &[(&str, &str)] = &[("status", "録画状態"), ("bundles", "保存バンドル一覧")];
+const RESOURCES: &[(&str, &str)] = &[
+    ("status", "Capture and daemon status"),
+    ("bundles", "Saved bundle catalog"),
+];
 const TEMPLATES: &[(&str, &str)] = &[
-    ("manifest", "保存時のマニフェスト"),
-    ("screens", "画面遷移"),
-    ("crashes", "クラッシュ"),
+    ("manifest", "Bundle manifest at save time"),
+    ("screens", "Screen transitions"),
+    ("crashes", "Crash markers"),
     (
         LOGS_TEMPLATE,
-        "ログ（arb_query_logs と同じ compact 行・既定 100 件・48 KB まで）",
+        "Logs (arb_query_logs compact rows; default 100 rows, up to 48 KB)",
     ),
-    ("frame/{frame_index}", "指定フレームの PNG"),
+    ("frame/{frame_index}", "PNG of one frame"),
 ];
 
 /// RFC 6570 form-style query expansion: with no variables it is the plain `logs` URI (#586-D).
@@ -31,10 +34,10 @@ fn log_query(query: Option<&str>) -> Result<serde_json::Map<String, Value>, Fail
     use super::project::logs::MAX_PAGE_ROWS;
     let mut params = serde_json::Map::new();
     let invalid = |field: &str, got: &str, cause: &str| {
-        let mut failure = Failure::invalid(format!("logs リソースの {field} が不正です: {cause}"));
+        let mut failure = Failure::invalid(format!("invalid logs resource {field}: {cause}"));
         failure.detail = Some(json!({"details": {"field": field, "got": got}}));
         failure.hint = Some(format!(
-            "arb://bundles/{{bundle_id}}/{LOGS_TEMPLATE} の形で、min_level は V/D/I/W/E/F、limit は 1〜{MAX_PAGE_ROWS}、cursor は前回の next_cursor を指定してください。"
+            "Use arb://bundles/{{bundle_id}}/{LOGS_TEMPLATE} with min_level V/D/I/W/E/F, limit 1..={MAX_PAGE_ROWS} and cursor = a previous next_cursor."
         ));
         failure
     };
@@ -45,10 +48,10 @@ fn log_query(query: Option<&str>) -> Result<serde_json::Map<String, Value>, Fail
     {
         let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
         let Some(key) = query_component(raw_key) else {
-            return Err(invalid("query", pair, "パーセントエンコーディング"));
+            return Err(invalid("query", pair, "bad percent-encoding"));
         };
         let Some(value) = query_component(raw_value) else {
-            return Err(invalid(&key, raw_value, "パーセントエンコーディング"));
+            return Err(invalid(&key, raw_value, "bad percent-encoding"));
         };
         let parsed = match key.as_str() {
             "min_level" if matches!(value.as_str(), "V" | "D" | "I" | "W" | "E" | "F") => {
@@ -64,17 +67,17 @@ fn log_query(query: Option<&str>) -> Result<serde_json::Map<String, Value>, Fail
                     return Err(invalid(
                         "limit",
                         &value,
-                        &format!("1〜{MAX_PAGE_ROWS} の整数"),
+                        &format!("expected an integer in 1..={MAX_PAGE_ROWS}"),
                     ));
                 }
             },
             "min_level" | "package" | "cursor" => {
-                return Err(invalid(&key, &value, "値の形式"));
+                return Err(invalid(&key, &value, "bad value"));
             }
-            _ => return Err(invalid(&key, &value, "未知の変数")),
+            _ => return Err(invalid(&key, &value, "unknown variable")),
         };
         if params.insert(key.clone(), parsed).is_some() {
-            return Err(invalid(&key, &value, "同じ変数を 2 回指定"));
+            return Err(invalid(&key, &value, "variable given twice"));
         }
     }
     Ok(params)
@@ -173,23 +176,22 @@ fn decode_segment(segment: &str) -> Result<String, Failure> {
                     .next()
                     .and_then(|x| char::from(x).to_digit(16))
                     .and_then(|x| u8::try_from(x).ok())
-                    .ok_or_else(|| Failure::invalid("URI のエスケープが不正です"))
+                    .ok_or_else(|| Failure::invalid("invalid URI escape"))
             };
             out.push((hex()? << 4) | hex()?);
         } else if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(b);
         } else {
-            return Err(Failure::invalid("URI の文字が不正です"));
+            return Err(Failure::invalid("invalid URI character"));
         }
     }
-    let id =
-        String::from_utf8(out).map_err(|_| Failure::invalid("URI は UTF-8 で指定してください"))?;
+    let id = String::from_utf8(out).map_err(|_| Failure::invalid("URI must be UTF-8"))?;
     if id.is_empty()
         || matches!(id.as_str(), "." | "..")
         || id.contains(['/', '\\', ':'])
         || id.chars().any(char::is_control)
     {
-        return Err(Failure::invalid("bundle_id が不正です"));
+        return Err(Failure::invalid("invalid bundle_id"));
     }
     Ok(id)
 }
@@ -205,7 +207,7 @@ pub(super) struct ResourceLink {
 }
 impl ResourceLink {
     pub(super) fn screenshot(path: &std::path::Path, uri: url::Url) -> Self {
-        Self::file(path, uri, "image/png", "保存したスクリーンショット")
+        Self::file(path, uri, "image/png", "Saved screenshot")
     }
 
     pub(super) fn file(
@@ -249,39 +251,36 @@ pub(super) fn bundle_link(id: &Value, kind: &str) -> ResourceLink {
 
 fn prompts() -> Value {
     json!([
-        {"name":"investigate_crash","description":"保存済みバンドルのクラッシュを調査","arguments":[{"name":"package","description":"対象パッケージ","required":false},{"name":"bundle_id","description":"調査するバンドル ID","required":false}]},
-        {"name":"triage_recent_bug","description":"直近の不具合を保存して調査","arguments":[{"name":"package","description":"対象パッケージ","required":false},{"name":"duration_secs","description":"保存秒数","required":false},{"name":"keyword","description":"ログの検索語","required":false}]},
-        {"name":"safe_cleanup_review","description":"ごみ箱の整理候補を確認","arguments":[{"name":"ignore_grace","description":"猶予期間内も候補に含めるか","required":false}]}
+        {"name":"investigate_crash","description":"Investigate a crash in a saved bundle","arguments":[{"name":"package","description":"Target package","required":false},{"name":"bundle_id","description":"Bundle ID to investigate","required":false}]},
+        {"name":"triage_recent_bug","description":"Save and investigate the bug that just happened","arguments":[{"name":"package","description":"Target package","required":false},{"name":"duration_secs","description":"Seconds to save (5-600)","required":false},{"name":"keyword","description":"Log search keyword","required":false}]},
+        {"name":"safe_cleanup_review","description":"Review trash cleanup candidates before deleting","arguments":[{"name":"ignore_grace","description":"Include bundles still in the grace period (true/false)","required":false}]}
     ])
 }
 
 fn prompt_get(p: &Value) -> Result<Value, Failure> {
-    let name = p["name"].as_str().ok_or("prompt name が必要です")?;
+    let name = p["name"].as_str().ok_or("prompt name is required")?;
     let defs = prompts();
     let def = defs
         .as_array()
         .and_then(|defs| defs.iter().find(|d| d["name"] == name))
-        .ok_or("未知の prompt です")?;
+        .ok_or("unknown prompt")?;
     if let Some(arguments) = p.get("arguments") {
-        for (key, v) in arguments
-            .as_object()
-            .ok_or("arguments はオブジェクトです")?
-        {
+        for (key, v) in arguments.as_object().ok_or("arguments must be an object")? {
             if !v.is_string()
                 || !def["arguments"]
                     .as_array()
                     .is_some_and(|a| a.iter().any(|d| d["name"] == key.as_str()))
             {
-                return Err(Failure::invalid(format!("prompt 引数 {key} が不正です")));
+                return Err(Failure::invalid(format!("invalid prompt argument {key}")));
             }
         }
     }
     let args = &p["arguments"];
     let guide = match name {
         "investigate_crash" => {
-            let id = args["bundle_id"].as_str().unwrap_or("<選んだバンドルID>");
+            let id = args["bundle_id"].as_str().unwrap_or("<bundle_id>");
             let prefix = if args["bundle_id"].is_null() {
-                "arb_list_bundles({}) で対象を選択します。\n"
+                "0. Pick a bundle with arb_list_bundles({}).\n"
             } else {
                 ""
             };
@@ -292,7 +291,7 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
             let frame = json!({"bundle_id":id,"mode":"single","frame_index":45});
             let logs = json!({"bundle_id":id,"start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
             format!(
-                "{prefix}1. arb_timeline_overview({overview}) を呼びます。\n2. crashes[0] の stack_top・first_app_frame・caused_by と process_events を確認します。\n3. frame_index_hint を使って画像を開きます。例（hint=45） arb_inspect_frames({frame})。\n4. arb_query_logs({logs}) で直前を確認します。開始は max(0, hint−30)、終了は hint。hint がない場合は screens のフレームを選んでください。"
+                "{prefix}1. Call arb_timeline_overview({overview}).\n2. Read crashes[0] stack_top, first_app_frame, caused_by, and process_events.\n3. Open the frame at frame_index_hint, e.g. (hint=45) arb_inspect_frames({frame}).\n4. Read the logs before it with arb_query_logs({logs}): start = max(0, hint-30), end = hint. Without a hint, pick a frame from screens."
             )
         }
         "triage_recent_bug" => {
@@ -305,15 +304,15 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
                     .parse::<u64>()
                     .ok()
                     .filter(|v| (5..=600).contains(v))
-                    .ok_or("duration_secs は 5～600 の整数で指定してください")?;
+                    .ok_or("duration_secs must be an integer in 5..=600")?;
                 save["duration_secs"] = json!(secs);
             }
-            let mut logs = json!({"bundle_id":"<保存ID>","start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
+            let mut logs = json!({"bundle_id":"<bundle_id>","start_frame":15,"end_frame":45,"min_level":"W","fields":"compact"});
             if let Some(word) = args["keyword"].as_str() {
                 logs["keyword"] = json!(word);
             }
             format!(
-                "1. arb_status({{}}) で録画状態と input_capture を確認します。\n2. arb_save_and_inspect({save}) で保存し、save の warning_codes を読みます。\n3. crashes・process_events・screens・taps・injected_inputs から注目フレームを選び、例えば 45 なら arb_inspect_frames({{\"bundle_id\":\"<保存ID>\",\"mode\":\"single\",\"frame_index\":45}}) と arb_query_logs({logs}) で画面とログを照合します。"
+                "1. Check capture state and input_capture with arb_status({{}}).\n2. Save with arb_save_and_inspect({save}) and read save.warning_codes.\n3. Pick a frame from crashes, process_events, screens, taps or injected_inputs (e.g. 45), then compare screen and logs with arb_inspect_frames({{\"bundle_id\":\"<bundle_id>\",\"mode\":\"single\",\"frame_index\":45}}) and arb_query_logs({logs})."
             )
         }
         _ => {
@@ -321,9 +320,7 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
                 .as_str()
                 .unwrap_or("false")
                 .parse::<bool>()
-                .map_err(|_| {
-                    Failure::invalid("ignore_grace は true または false で指定してください")
-                })?;
+                .map_err(|_| Failure::invalid("ignore_grace must be true or false"))?;
             let preview = if ignore {
                 json!({"ignore_grace":true})
             } else {
@@ -332,7 +329,7 @@ fn prompt_get(p: &Value) -> Result<Value, Failure> {
             let mut execute = preview.clone();
             execute["dry_run"] = json!(false);
             format!(
-                "1. arb_gc_bundles({preview}) でプレビューします（既定 dry_run: true）。\n2. 候補・保護理由・解放見込みを確認します。\n3. 対象を確認できたら arb_gc_bundles({execute}) を実行します。失敗ジョブが残るときは arb_jobs({{\"action\":\"list\"}}) で確認します。"
+                "1. Preview with arb_gc_bundles({preview}) (dry_run defaults to true).\n2. Review candidates, protection reasons and estimated_reclaim_bytes.\n3. Once confirmed, run arb_gc_bundles({execute}). If failed jobs remain, check arb_jobs({{\"action\":\"list\"}})."
             )
         }
     };
@@ -349,24 +346,24 @@ impl McpServer {
             ),
             "resources/templates/list" => {
                 let mut templates: Vec<_> = TEMPLATES.iter().map(|(key,label)|json!({"uriTemplate":format!("arb://bundles/{{bundle_id}}/{key}"),"name":key,"description":label,"mimeType":mime(key)})).collect();
-                templates.push(json!({"uriTemplate":SCHEMA_TEMPLATE,"name":"schema","description":"ツールの outputSchema（交渉した版）","mimeType":SCHEMA_MIME}));
+                templates.push(json!({"uriTemplate":SCHEMA_TEMPLATE,"name":"schema","description":"Tool outputSchema for the negotiated version","mimeType":SCHEMA_MIME}));
                 Ok(json!({ "resourceTemplates": templates }))
             }
-            "resources/read" => self.read_resource(p["uri"].as_str().ok_or("uri が必要です")?),
+            "resources/read" => self.read_resource(p["uri"].as_str().ok_or("uri is required")?),
             "prompts/list" => Ok(json!({"prompts":prompts()})),
             "prompts/get" => prompt_get(p),
             "completion/complete" => self.complete(p),
-            _ => Err(Failure::invalid("未知の操作")),
+            _ => Err(Failure::invalid("unknown operation")),
         }
     }
 
     fn complete(&mut self, p: &Value) -> Result<Value, Failure> {
         let arg = p["argument"]["name"]
             .as_str()
-            .ok_or("argument.name が必要です")?;
+            .ok_or("argument.name is required")?;
         let prefix = p["argument"]["value"]
             .as_str()
-            .ok_or("argument.value が必要です")?;
+            .ok_or("argument.value is required")?;
         let r = &p["ref"];
         let supported = match r["type"].as_str() {
             Some("ref/prompt") => {
@@ -374,14 +371,14 @@ impl McpServer {
                 let def = defs
                     .as_array()
                     .and_then(|a| a.iter().find(|d| d["name"] == r["name"]))
-                    .ok_or("未知の prompt です")?;
+                    .ok_or("unknown prompt")?;
                 def["arguments"]
                     .as_array()
                     .is_some_and(|a| a.iter().any(|d| d["name"] == arg))
             }
             Some("ref/resource") if r["uri"] == SCHEMA_TEMPLATE => {
                 if arg != "tool" {
-                    return Err(Failure::invalid("未知の補完引数です"));
+                    return Err(Failure::invalid("unknown completion argument"));
                 }
                 let names: Vec<_> = self
                     .tool_names()
@@ -397,13 +394,13 @@ impl McpServer {
                     .and_then(|s| s.strip_prefix("arb://bundles/{bundle_id}/"))
                     .map(|s| if s == "logs" { LOGS_TEMPLATE } else { s })
                     .filter(|s| TEMPLATES.iter().any(|(key, _)| key == s))
-                    .ok_or("未知の URI テンプレートです")?;
+                    .ok_or("unknown URI template")?;
                 arg == "bundle_id" || (arg == "frame_index" && path.starts_with("frame/"))
             }
-            _ => return Err(Failure::invalid("未知の補完対象です")),
+            _ => return Err(Failure::invalid("unknown completion reference")),
         };
         if !supported {
-            return Err(Failure::invalid("未知の補完引数です"));
+            return Err(Failure::invalid("unknown completion argument"));
         }
         let mut values = Vec::new();
         let mut total = 0;
@@ -436,7 +433,7 @@ impl McpServer {
             return Err(Failure::new(
                 -32002,
                 "CONFLICT",
-                "外部参照の上限です。バンドルをカタログに登録してください。",
+                "Too many external bundle references. Register the bundle in the catalog.",
             ));
         }
         self.external_bundles.insert(key.clone(), target.to_owned());
@@ -465,7 +462,7 @@ impl McpServer {
             .and_then(|known| catalog::tool_output_schema(self.version, known))
             .ok_or_else(|| {
                 Failure::invalid(format!(
-                    "{SCHEMA_PREFIX}<tool> には tools/list のツール名を指定してください: {uri}"
+                    "{SCHEMA_PREFIX}<tool> needs a tool name from tools/list: {uri}"
                 ))
             })?;
         Ok(json!({"contents":[{"uri":uri,"mimeType":SCHEMA_MIME,"text":schema.to_string()}]}))
@@ -483,7 +480,8 @@ impl McpServer {
         let page = self
             .call_daemon("bundle.query_logs", &Value::Object(params))
             .map_err(|e| resource_error(e, uri))?;
-        let body = logs_resource_body(page, uri.split('?').next().unwrap_or(uri), &variables);
+        let mut body = logs_resource_body(page, uri.split('?').next().unwrap_or(uri), &variables);
+        super::english::project(&mut body);
         Ok(json!({"contents":[{"uri":uri,"mimeType":"application/json","text":body.to_string()}]}))
     }
 
@@ -491,16 +489,14 @@ impl McpServer {
         if let Some(name) = uri.strip_prefix(SCHEMA_PREFIX) {
             return self.read_schema(uri, name);
         }
-        let response = match uri {
+        let mut response = match uri {
             uri if uri.starts_with("file:") => {
                 // Only URLs returned by save.screenshot in this session can reach the filesystem.
                 let (issued, digest) = self
                     .screenshots
                     .iter()
                     .find(|(issued, _)| issued.as_str() == uri)
-                    .ok_or_else(|| {
-                        Failure::invalid("このセッションが発行した PNG の URI を指定してください。")
-                    })?;
+                    .ok_or_else(|| Failure::invalid("Pass a PNG URI issued by this session."))?;
                 let blob = issued
                     .to_file_path()
                     .ok()
@@ -509,7 +505,7 @@ impl McpServer {
                         Failure::new(
                             -32002,
                             "RESOURCE_NOT_FOUND",
-                            "保存時のスクリーンショットが見つかりません。",
+                            "The saved screenshot was not found.",
                         )
                     })?;
                 return Ok(json!({"contents":[{"uri":uri,"mimeType":"image/png","blob":blob}]}));
@@ -520,14 +516,14 @@ impl McpServer {
                 let (id, kind) = uri
                     .strip_prefix("arb://bundles/")
                     .and_then(|s| s.split_once('/'))
-                    .ok_or("不正なリソース URI です")?;
+                    .ok_or("invalid resource URI")?;
                 let (kind, query) = match kind.split_once('?') {
                     Some((kind, query)) => (kind, Some(query)),
                     None => (kind, None),
                 };
                 if query.is_some() && kind != "logs" {
                     return Err(Failure::invalid(format!(
-                        "クエリを指定できるのは logs リソースだけです: {uri}"
+                        "Only the logs resource accepts a query: {uri}"
                     )));
                 }
                 let id = decode_segment(id)?;
@@ -542,10 +538,10 @@ impl McpServer {
                         let digits = kind
                             .strip_prefix("frame/")
                             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                            .ok_or("不正なフレーム URI です")?;
+                            .ok_or("invalid frame URI")?;
                         let i = digits
                             .parse::<u64>()
-                            .map_err(|_| Failure::invalid("フレーム番号が範囲外です"))?;
+                            .map_err(|_| Failure::invalid("frame index is out of range"))?;
                         let mut frame = match self.call_daemon(
                             "media.inspect_frames",
                             &json!({"bundle_id":id,"mode":"single","frame_index":i}),
@@ -561,7 +557,7 @@ impl McpServer {
                                     return Err(Failure::new(
                                         -32002,
                                         "RESOURCE_NOT_FOUND",
-                                        format!("フレームがありません {uri}"),
+                                        format!("frame not found: {uri}"),
                                     ));
                                 }
                                 return Err(resource_error(error, uri));
@@ -577,6 +573,7 @@ impl McpServer {
                     .map_err(|e| resource_error(e, uri))?
             }
         };
+        super::english::project(&mut response);
         Ok(
             json!({"contents":[{"uri":uri,"mimeType":"application/json","text":response.to_string()}]}),
         )
@@ -603,7 +600,7 @@ fn resource_error(e: Failure, uri: &str) -> Failure {
         Failure::new(
             -32002,
             "RESOURCE_NOT_FOUND",
-            format!("リソースがありません {uri}"),
+            format!("resource not found: {uri}"),
         )
     } else {
         e

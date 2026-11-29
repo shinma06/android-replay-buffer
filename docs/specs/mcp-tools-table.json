@@ -1,6 +1,6 @@
 {
   "investigationParity": {
-    "description": "arb_save_and_inspect と同じ条件の arb_timeline_overview は同じエラー集約・推薦・画面・クラッシュ・プロセス終了・package 注釈・警告を返す（#563・#574・#584・#589）。",
+    "description": "arb_timeline_overview with the same filters as arb_save_and_inspect returns the same error groups, recommendations, screens, crashes, process events, package annotations and warnings (#563, #574, #584, #589).",
     "arguments": {"max_errors": "max_error_logs", "package": "package", "tag": "tag", "exclude_tags": "exclude_tags"},
     "fields": {
       "/error_logs/logs": "/error_log_highlights",
@@ -32,151 +32,151 @@
     {"tools":["arb_screenshot"],"names":["output_path","output_dir"]}
   ],
   "overlays": [
-    {"when":"legacyScreenshotOverwrite","tools":{"arb_screenshot":{"inputSchema":{"properties":{"overwrite":{"type":"boolean","default":false,"description":"同名 PNG を上書き。"}}},"annotations":{"destructiveHint":true}}}},
-    {"when":"legacyTrashOriginal","tools":{"arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","default":false,"description":"書き出し確定後に元バンドルを退避。"}}},"annotations":{"destructiveHint":true}}}},
-    {"when":"legacyAssertAbbreviation","tools":{"arb_query_logs":{"inputSchema":{"properties":{"level":{"description":"完全一致（大小無視）。V/D/I/W/E/F、VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT。A は F の別名。","pattern":"^([Aa]|[Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"}}}}}}
+    {"when":"legacyScreenshotOverwrite","tools":{"arb_screenshot":{"inputSchema":{"properties":{"overwrite":{"type":"boolean","default":false,"description":"Overwrite an existing PNG."}}},"annotations":{"destructiveHint":true}}}},
+    {"when":"legacyTrashOriginal","tools":{"arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","default":false,"description":"Move the source bundle to trash after export."}}},"annotations":{"destructiveHint":true}}}},
+    {"when":"legacyAssertAbbreviation","tools":{"arb_query_logs":{"inputSchema":{"properties":{"level":{"description":"Exact level (case-insensitive): V/D/I/W/E/F or VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT. A = F.","pattern":"^([Aa]|[Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"}}}}}}
   ],
   "tools": [
     {
       "name": "arb_jobs",
-      "description": "全保存ジョブの一覧・再試行・出力先変更・破棄。list は state で絞り込み可。",
+      "description": "List, retry, retarget or discard save jobs. list filters by state.",
       "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["list","retry","retarget","discard"]},"state":{"enum":["all","failed_retryable","completed","discarded","in_progress"],"default":"all"},"job_id":{"type":"string","minLength":1},"dest_dir":{"type":"string","minLength":1}},"required":["action"],"additionalProperties":false,"if":{"properties":{"action":{"enum":["retry","retarget","discard"]}}},"then":{"required":["job_id"],"not":{"required":["state"]}}},
       "outputType":"Jobs",
       "errorTypes":["ToolError","SaveError"],
-      "annotations":{"title":"保存ジョブ管理","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
+      "annotations":{"title":"Save jobs","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
     },
     {
-      "description": "録画と入力の状態を確かめ、直近の不具合は arb_save_and_inspect で保存。",
+      "description": "Check capture and input state; save a fresh bug with arb_save_and_inspect.",
       "inputSchema": {"additionalProperties": false, "properties": {"verbose":{"type":"boolean","default":false}}, "type": "object"},
       "name": "arb_status",
       "outputType": "Status",
-      "annotations": {"title": "状態の確認", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Status", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "接続端末を選び、その serial で arb_capture_start。",
+      "description": "List connected devices; pass a serial to arb_capture_start.",
       "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
       "name": "arb_devices",
       "outputType": "DeviceListResponse",
-      "annotations": {"title": "端末一覧", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Devices", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "選んだ端末で録画を開始して arb_status で確認（未接続なら DEVICE_NOT_FOUND、録画中の別端末は CONFLICT、オフライン予約は arb_config_update）。",
+      "description": "Start capture on a device, then check arb_status (offline: DEVICE_NOT_FOUND; another device recording: CONFLICT; reserve offline devices with arb_config_update).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "audio_enabled": {"description": "端末音声。既定は設定値。", "type": "boolean"},
-          "capture_mode": {"description": "録画方式。既定は設定値。", "enum": ["video_and_logs", "logs_only"], "type": "string"},
-          "companion_jar": {"description": "端末エージェントの JAR。", "type": "string"},
-          "heartbeat_ms": {"description": "端末の生存通知間隔（ms）。", "minimum": 50, "type": "integer", "maximum": 4294967295},
-          "input_enabled": {"description": "タップを記録。", "type": "boolean", "default": true},
-          "logcat_enabled": {"description": "logcat を記録。", "type": "boolean", "default": true},
-          "max_fps": {"description": "映像の最大 fps。", "maximum": 120, "minimum": 1, "type": "integer"},
-          "max_size": {"description": "映像の長辺上限（px）。", "maximum": 4096, "minimum": 256, "type": "integer"},
-          "scrcpy_jar": {"description": "scrcpy サーバー JAR。", "type": "string"},
-          "serial": {"description": "ADB シリアル。接続中の端末だけ確定。省略時は設定値か自動選択。", "type": "string"},
-          "video_bit_rate": {"description": "映像の目標 bps。", "minimum": 100000, "type": "integer", "maximum": 4294967295},
-          "wait_connected": {"type": "boolean", "description": "端末の接続成立を待機。", "default": false},
-          "wait_timeout_ms": {"type": "integer", "description": "接続の待ち時間（ms）。", "minimum": 0, "maximum": 30000, "default": 5000}
+          "audio_enabled": {"description": "Device audio. Defaults to config.", "type": "boolean"},
+          "capture_mode": {"description": "Capture mode. Defaults to config.", "enum": ["video_and_logs", "logs_only"], "type": "string"},
+          "companion_jar": {"description": "Device agent JAR.", "type": "string"},
+          "heartbeat_ms": {"description": "Device heartbeat interval (ms).", "minimum": 50, "type": "integer", "maximum": 4294967295},
+          "input_enabled": {"description": "Record taps.", "type": "boolean", "default": true},
+          "logcat_enabled": {"description": "Record logcat.", "type": "boolean", "default": true},
+          "max_fps": {"description": "Max video fps.", "maximum": 120, "minimum": 1, "type": "integer"},
+          "max_size": {"description": "Max video long edge (px).", "maximum": 4096, "minimum": 256, "type": "integer"},
+          "scrcpy_jar": {"description": "scrcpy server JAR.", "type": "string"},
+          "serial": {"description": "ADB serial of an online device. Default: config or auto-select.", "type": "string"},
+          "video_bit_rate": {"description": "Target video bps.", "minimum": 100000, "type": "integer", "maximum": 4294967295},
+          "wait_connected": {"type": "boolean", "description": "Wait until the device connects.", "default": false},
+          "wait_timeout_ms": {"type": "integer", "description": "Connect wait timeout (ms).", "minimum": 0, "maximum": 30000, "default": 5000}
         },
         "type": "object"
       },
       "name": "arb_capture_start",
       "outputType": "CaptureStartResponse",
-      "annotations": {"title": "録画開始", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+      "annotations": {"title": "Start capture", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "録画を停止して記録を保持し、arb_status で残量を確認。",
+      "description": "Stop capture and keep the buffer; check what remains with arb_status.",
       "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
       "name": "arb_capture_stop",
       "outputType": "CaptureStopResponse",
-      "annotations": {"title": "録画停止", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Stop capture", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "録画・保存設定を確認し、変更する項目を arb_config_update に渡す。",
+      "description": "Read capture and save settings; pass changes to arb_config_update.",
       "inputSchema": {"additionalProperties": false, "properties": {}, "type": "object"},
       "name": "arb_config_get",
       "outputType": "ConfigResponse",
-      "annotations": {"title": "設定の確認", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Get config", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "指定した設定を更新し、arb_config_get で確認。",
+      "description": "Update the given settings; verify with arb_config_get.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "audio_capture_mode": {
-            "description": "再生音複製は API 33 以上。出力互換は API 30 以上で録音中は端末を消音。",
+            "description": "Playback duplication needs API 33+. Output mode needs API 30+ and mutes the device while recording.",
             "enum": ["playback_dup", "output_compat"],
             "type": "string"
           },
-          "audio_enabled": {"type": "boolean", "description": "端末音声。既定は設定値。"},
-          "capture_mode": {"enum": ["video_and_logs", "logs_only"], "type": "string", "description": "録画方式。既定は設定値。"},
-          "crash_autosave_post_roll_ms": {"type":"integer","minimum":0,"maximum":10000,"description":"クラッシュ直後も記録する時間（ミリ秒）。"},
-          "crash_autosave_cooldown_secs": {"maximum": 3600, "minimum": 1, "type": "integer", "description": "クラッシュ自動保存の最短間隔（秒）。"},
-          "crash_autosave_enabled": {"type": "boolean", "description": "クラッシュ時に自動保存。"},
-          "device_serial": {"type": ["string", "null"], "description": "優先端末。null で解除。未接続の端末も予約できる。"},
-          "ide_default_save_action": {"enum": ["save_and_open", "save_only"], "type": "string", "description": "保存後に IDE で開くか。"},
-          "min_free_disk_bytes": {"minimum": 67108864, "type": "integer", "maximum": 1099511627776, "description": "確保する空き容量（B）。"},
-          "output_dir_override": {"type": ["string", "null"], "description": "既定の保存先。null で解除。"},
-          "ring_budget_bytes": {"minimum": 16777216, "type": "integer", "maximum": 68719476736, "description": "リング容量の上限（B）。"},
-          "save_window_secs": {"maximum": 600, "minimum": 5, "type": "integer", "description": "保存範囲の秒数。"},
-          "screenshot_dir_override": {"type": ["string", "null"], "description": "PNG 保存先。null で解除。"},
-          "video_max_fps": {"maximum": 120, "minimum": 1, "type": "integer", "description": "録画 fps 上限。"},
-          "video_max_size": {"maximum": 4096, "minimum": 256, "type": "integer", "description": "録画の長辺上限（px）。"},
-          "capture_enabled": {"type": "boolean", "description": "バックグラウンド録画を有効化。"},
+          "audio_enabled": {"type": "boolean", "description": "Device audio. Defaults to config."},
+          "capture_mode": {"enum": ["video_and_logs", "logs_only"], "type": "string", "description": "Capture mode. Defaults to config."},
+          "crash_autosave_post_roll_ms": {"type":"integer","minimum":0,"maximum":10000,"description":"Keep recording this long after a crash (ms)."},
+          "crash_autosave_cooldown_secs": {"maximum": 3600, "minimum": 1, "type": "integer", "description": "Min interval between crash autosaves (s)."},
+          "crash_autosave_enabled": {"type": "boolean", "description": "Autosave on crash."},
+          "device_serial": {"type": ["string", "null"], "description": "Preferred device; null clears. Offline devices can be reserved."},
+          "ide_default_save_action": {"enum": ["save_and_open", "save_only"], "type": "string", "description": "Whether the IDE opens the bundle after save."},
+          "min_free_disk_bytes": {"minimum": 67108864, "type": "integer", "maximum": 1099511627776, "description": "Free disk space to keep (B)."},
+          "output_dir_override": {"type": ["string", "null"], "description": "Default save directory; null clears."},
+          "ring_budget_bytes": {"minimum": 16777216, "type": "integer", "maximum": 68719476736, "description": "Ring buffer size limit (B)."},
+          "save_window_secs": {"maximum": 600, "minimum": 5, "type": "integer", "description": "Seconds to save."},
+          "screenshot_dir_override": {"type": ["string", "null"], "description": "PNG save directory; null clears."},
+          "video_max_fps": {"maximum": 120, "minimum": 1, "type": "integer", "description": "Max capture fps."},
+          "video_max_size": {"maximum": 4096, "minimum": 256, "type": "integer", "description": "Max capture long edge (px)."},
+          "capture_enabled": {"type": "boolean", "description": "Enable background capture."},
         "failed_job_rescue_after_secs":{"type":"integer","minimum":0},
         "max_pinned_ring_fraction":{"type":"number","exclusiveMinimum":0,"maximum":1},
-          "gc_grace_secs": {"type": "integer", "description": "ごみ箱の猶予期間（秒）。", "minimum": 0}
+          "gc_grace_secs": {"type": "integer", "description": "Trash grace period (s).", "minimum": 0}
         },
         "type": "object"
       },
       "name": "arb_config_update",
       "outputType": "ConfigResponse",
-      "annotations": {"title": "設定の更新", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Update config", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "直近の記録を保存し、arb_timeline_overview で調査（ログのみは logs_only: true）。",
+      "description": "Save the recent recording, then inspect with arb_timeline_overview (logs only: logs_only: true).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "logs_only": {"type":"boolean","default":false},
-          "dest_dir": {"description": "保存先の親（管理域外は GC 対象外）。", "type": "string"},
+          "dest_dir": {"description": "Parent directory (outside the managed area: not GC'd).", "type": "string"},
           "drain_timeout_ms": {
-            "description": "保存境界の待機 ms。",
+            "description": "Save boundary wait (ms).",
             "minimum": 0,
             "type": "integer",
             "maximum": 5000,
             "default": 500
           },
-          "note": {"description": "保存結果に添えるメモ。", "type": "string"},
-          "duration_secs": {"description": "直近の秒数。既定 save_window_secs。", "maximum": 600, "minimum": 5, "type": "integer"}
+          "note": {"description": "Memo stored with the save.", "type": "string"},
+          "duration_secs": {"description": "Recent seconds. Default save_window_secs.", "maximum": 600, "minimum": 5, "type": "integer"}
         },
         "type": "object"
       },
       "name": "arb_save",
       "outputType": "SaveWithLinks",
       "errorTypes": ["ToolError","SaveError"],
-      "annotations": {"title": "録画の保存", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+      "annotations": {"title": "Save recording", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "現在の端末画面を PNG に保存し、file_uri で閲覧。",
+      "description": "Save the current device screen as PNG; open it via file_uri.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "source": {"type":"string","enum":["auto","capture","screencap"],"default":"auto"},
-          "include_image": {"description": "応答に PNG を添付。既定は file_uri と resource_links のみ。", "type": "boolean", "default": false},
-          "output_dir": {"description": "自動命名する保存先。", "type": "string"},
-          "output_path": {"description": "出力パス。", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
-          "serial": {"description": "ADB シリアル。省略時は自動選択。", "type": "string"},
-          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host は現地時刻付き。"}
+          "include_image": {"description": "Attach the PNG. Default: file_uri and resource_links only.", "type": "boolean", "default": false},
+          "output_dir": {"description": "Directory for an auto-named file.", "type": "string"},
+          "output_path": {"description": "Output path.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
+          "serial": {"description": "ADB serial. Default: auto-select.", "type": "string"},
+          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "type": "object"
       },
       "name": "arb_screenshot",
       "outputType": "SaveScreenshotResponse",
       "annotations": {
-        "title": "スクリーンショット",
+        "title": "Screenshot",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
@@ -184,89 +184,89 @@
       }
     },
     {
-      "description": "ログ専用保存の互換ショートカット（= arb_save(logs_only: true)）、続いて arb_query_logs で確認。",
+      "description": "Compatibility shortcut for logs-only save (= arb_save(logs_only: true)); then read with arb_query_logs.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "note": {"type": "string", "description": "保存してカタログに表示するメモ。"},
-          "dest_dir": {"type": "string", "description": "保存先の親（管理域外は GC 対象外）。"},
+          "note": {"type": "string", "description": "Memo stored and shown in the catalog."},
+          "dest_dir": {"type": "string", "description": "Parent directory (outside the managed area: not GC'd)."},
           "drain_timeout_ms": {
             "minimum": 0,
             "type": "integer",
-            "description": "保存境界の待機 ms。",
+            "description": "Save boundary wait (ms).",
             "maximum": 5000,
             "default": 500
           },
-          "duration_secs": {"maximum": 600, "minimum": 5, "type": "integer", "description": "直近の秒数。既定 save_window_secs。"}
+          "duration_secs": {"maximum": 600, "minimum": 5, "type": "integer", "description": "Recent seconds. Default save_window_secs."}
         },
         "type": "object"
       },
       "name": "arb_save_logs",
       "outputType": "SaveWithLinks",
       "errorTypes": ["ToolError","SaveError"],
-      "annotations": {"title": "ログの保存", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+      "annotations": {"title": "Save logs", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
     },
     {
-      "description": "保存済み記録を探し、対象の ID を arb_timeline_overview に渡す。",
+      "description": "Find saved bundles; pass an ID to arb_timeline_overview.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "state": {"description": "カタログの状態フィルター。", "enum": ["active", "trashed", "purging"], "type": "string"},
-          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host は現地時刻付き。"},
-          "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "1 ページの件数（新しい順）。"},
-          "cursor": {"type": "string", "pattern": "\\S", "description": "前回の next_cursor。"}
+          "state": {"description": "Catalog state filter.", "enum": ["active", "trashed", "purging"], "type": "string"},
+          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "Rows per page (newest first)."},
+          "cursor": {"type": "string", "pattern": "\\S", "description": "Previous next_cursor."}
         },
         "type": "object"
       },
       "name": "arb_list_bundles",
       "outputType": "BundleListResponse",
-      "annotations": {"title": "バンドル一覧", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "List bundles", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "不要な記録をごみ箱へ移し、arb_gc_bundles で回収候補を確認。",
+      "description": "Move a bundle to trash; review reclaim candidates with arb_gc_bundles.",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {"bundle_id": {"description": "バンドル ID。", "type": "string", "pattern": "\\S"}, "verbose": {"type": "boolean", "default": false, "description": "true で一覧と同じ全項目。"}},
+        "properties": {"bundle_id": {"description": "Bundle ID.", "type": "string", "pattern": "\\S"}, "verbose": {"type": "boolean", "default": false, "description": "true returns the full catalog row."}},
         "required": ["bundle_id"],
         "type": "object"
       },
       "name": "arb_trash_bundle",
       "outputType": "BundleStateChange",
-      "annotations": {"title": "ごみ箱へ移動", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+      "annotations": {"title": "Trash bundle", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
     },
     {
-      "description": "ごみ箱の記録を戻し、arb_list_bundles で確認。",
+      "description": "Restore a bundle from trash; check with arb_list_bundles.",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {"bundle_id": {"description": "バンドル ID。", "type": "string", "pattern": "\\S"}, "verbose": {"type": "boolean", "default": false, "description": "true で一覧と同じ全項目。"}},
+        "properties": {"bundle_id": {"description": "Bundle ID.", "type": "string", "pattern": "\\S"}, "verbose": {"type": "boolean", "default": false, "description": "true returns the full catalog row."}},
         "required": ["bundle_id"],
         "type": "object"
       },
       "name": "arb_restore_bundle",
       "outputType": "BundleStateChange",
-      "annotations": {"title": "バンドルの復元", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+      "annotations": {"title": "Restore bundle", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
     },
     {
-      "description": "ごみ箱整理の既定はプレビュー（dry_run: true）、候補を確認後 dry_run: false で実行。",
+      "description": "Clean up trash. Default is a preview (dry_run: true); review, then run with dry_run: false.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "ignore_grace": {"default": false, "type": "boolean", "description": "猶予期間を無視します。"},
-          "dry_run": {"type": "boolean", "description": "回収見込みと保護理由を表示。削除なし。", "default": true}
+          "ignore_grace": {"default": false, "type": "boolean", "description": "Ignore the grace period."},
+          "dry_run": {"type": "boolean", "description": "Show reclaim estimate and protection reasons. Deletes nothing.", "default": true}
         },
         "type": "object"
       },
       "name": "arb_gc_bundles",
       "outputType": "BundleGcResponse",
-      "annotations": {"title": "ごみ箱の整理", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+      "annotations": {"title": "Clean up trash", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
     },
     {
-      "description": "手動で削除した記録の登録を解除し、arb_list_bundles で確認。",
+      "description": "Unregister bundles whose files were deleted manually; check with arb_list_bundles.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "all_missing": {"description": "実体のないカタログ行を一括整理。", "type": "boolean"},
-          "bundle_id": {"description": "バンドル ID。", "type": "string", "pattern": "\\S"}
+          "all_missing": {"description": "Forget every catalog row with no files.", "type": "boolean"},
+          "bundle_id": {"description": "Bundle ID.", "type": "string", "pattern": "\\S"}
         },
         "type": "object",
         "oneOf": [
@@ -276,101 +276,101 @@
       },
       "name": "arb_forget_bundle",
       "outputType": "BundleForgetResponse",
-      "annotations": {"title": "カタログの整理", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
+      "annotations": {"title": "Forget bundle", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
     },
     {
-      "description": "保存済み記録のクラッシュ・画面・入力を調べ、注目フレームを arb_inspect_frames で確認。",
+      "description": "Summarize crashes, screens and input of a saved bundle; open key frames with arb_inspect_frames.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "package": {"description": "パッケージ名（完全一致）。エラー集約と noise_candidates を絞り、crashes・process_events・screens・app_logs は全件に matches_package を付与（0 件なら warnings）。", "type": "string"},
-          "tag": {"description": "タグの部分一致（大小無視）。", "type": "string"},
-          "exclude_tags": {"description": "除外タグ（完全一致、大小無視）。", "type": "array", "items": {"type":"string"}},
-          "max_error_logs": {"description": "最新 N グループを時系列順で返す。", "maximum": 200, "minimum": 0, "type": "integer", "default": 50},
-          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host は現地時刻付き。"}
+          "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
+          "package": {"description": "Exact package. Filters error groups and noise_candidates; annotates every crash, process event, screen and app log with matches_package (0 matches: warnings).", "type": "string"},
+          "tag": {"description": "Tag substring (case-insensitive).", "type": "string"},
+          "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
+          "max_error_logs": {"description": "Return the newest N groups in time order.", "maximum": 200, "minimum": 0, "type": "integer", "default": 50},
+          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "type": "object"
       },
       "name": "arb_timeline_overview",
       "outputType": "TimelineOverviewResponse",
-      "annotations": {"title": "タイムラインの概要", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Timeline overview", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "注目区間のログを検索し、続きは cursor で取得。",
+      "description": "Search logs in a range of interest; page with cursor.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "after_seq": {
-            "description": "旧互換。ページ送りは next_cursor を cursor に渡します。",
+            "description": "Legacy. Page by passing next_cursor as cursor.",
             "deprecated": true,
             "minimum": 0,
             "type": "integer"
           },
           "bucket": {
-            "description": "main は録画窓内、unanchored は時刻未確定の別枠（件数は unanchored_count）、all は両方。",
+            "description": "main = in the recording window; unanchored = untimed rows (count: unanchored_count); all = both.",
             "enum": ["main", "unanchored", "all"],
             "type": "string",
             "default": "main"
           },
-          "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "end_frame": {"minimum": 0, "type": "integer", "description": "最終フレーム（両端含む）。"},
-          "end_ns": {"type": "integer", "description": "範囲の終了。端末 boottime（ns、epochs 基準）。", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "keyword": {"description": "ログ本文またはタグを照合するキーワード。", "type": "string"},
+          "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
+          "end_frame": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
+          "end_ns": {"type": "integer", "description": "Range end, device boottime ns (epochs axis).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "keyword": {"description": "Keyword matched against message or tag.", "type": "string"},
           "level": {
             "type": "string",
-            "description": "完全一致（大小無視）。V/D/I/W/E/F、VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT。",
+            "description": "Exact level (case-insensitive): V/D/I/W/E/F or VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT.",
             "pattern": "^([Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"
           },
-          "min_level": {"enum":["V","D","I","W","E","F"],"description":"下限。E は E・F。level と排他。"},
-          "limit": {"maximum": 500, "minimum": 1, "type": "integer", "default": 100, "description": "ページの最大行数。本文が 48 KB を超える分は next_cursor へ回します。"},
-          "package": {"description": "Android パッケージ名（完全一致）。", "type": "string"},
-          "start_frame": {"minimum": 0, "type": "integer", "description": "先頭フレーム（0 始まり）。"},
-          "start_ns": {"type": "integer", "description": "範囲の開始。端末 boottime（ns、epochs 基準）。", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "start_offset_ms": {"type": "integer", "description": "範囲の開始。行の offset_ms（バンドル先頭基準 ms、両端含む）。", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "end_offset_ms": {"type": "integer", "description": "範囲の終了。行の offset_ms（両端含む）。", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
-          "tag": {"description": "ログタグの部分一致条件。", "type": "string"},
-          "exclude_tags": {"description": "除外タグ（完全一致、大小無視）。", "type": "array", "items": {"type":"string"}},
-          "cursor": {"type": "string", "description": "前ページの next_cursor。", "pattern": "^[0-9]+$"},
-          "whole_word": {"type": "boolean", "description": "キーワード・タグを単語境界で照合。", "default": false},
-          "fields": {"enum": ["compact", "full"], "default": "compact", "description": "compact は時刻・位置・レベル・タグ・本文。full は全項目。"},
-          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host は各行の timestamp_utc を数値オフセット付き timestamp_local に置換。"}
+          "min_level": {"enum":["V","D","I","W","E","F"],"description":"Minimum level; E means E and F. Excludes level."},
+          "limit": {"maximum": 500, "minimum": 1, "type": "integer", "default": 100, "description": "Max rows per page. Bodies over 48 KB continue via next_cursor."},
+          "package": {"description": "Android package (exact).", "type": "string"},
+          "start_frame": {"minimum": 0, "type": "integer", "description": "First frame (0-based)."},
+          "start_ns": {"type": "integer", "description": "Range start, device boottime ns (epochs axis).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "start_offset_ms": {"type": "integer", "description": "Range start as row offset_ms (ms from bundle start, inclusive).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "end_offset_ms": {"type": "integer", "description": "Range end as row offset_ms (inclusive).", "minimum": -9223372036854775808, "maximum": 9223372036854775807},
+          "tag": {"description": "Tag substring.", "type": "string"},
+          "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
+          "cursor": {"type": "string", "description": "next_cursor of the previous page.", "pattern": "^[0-9]+$"},
+          "whole_word": {"type": "boolean", "description": "Match keyword and tag on word boundaries.", "default": false},
+          "fields": {"enum": ["compact", "full"], "default": "compact", "description": "compact = time, position, level, tag, message. full = all fields."},
+          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host replaces timestamp_utc with timestamp_local (numeric offset)."}
         },
         "type": "object"
       },
       "name": "arb_query_logs",
       "outputType": "TimelineLogsResponse",
-      "annotations": {"title": "ログ検索", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Query logs", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "保存済みの画面を閲覧し、前後の記録を arb_query_logs で確認。",
+      "description": "View saved frames; read the surrounding logs with arb_query_logs.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "columns": {"maximum": 16, "minimum": 1, "type": "integer", "description": "コンタクトシートの列数。", "default": 4},
-          "display_height": {"description": "タップ変換用の表示高（px）。", "minimum": 1, "type": "integer", "maximum": 4294967295},
-          "display_width": {"description": "タップ変換用の表示幅（px）。", "minimum": 1, "type": "integer", "maximum": 4294967295},
-          "end_frame": {"minimum": 0, "type": "integer", "description": "最終フレーム（両端含む）。"},
-          "frame_index": {"minimum": 0, "type": "integer", "description": "0 起点のフレーム番号。"},
+          "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
+          "columns": {"maximum": 16, "minimum": 1, "type": "integer", "description": "Contact sheet columns.", "default": 4},
+          "display_height": {"description": "Display height for tap mapping (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
+          "display_width": {"description": "Display width for tap mapping (px).", "minimum": 1, "type": "integer", "maximum": 4294967295},
+          "end_frame": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
+          "frame_index": {"minimum": 0, "type": "integer", "description": "0-based frame index."},
           "frame_indices": {
             "items": {"minimum": 0, "type": "integer"},
             "maxItems": 16,
             "minItems": 1,
             "type": "array",
-            "description": "表示するフレーム番号の一覧。"
+            "description": "Frame indices to show."
           },
-          "include_tap_marker": {"type": "boolean", "description": "タップ位置を描画します。", "default": false},
-          "max_tile_height": {"maximum": 1024, "minimum": 16, "type": "integer", "description": "タイルの最大高（px）。", "default": 560},
-          "max_tile_width": {"maximum": 1024, "minimum": 16, "type": "integer", "description": "タイルの最大幅（px）。", "default": 280},
-          "max_tiles": {"maximum": 16, "minimum": 1, "type": "integer", "description": "最大タイル数。", "default": 16},
-          "mode": {"enum": ["contact_sheet", "single", "tap_crop"], "type": "string", "description": "一覧・単一フレーム・タップ周辺。"},
-          "start_frame": {"minimum": 0, "type": "integer", "description": "先頭フレーム（0 始まり）。"},
-          "tap_index": {"description": "概要のタップ番号（0 起点）。", "minimum": 0, "type": "integer"},
-          "tap_x": {"minimum": 0, "type": "integer", "description": "タップ横座標（映像 px）。", "maximum": 4294967295},
-          "tap_y": {"minimum": 0, "type": "integer", "description": "タップ縦座標（映像 px）。", "maximum": 4294967295},
-          "include_images": {"type": "boolean", "description": "画像も content に含めます。本文の形は同じです。", "default": false},
-          "image_format": {"enum": ["jpeg", "png"], "default": "jpeg", "description": "画像の形式。jpeg は長辺 1024 px・品質 80、png は無劣化。"}
+          "include_tap_marker": {"type": "boolean", "description": "Draw the tap position.", "default": false},
+          "max_tile_height": {"maximum": 1024, "minimum": 16, "type": "integer", "description": "Max tile height (px).", "default": 560},
+          "max_tile_width": {"maximum": 1024, "minimum": 16, "type": "integer", "description": "Max tile width (px).", "default": 280},
+          "max_tiles": {"maximum": 16, "minimum": 1, "type": "integer", "description": "Max tiles.", "default": 16},
+          "mode": {"enum": ["contact_sheet", "single", "tap_crop"], "type": "string", "description": "Contact sheet, single frame, or crop around a tap."},
+          "start_frame": {"minimum": 0, "type": "integer", "description": "First frame (0-based)."},
+          "tap_index": {"description": "Overview tap index (0-based).", "minimum": 0, "type": "integer"},
+          "tap_x": {"minimum": 0, "type": "integer", "description": "Tap x (video px).", "maximum": 4294967295},
+          "tap_y": {"minimum": 0, "type": "integer", "description": "Tap y (video px).", "maximum": 4294967295},
+          "include_images": {"type": "boolean", "description": "Also put images in content. The body is unchanged.", "default": false},
+          "image_format": {"enum": ["jpeg", "png"], "default": "jpeg", "description": "Image format. jpeg: long edge 1024 px, quality 80. png: lossless."}
         },
         "required": ["mode"],
         "type": "object",
@@ -380,25 +380,25 @@
       },
       "name": "arb_inspect_frames",
       "outputType": "Inspect",
-      "annotations": {"title": "フレームの確認", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
+      "annotations": {"title": "Inspect frames", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
     },
     {
-      "description": "区間を MP4／バンドルに書き出す。burn_taps は物理タップと座標付き adbd_command の注入タップ・スワイプを別色で描画。",
+      "description": "Export a range as MP4 or a bundle. burn_taps draws physical taps and coordinate-bearing adbd_command injected taps/swipes in distinct colors.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "burn_taps": {"description": "物理タップと座標付き adbd_command の注入タップ・スワイプを別色で描画。", "type": "boolean", "default": false},
-          "dest_dir": {"description": "保存先の親ディレクトリ。", "type": "string"},
-          "format": {"description": "共有 MP4 または編集済みバンドル。", "enum": ["share_mp4", "bundle"], "type": "string", "default": "share_mp4"},
-          "full_range": {"type":"boolean","description":"範囲を省略して全尺を書き出します。"},
-          "in_time_ns": {"type": "integer", "minimum": 0, "description": "先頭からの開始 ns（含む）。"},
-          "out_time_ns": {"type": "integer", "minimum": 1, "description": "先頭からの終了 ns（含まない）。"},
-          "in_frame_index": {"minimum": 0, "type": "integer", "description": "先頭フレーム（両端含む）。"},
-          "keep_bundle": {"description": "共有 MP4 と編集済みバンドルを dest_dir に保存。", "type": "boolean", "default": false},
-          "include_share_mp4": {"description": "編集済みバンドルに共有 MP4 を同梱。format=bundle の既定は true。", "type": "boolean"},
-          "out_frame_index": {"minimum": 0, "type": "integer", "description": "最終フレーム（両端含む）。"},
-          "output_path": {"description": "共有 MP4 の出力パス。", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
+          "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
+          "burn_taps": {"description": "Draw physical taps and coordinate-bearing adbd_command injected taps/swipes in distinct colors.", "type": "boolean", "default": false},
+          "dest_dir": {"description": "Parent directory.", "type": "string"},
+          "format": {"description": "Shared MP4 or edited bundle.", "enum": ["share_mp4", "bundle"], "type": "string", "default": "share_mp4"},
+          "full_range": {"type":"boolean","description":"Export the whole recording without a range."},
+          "in_time_ns": {"type": "integer", "minimum": 0, "description": "Start ns from the beginning (inclusive)."},
+          "out_time_ns": {"type": "integer", "minimum": 1, "description": "End ns from the beginning (exclusive)."},
+          "in_frame_index": {"minimum": 0, "type": "integer", "description": "First frame (inclusive)."},
+          "keep_bundle": {"description": "Save both the shared MP4 and the edited bundle in dest_dir.", "type": "boolean", "default": false},
+          "include_share_mp4": {"description": "Include a shared MP4 in the edited bundle. Default true for format=bundle.", "type": "boolean"},
+          "out_frame_index": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
+          "output_path": {"description": "Shared MP4 output path.", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
         },
         "type": "object",
         "anyOf": [{"required":["in_frame_index"]},{"required":["out_frame_index"]},{"required":["in_time_ns"]},{"required":["out_time_ns"]},{"required":["full_range"],"properties":{"full_range":{"const":true}}}],
@@ -409,7 +409,7 @@
       "name": "arb_export_trim",
       "outputType": "Export",
       "annotations": {
-        "title": "トリム・MP4出力",
+        "title": "Trim / export MP4",
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
@@ -418,14 +418,14 @@
       "execution": {"taskSupport": "optional"}
     },
     {
-      "description": "PNG ファイル書き出し専用（画面閲覧には arb_inspect_frames または arb://bundles/{id}/frame/{n} を使用）。",
+      "description": "Write one frame to a PNG file only (to view frames use arb_inspect_frames or arb://bundles/{id}/frame/{n}).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
-          "bundle_id": {"description": "バンドル ID／パス。", "type": "string", "pattern": "\\S"},
-          "frame_index": {"minimum": 0, "type": "integer", "description": "0 起点のフレーム番号。"},
-          "output_path": {"description": "出力パス。既存なら失敗します。", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
-          "output_dir": {"description": "自動命名する保存先。", "type": "string"}
+          "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
+          "frame_index": {"minimum": 0, "type": "integer", "description": "0-based frame index."},
+          "output_path": {"description": "Output path. Fails if it exists.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
+          "output_dir": {"description": "Directory for an auto-named file.", "type": "string"}
         },
         "required": ["frame_index"],
         "type": "object",
@@ -433,31 +433,31 @@
       },
       "name": "arb_export_frame_png",
       "outputType": "ExportPngResponse",
-      "annotations": {"title": "PNG出力", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+      "annotations": {"title": "Export PNG", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
     },
     {
       "name": "arb_save_and_inspect",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "duration_secs": {"type": "integer", "description": "保存秒数。既定 save_window_secs。", "minimum": 5, "maximum": 600},
-          "logs_only": {"type": "boolean", "description": "ログだけを保存します。", "default": false},
-          "note": {"type": "string", "description": "保存・調査のメモ。"},
-          "dest_dir": {"type": "string", "description": "保存先の親（管理域外は GC 対象外）。"},
-          "drain_timeout_ms": {"type":"integer","minimum":0,"maximum":5000,"default":500,"description":"保存境界の待ち時間（ms）。"},
-          "max_errors": {"type": "integer", "description": "最新 N グループを時系列順で返す。", "minimum": 1, "maximum": 200, "default": 20},
-          "package": {"description": "パッケージ名（完全一致）。エラー集約と noise_candidates を絞り、crashes・process_events・screens・app_logs は全件に matches_package を付与（0 件なら warnings）。", "type": "string"},
-          "tag": {"description": "タグの部分一致（大小無視）。", "type": "string"},
-          "exclude_tags": {"description": "除外タグ（完全一致、大小無視）。", "type": "array", "items": {"type":"string"}},
-          "include_key_frame_links": {"type": "boolean", "description": "画面遷移の先頭フレームもリンク。", "default": true},
-          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host は現地時刻付き。"}
+          "duration_secs": {"type": "integer", "description": "Seconds to save. Default save_window_secs.", "minimum": 5, "maximum": 600},
+          "logs_only": {"type": "boolean", "description": "Save logs only.", "default": false},
+          "note": {"type": "string", "description": "Memo for the save and investigation."},
+          "dest_dir": {"type": "string", "description": "Parent directory (outside the managed area: not GC'd)."},
+          "drain_timeout_ms": {"type":"integer","minimum":0,"maximum":5000,"default":500,"description":"Save boundary wait (ms)."},
+          "max_errors": {"type": "integer", "description": "Return the newest N groups in time order.", "minimum": 1, "maximum": 200, "default": 20},
+          "package": {"description": "Exact package. Filters error groups and noise_candidates; annotates every crash, process event, screen and app log with matches_package (0 matches: warnings).", "type": "string"},
+          "tag": {"description": "Tag substring (case-insensitive).", "type": "string"},
+          "exclude_tags": {"description": "Tags to exclude (exact, case-insensitive).", "type": "array", "items": {"type":"string"}},
+          "include_key_frame_links": {"type": "boolean", "description": "Also link the first frame of each screen.", "default": true},
+          "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
         "additionalProperties": false
       },
-      "description": "直近の不具合を保存して概要を取得し、arb_inspect_frames と arb_query_logs で裏取り。",
+      "description": "Save the recent bug and get its overview; confirm with arb_inspect_frames and arb_query_logs.",
       "outputType": "Investigation",
       "errorTypes": ["InvestigationError","SaveError"],
-      "annotations": {"title": "保存して調査", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+      "annotations": {"title": "Save and inspect", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
       "execution": {"taskSupport": "optional"}
     }
   ],
@@ -497,7 +497,7 @@
         "line_count": {"$ref":"#/$defs/UInt"},
         "crash_count": {"$ref":"#/$defs/UInt"},
         "sha256": {"type": "string"},
-        "matches_package": {"type": "boolean", "description": "package 指定時だけ。"}
+        "matches_package": {"type": "boolean", "description": "Only with package."}
       },
       "required": ["package_name", "relative_path", "line_count", "crash_count", "sha256"],
       "additionalProperties": false
@@ -623,7 +623,7 @@
         "log_count": {"$ref":"#/$defs/UInt"},
         "crash_marker_count": {"$ref":"#/$defs/UInt"},
         "memo": {"type": ["string", "null"]},
-        "created_utc": {"description": "created_at_utc の互換名。", "deprecated": true, "type": "string"},
+        "created_utc": {"description": "Legacy name of created_at_utc.", "deprecated": true, "type": "string"},
         "bundle_id": {"type": "string"},
         "path": {"type": "string"},
         "format_version": {"$ref": "#/$defs/CatalogFormatVersion"},
@@ -709,13 +709,13 @@
         "bundles": {"type": "array", "items": {"$ref": "#/$defs/ListedBundle"}},
         "total_count": {"$ref": "#/$defs/UInt"},
         "has_more": {"type": "boolean"},
-        "next_cursor": {"description": "次ページの cursor。has_more が false なら null。", "type": ["string", "null"]}
+        "next_cursor": {"description": "cursor for the next page; null when has_more is false.", "type": ["string", "null"]}
       },
       "required": ["bundles", "total_count", "has_more", "next_cursor"],
       "additionalProperties": false
     },
     "BundleStateChange": {
-      "description": "既定は bundle_id・state・trashed_at_utc・disk_state だけ。verbose: true で ListedBundle。",
+      "description": "Default: bundle_id, state, trashed_at_utc, disk_state only. verbose: true returns ListedBundle.",
       "anyOf": [
         {
           "type": "object",
@@ -860,10 +860,10 @@
         "exception_class": {"type": "string"},
         "message": {"type": "string"},
         "source_log_seq": {"$ref":"#/$defs/UInt"},
-        "stack_top": {"type": ["array", "null"], "items": {"type": "string"}, "maxItems": 11, "description": "同じ PID の AndroidRuntime FATAL ブロックの先頭 at 行（最大 10）と、より深い最初のアプリ行。ブロックがなければ null。"},
-        "first_app_frame": {"type": ["string", "null"], "description": "package_name に一致する最初の at 行。なければ null。"},
-        "caused_by": {"type": ["string", "null"], "description": "最後の Caused by: 行。"},
-        "matches_package": {"type": "boolean", "description": "package 指定時だけ。"}
+        "stack_top": {"type": ["array", "null"], "items": {"type": "string"}, "maxItems": 11, "description": "First `at` lines (max 10) of the same PID's AndroidRuntime FATAL block, plus the first deeper app line. null without a block."},
+        "first_app_frame": {"type": ["string", "null"], "description": "First `at` line matching package_name, or null."},
+        "caused_by": {"type": ["string", "null"], "description": "Last `Caused by:` line."},
+        "matches_package": {"type": "boolean", "description": "Only with package."}
       },
       "required": [
         "boottime_ns",
@@ -879,13 +879,13 @@
     },
     "DeviceClockOffset": {
       "type": "object",
-      "description": "端末時計 − ホスト壁時計（ms）。時刻は補正しない。端末の timestamp_local をホスト側ログと照合するときは offset_ms を引く。取得できなければ offset_ms は null で reason を返す。",
+      "description": "Device clock minus host wall clock (ms). Times are not corrected; subtract offset_ms to match device timestamp_local with host logs. Unknown: offset_ms null with reason.",
       "properties": {
         "offset_ms": {"type": ["integer", "null"]},
         "uncertainty_ms": {"$ref": "#/$defs/UIntOrNull"},
         "source": {"enum": ["sync_probe", "trigger_estimate", null]},
         "sampled_at_utc": {"type": ["string", "null"]},
-        "trigger_delay_unbounded": {"const": true, "description": "旧形式では窓終端からトリガー記録までの遅延が不明。uncertainty_ms はその遅延を含まない。"},
+        "trigger_delay_unbounded": {"const": true, "description": "Legacy bundles do not know the delay from window end to trigger; uncertainty_ms excludes it."},
         "reason": {"enum": ["trigger_delay_unknown", "no_host_clock", "not_connected", "replayed_clock", "no_sync_probe", "no_clock_triple", "boot_mismatch", "wall_clock_jump", "out_of_range", "no_trigger_wall_clock"]}
       },
       "required": ["offset_ms", "uncertainty_ms", "source", "sampled_at_utc"],
@@ -992,10 +992,10 @@
         "returned_count":{"$ref":"#/$defs/UInt"},
         "has_more":{"type":"boolean"},
         "continuation": {
-          "description": "上限を広げて最新順に再取得。オフセットカーソルではありません。",
+          "description": "Re-fetch newest first with a larger limit. Not an offset cursor.",
           "anyOf": [{"$ref": "#/$defs/ToolCall"}, {"type": "null"}]
         },
-        "raw_query": {"description": "生の E・F 行を先頭から取得。", "$ref": "#/$defs/ToolCall"}
+        "raw_query": {"description": "Raw E/F rows from the start.", "$ref": "#/$defs/ToolCall"}
       },
       "required":["logs","total_matched","unique_count","returned_count","has_more","continuation","raw_query"],
       "additionalProperties": false
@@ -1014,7 +1014,7 @@
         "t_ms": {"type": ["integer", "null"]},
         "tag": {"type": ["string", "null"]},
         "message": {"type": "string"},
-        "crash_index": {"$ref": "#/$defs/UInt", "description": "この AndroidRuntime 行が属する crashes の要素番号。"}
+        "crash_index": {"$ref": "#/$defs/UInt", "description": "Index into crashes for this AndroidRuntime row."}
       },
       "required": ["seq", "level", "frame_index_hint", "t_ms", "tag", "message"],
       "additionalProperties": false
@@ -1038,8 +1038,8 @@
         "in_time_ns": {"$ref":"#/$defs/UInt"},
         "out_time_ns": {"type": "integer", "minimum": 1},
         "share_mp4_path": {"type": "string"},
-        "trimmed_bundle_id": {"type": "string", "description": "keep_bundle が true の場合に作成したバンドル ID。"},
-        "trimmed_bundle_path": {"type": "string", "description": "keep_bundle が true の場合の出力ディレクトリ。"},
+        "trimmed_bundle_id": {"type": "string", "description": "Bundle ID created when keep_bundle is true."},
+        "trimmed_bundle_path": {"type": "string", "description": "Output directory when keep_bundle is true."},
         "audio_included": {"type": "boolean"},
         "video_frame_count": {"$ref":"#/$defs/UInt"},
         "edts_box_count": {"$ref":"#/$defs/UInt"},
@@ -1145,18 +1145,18 @@
               "frame_index": {"$ref":"#/$defs/UInt"},
               "timestamp_ms": {"type": "integer"},
               "offset_ms": {"$ref":"#/$defs/UIntOrNull"},
-              "offset_ns": {"description": "in_time_ns・out_time_ns と同じメディア時刻。", "$ref":"#/$defs/UIntOrNull"},
-              "screen_index": {"description": "screens の添字。", "$ref":"#/$defs/UIntOrNull"},
+              "offset_ns": {"description": "Media time, same axis as in_time_ns/out_time_ns.", "$ref":"#/$defs/UIntOrNull"},
+              "screen_index": {"description": "Index into screens.", "$ref":"#/$defs/UIntOrNull"},
               "tap": {
                 "anyOf": [
                   {
                     "type": "object",
                     "properties": {
-                      "x": {"description": "x_video と同値（互換）。", "$ref":"#/$defs/UInt"},
-                      "y": {"description": "y_video と同値（互換）。", "$ref":"#/$defs/UInt"},
-                      "x_video": {"description": "映像ピクセル。概要の taps[].x_video と同じ写像。", "$ref":"#/$defs/UInt"},
+                      "x": {"description": "Same as x_video (legacy).", "$ref":"#/$defs/UInt"},
+                      "y": {"description": "Same as y_video (legacy).", "$ref":"#/$defs/UInt"},
+                      "x_video": {"description": "Video px; same mapping as overview taps[].x_video.", "$ref":"#/$defs/UInt"},
                       "y_video": {"$ref":"#/$defs/UInt"},
-                      "x_display": {"description": "端末ディスプレイピクセル。表示寸法が不明、または tap_x・tap_y を直接指定したときは null。", "type": ["integer", "null"]},
+                      "x_display": {"description": "Device display px; null when display size is unknown or tap_x/tap_y were given.", "type": ["integer", "null"]},
                       "y_display": {"type": ["integer", "null"]},
                       "end_x_display": {"type": ["integer", "null"]},
                       "end_y_display": {"type": ["integer", "null"]},
@@ -1176,11 +1176,11 @@
         },
         "png_path": {"type": ["string","null"]},
         "png_bytes_len": {"$ref":"#/$defs/UIntOrNull"},
-        "image_format": {"description": "content の image ブロックの形式。include_images: false なら null。", "enum": ["jpeg", "png", null]},
+        "image_format": {"description": "Format of content image blocks; null when include_images is false.", "enum": ["jpeg", "png", null]},
         "image_bytes_len": {"$ref":"#/$defs/UIntOrNull"},
         "image_width": {"$ref":"#/$defs/UIntOrNull"},
         "image_height": {"$ref":"#/$defs/UIntOrNull"},
-        "tap_crop": {"description": "mode が tap_crop なら include_images に関わらず描画と同じ矩形（映像ピクセル）。他のモードは null。", "anyOf":[{"$ref":"#/$defs/TapCropMeta"},{"type":"null"}]}
+        "tap_crop": {"description": "In tap_crop mode, the rendered rectangle (video px) regardless of include_images; null in other modes.", "anyOf":[{"$ref":"#/$defs/TapCropMeta"},{"type":"null"}]}
       },
       "required": ["resource_links", "mode", "bundle_id", "frame_indices_rendered", "width", "height", "screens", "frames", "png_path", "png_bytes_len", "image_format", "image_bytes_len", "image_width", "image_height", "tap_crop"],
       "additionalProperties": false
@@ -1263,7 +1263,7 @@
     },
     "LogCompleteness": {"enum": ["verified_no_overflow", "overflow_detected", "unverified"]},
     "NoiseCandidates": {
-      "description": "反復 E タグ。F・クラッシュを除く。",
+      "description": "Repeated E tags, excluding F and crashes.",
       "type": "array",
       "items": {
         "type": "object",
@@ -1314,7 +1314,7 @@
       "properties": {
         "source": {"const": "adbd_command"},
         "injected": {"const": true},
-        "carried_in": {"type":"boolean","description":"開始境界をまたぐ元のスワイプ要求。source_log_seq は元記録を指す。"},
+        "carried_in": {"type":"boolean","description":"A swipe request that crosses the start boundary; source_log_seq points to the original row."},
         "kind": {"enum": ["tap", "swipe", "draganddrop", "keyevent", "text", "motionevent", "roll"]},
         "time_certainty": {"const": "command_received"},
         "source_log_seq": {"$ref": "#/$defs/UInt"},
@@ -1323,7 +1323,7 @@
         "boot_id": {"type": ["string", "null"]},
         "boottime_ns": {"type": ["integer", "null"]},
         "offset_ms": {"type": ["integer", "null"]},
-        "end_offset_ms": {"type": ["integer", "null"], "description": "要求受信位置に明示されたジェスチャー時間を足した終点。"},
+        "end_offset_ms": {"type": ["integer", "null"], "description": "Request receipt plus the explicit gesture duration."},
         "frame_index_hint": {"$ref": "#/$defs/UIntOrNull"},
         "x_video": {"type": ["number", "null"]},
         "y_video": {"type": ["number", "null"]},
@@ -1350,13 +1350,13 @@
         "tap_index": {"$ref":"#/$defs/UInt"},
         "seq": {"$ref":"#/$defs/UInt"},
         "frame_index": {"$ref":"#/$defs/UIntOrNull"},
-        "t_ms": {"type": ["integer", "null"], "deprecated": true, "description": "非推奨。offset_ms を使う。"},
-        "offset_ms": {"type": ["integer", "null"], "description": "そのタップの boot の原点からの ms。ログ行の offset_ms と同じ軸。"},
-        "x": {"type": ["number", "null"], "deprecated": true, "description": "非推奨。保存座標（端末ピクセル、旧記録は正規化値）。x_display・x_video を使う。"},
+        "t_ms": {"type": ["integer", "null"], "deprecated": true, "description": "Deprecated; use offset_ms."},
+        "offset_ms": {"type": ["integer", "null"], "description": "ms from the boot origin; same axis as log row offset_ms."},
+        "x": {"type": ["number", "null"], "deprecated": true, "description": "Deprecated stored coordinate (device px; normalized in legacy bundles). Use x_display/x_video."},
         "y": {"type": ["number", "null"], "deprecated": true},
-        "x_display": {"type": ["integer", "null"], "description": "端末ディスプレイピクセル（校正済み）。表示寸法が不明なら null。"},
+        "x_display": {"type": ["integer", "null"], "description": "Device display px (calibrated); null when display size is unknown."},
         "y_display": {"type": ["integer", "null"]},
-        "x_video": {"$ref": "#/$defs/UIntOrNull", "description": "映像ピクセル。arb_inspect_frames の tap.x_video と同じ写像。映像寸法が不明なら null。"},
+        "x_video": {"$ref": "#/$defs/UIntOrNull", "description": "Video px; same mapping as arb_inspect_frames tap.x_video. null when video size is unknown."},
         "y_video": {"$ref": "#/$defs/UIntOrNull"},
         "kind": {"type": "string"},
         "gesture_kind": {"$ref": "#/$defs/GestureKind"},
@@ -1368,7 +1368,7 @@
         "end_y_display": {"type": ["integer", "null"]},
         "end_x_video": {"$ref": "#/$defs/UIntOrNull"},
         "end_y_video": {"$ref": "#/$defs/UIntOrNull"},
-        "foreground_package": {"type": ["string", "null"], "description": "package 指定時だけ。タップ時の前面画面のパッケージ。"}
+        "foreground_package": {"type": ["string", "null"], "description": "Only with package: the foreground package at tap time."}
       },
       "required": ["tap_index", "seq", "frame_index", "t_ms", "offset_ms", "x", "y", "x_display", "y_display", "x_video", "y_video", "kind", "gesture_kind"],
       "additionalProperties": false
@@ -1402,8 +1402,8 @@
         "uid": {"$ref":"#/$defs/UInt"},
         "package_name": {"type": "string"},
         "message": {"type": "string"},
-        "timestamp_utc": {"type": ["string", "null"], "description": "既定（time_zone: utc）。host では timestamp_local に置き換わる。"},
-        "timestamp_local": {"type": ["string", "null"], "description": "time_zone: host のとき。端末時計をホストの TZ で整形した数値オフセット付き RFC 3339（UTC へ可逆）。"},
+        "timestamp_utc": {"type": ["string", "null"], "description": "Default (time_zone: utc); replaced by timestamp_local with host."},
+        "timestamp_local": {"type": ["string", "null"], "description": "With time_zone: host: device clock as RFC 3339 in the host zone with numeric offset (reversible to UTC)."},
         "offset_ms": {"type": ["integer", "null"]},
         "frame_index": {"$ref":"#/$defs/UIntOrNull"}
       },
@@ -1458,7 +1458,7 @@
     "WarningDetail": {"type": "object", "properties": {"code": {"type": "string"}, "message": {"type": "string"}, "details": {"type": "object"}}, "required": ["code", "message"], "additionalProperties": false},
     "SaveFields": {
       "type": "object",
-      "description": "警告配列は同順。被覆は稼働時間（静止を含む）。",
+      "description": "Warning arrays share one order. Coverage is active time (static holds included).",
       "properties": {
         "post_roll_ms": {"$ref":"#/$defs/UInt"},
         "actual_post_roll_ms": {"$ref":"#/$defs/UInt"},
@@ -1522,7 +1522,7 @@
         "height": {"$ref":"#/$defs/UInt"},
         "sha256": {"type": "string"},
         "captured_at_unix_ms": {"$ref":"#/$defs/UInt"},
-        "captured_at_utc": {"type": "string", "description": "ミリ秒の RFC 3339 UTC。time_zone に関わらず常に返す。"},
+        "captured_at_utc": {"type": "string", "description": "RFC 3339 UTC with ms; always present regardless of time_zone."},
         "captured_at_local": {"type": ["string", "null"]},
         "serial": {"type": "string"}
       },
@@ -1544,14 +1544,14 @@
         "frame_index_hint": {"$ref":"#/$defs/UIntOrNull"},
         "source_log_seq": {"$ref":"#/$defs/UInt"},
         "is_crash": {"const": false},
-        "matches_package": {"type": "boolean", "description": "package 指定時だけ。"}
+        "matches_package": {"type": "boolean", "description": "Only with package."}
       },
       "required": ["kind", "package_name", "pid", "reason", "boottime_ns", "offset_ms", "frame_index_hint", "source_log_seq", "is_crash"],
       "additionalProperties": false
     },
-    "ProcessEvents": {"type": "array", "description": "system_server・lmkd が記録したクラッシュ以外のプロセス終了。", "items": {"$ref": "#/$defs/ProcessEvent"}},
+    "ProcessEvents": {"type": "array", "description": "Non-crash process exits logged by system_server or lmkd.", "items": {"$ref": "#/$defs/ProcessEvent"}},
     "PackageFilter": {
-      "description": "package 指定時の適用範囲と一致件数。未指定は null。",
+      "description": "Scope and match counts when package is given; null otherwise.",
       "anyOf": [
         {
           "type": "object",
@@ -1577,8 +1577,8 @@
       "type": "object",
       "properties": {
         "carried_in": {"type":"boolean"},
-        "start_ns": {"type": "integer","description":"端末 boottime ns。"},
-        "end_ns": {"type": "integer","description":"端末 boottime ns。"},
+        "start_ns": {"type": "integer","description":"Device boottime ns."},
+        "end_ns": {"type": "integer","description":"Device boottime ns."},
         "start_frame_index": {"$ref":"#/$defs/UIntOrNull"},
         "end_frame_index": {"$ref":"#/$defs/UIntOrNull"},
         "package_name": {"type": "string"},
@@ -1586,7 +1586,7 @@
         "short_name": {"type": "string"},
         "start_offset_ms": {"type": ["integer", "null"]},
         "end_offset_ms": {"type": ["integer", "null"]},
-        "matches_package": {"type": "boolean", "description": "package 指定時だけ。"}
+        "matches_package": {"type": "boolean", "description": "Only with package."}
       },
       "required": ["start_ns", "end_ns", "start_frame_index", "end_frame_index", "package_name", "activity_name", "short_name", "start_offset_ms", "end_offset_ms"],
       "additionalProperties": false
@@ -1745,13 +1745,13 @@
         "warnings": {"type": "array", "items": {"$ref": "#/$defs/WarningDetail"}},
         "unanchored_count": {"$ref":"#/$defs/UInt"},
         "fields": {"enum": ["compact", "full"]},
-        "boot_id": {"description": "compact で全行共通の boot_id。混在時は null で各行に残します。", "type": ["string", "null"]},
+        "boot_id": {"description": "compact: boot_id shared by all rows; null when mixed (kept per row).", "type": ["string", "null"]},
         "logs": {"type": "array", "items": {"$ref": "#/$defs/QueryLogRow"}},
         "total_matched": {"$ref":"#/$defs/UInt"},
         "returned_count": {"$ref":"#/$defs/UInt"},
         "has_more": {"type": "boolean"},
         "next_cursor": {"type": ["string", "null"]},
-        "truncated_by_byte_budget": {"description": "本文 48 KB に収めるため limit より少なく返したとき true。続きは next_cursor。", "type": "boolean"}
+        "truncated_by_byte_budget": {"description": "true when fewer than limit rows fit the 48 KB body; continue with next_cursor.", "type": "boolean"}
       },
       "required": ["fields", "logs", "total_matched", "returned_count", "has_more", "next_cursor", "truncated_by_byte_budget"],
       "additionalProperties": false
@@ -1774,7 +1774,7 @@
         "fps_estimate": {"type": ["number", "null"]},
         "audio_status": {"$ref": "#/$defs/StreamStatus"},
         "av_offset_ms": {"type": "integer"},
-        "logcat_completeness": {"description": "保存結果と同型。旧版は状態名。", "anyOf": [{"$ref": "#/$defs/LogcatEvidence"}, {"$ref": "#/$defs/LogCompleteness"}, {"type": "null"}]},
+        "logcat_completeness": {"description": "Same shape as the save result; a state name in legacy versions.", "anyOf": [{"$ref": "#/$defs/LogcatEvidence"}, {"$ref": "#/$defs/LogCompleteness"}, {"type": "null"}]},
         "screens": {"type": "array", "items": {"$ref": "#/$defs/ScreenSpan"}},
         "taps": {"type": "array", "items": {"$ref": "#/$defs/OverviewTapItem"}},
         "crashes": {"type": "array", "items": {"$ref": "#/$defs/CrashMarker"}},
@@ -1819,7 +1819,7 @@
       "additionalProperties": false
     },
     "TimelineSummaryResponse": {
-      "description": "arbd の timeline.summary 応答。",
+      "description": "arbd timeline.summary response.",
       "type": "object",
       "properties": {
         "bundle_id": {"type": "string"},

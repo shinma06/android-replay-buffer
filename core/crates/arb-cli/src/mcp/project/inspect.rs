@@ -77,7 +77,7 @@ pub(in crate::mcp) fn attach_image(body: &mut Value, format: &str, size: &Value)
 pub(in crate::mcp) fn warn_jpeg_unavailable(body: &mut Value) {
     let warning = json!({
         "code": "jpeg_unavailable",
-        "message": "接続中の arbd は JPEG タイルに未対応のため PNG を返しました。arbd を更新してください。",
+        "message": "The connected arbd has no JPEG tiles, so PNG was returned. Update arbd.",
     });
     match body.get_mut("warnings").and_then(Value::as_array_mut) {
         Some(warnings) => warnings.push(warning),

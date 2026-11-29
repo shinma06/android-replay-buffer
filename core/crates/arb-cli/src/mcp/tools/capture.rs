@@ -104,13 +104,13 @@ impl McpServer {
         let path = Path::new(
             resp["path"]
                 .as_str()
-                .ok_or_else(|| Failure::unavailable("スクリーンショットの保存先がありません。"))?,
+                .ok_or_else(|| Failure::unavailable("the screenshot response has no path"))?,
         );
         let uri = url::Url::from_file_path(path)
-            .map_err(|()| Failure::unavailable("スクリーンショットの保存先が不正です。"))?;
+            .map_err(|()| Failure::unavailable("the screenshot path is not absolute"))?;
         let digest = resp["sha256"]
             .as_str()
-            .ok_or_else(|| Failure::unavailable("スクリーンショットの SHA-256 がありません。"))?;
+            .ok_or_else(|| Failure::unavailable("the screenshot response has no sha256"))?;
         let image = if include_image {
             crate::mcp::resources::screenshot_blob(path, digest).map(|blob| image_block(&blob))
         } else {
