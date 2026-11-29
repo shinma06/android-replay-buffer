@@ -477,7 +477,7 @@ impl McpServer {
         self.screenshots.push_back((uri.clone(), digest.to_owned()));
     }
 
-    fn tool_names(&self) -> impl Iterator<Item = &'static str> {
+    pub(super) fn tool_names(&self) -> impl Iterator<Item = &'static str> {
         catalog::listed(self.version)
             .iter()
             .filter_map(|tool| tool["name"].as_str())

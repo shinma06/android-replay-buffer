@@ -708,6 +708,38 @@ fn investigation_parity_table_matches_both_schemas_and_the_projection() {
     assert_eq!(table_filters, forwarded);
 }
 
+/// A mistyped tool name gets the closest listed tool, never one the human surfaces own.
+#[test]
+fn unknown_tool_suggests_only_a_listed_tool() {
+    let mut srv = McpServer::new(unit_paths("unknown-tool"));
+    let mut call = |name: &str| {
+        srv.handle_line(
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}})
+                .to_string(),
+        )
+        .expect("tools/call must respond")["error"]
+            .clone()
+    };
+    for (name, expected) in [
+        ("arb_statsu", json!("arb_status")),
+        ("arb_screenshots", json!("arb_screenshot")),
+        ("arb_capture_starts", Value::Null),
+        ("arb_jobz", Value::Null),
+        ("arb_restore_bundles", Value::Null),
+        ("totally_unrelated", Value::Null),
+    ] {
+        let error = call(name);
+        assert_eq!(error["code"], -32_602, "{name}");
+        assert_eq!(error["data"]["did_you_mean"], expected, "{name}: {error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(name), "{message}");
+        assert!(super::boundary::removed_tool(name).is_none());
+        for removed in super::boundary::REMOVED_TOOLS {
+            assert!(!message.contains(&format!("'{removed}'")), "{message}");
+        }
+    }
+}
+
 #[test]
 fn mcp_protocol_initialize_ping_and_notification_silence() {
     let paths = ArbPaths {

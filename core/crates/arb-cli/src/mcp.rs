@@ -294,11 +294,7 @@ impl McpServer {
             .iter()
             .find(|t| t["name"] == canonical)
         else {
-            return rpc_error(
-                req_id,
-                JSONRPC_INVALID_PARAMS,
-                format!("unknown tool {name}"),
-            );
+            return unknown_tool(req_id, name, self.tool_names());
         };
         let token = params
             .pointer("/_meta/progressToken")
@@ -492,6 +488,18 @@ fn rpc_error(id: &Value, code: i32, message: impl Into<String>) -> Value {
             "message": message.into(),
         }
     })
+}
+
+/// Only listed tools are candidates, so a removed tool is never suggested.
+fn unknown_tool<'a>(id: &Value, name: &str, listed: impl IntoIterator<Item = &'a str>) -> Value {
+    let suggestion = validate::closest(name, listed);
+    let message = match suggestion {
+        Some(known) => format!("unknown tool {name}. Did you mean '{known}'?"),
+        None => format!("unknown tool {name}"),
+    };
+    let mut error = rpc_error(id, JSONRPC_INVALID_PARAMS, message);
+    error["error"]["data"] = json!({"did_you_mean": suggestion});
+    error
 }
 
 fn fill_missing(body: &mut Value, names: &[&str]) {

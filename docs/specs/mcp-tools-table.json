@@ -1188,15 +1188,15 @@
     },
     "ConfigSummary": {
       "type": "object",
-      "description": "Read-only view of config.get; edit settings in Android Studio, arb-tray or arb-cli config set.",
+      "description": "Read-only view of config.get; edit settings in Android Studio, arb-tray or arb-cli config set. A field an older arbd omits is null.",
       "properties": {
-        "capture_enabled": {"type": "boolean"},
-        "capture_mode": {"$ref": "#/$defs/CaptureMode"},
+        "capture_enabled": {"type": ["boolean", "null"]},
+        "capture_mode": {"anyOf": [{"$ref": "#/$defs/CaptureMode"}, {"type": "null"}]},
         "device_serial": {"type": ["string", "null"]},
-        "save_window_secs": {"$ref":"#/$defs/UInt"},
-        "audio_enabled": {"type": "boolean"},
-        "audio_capture_mode": {"$ref": "#/$defs/AudioCaptureMode"},
-        "crash_autosave_enabled": {"type": "boolean"},
+        "save_window_secs": {"$ref":"#/$defs/UIntOrNull"},
+        "audio_enabled": {"type": ["boolean", "null"]},
+        "audio_capture_mode": {"anyOf": [{"$ref": "#/$defs/AudioCaptureMode"}, {"type": "null"}]},
+        "crash_autosave_enabled": {"type": ["boolean", "null"]},
         "crash_autosave_post_roll_ms": {"type": ["integer", "null"], "minimum": 0},
         "output_dir_override": {"type": ["string", "null"]},
         "screenshot_dir_override": {"type": ["string", "null"]}

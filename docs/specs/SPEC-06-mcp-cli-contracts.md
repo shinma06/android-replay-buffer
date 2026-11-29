@@ -28,6 +28,8 @@ ARB は受動的なフライトレコーダーで、端末を操作しない。�
 | `arb_jobs` | 失敗した保存ジョブは人間が Android Studio・`arb-cli jobs` で回復する。`arb_status.save.failed_jobs` で件数を確認する |
 | `arb_save_logs` | 撤去済み。`arb_save` に `logs_only: true` を渡す |
 
+それ以外の未知名は `-32602` を返し、`tools/list` に載る名前のうち近いものだけを `data.did_you_mean`（なければ null）に入れる。撤去した名前は候補にしない。
+
 プロンプト `safe_cleanup_review` も撤去し、`prompts/get` は同じく `-32602` で残りのプロンプトを案内する。[非干渉境界](../../core/crates/arb-cli/src/mcp/boundary.rs)
 
 ## バージョン交渉と結果 [実装済み]
@@ -135,6 +137,6 @@ RPC・CLI の開始・停止は変更した設定を `config_changed` の各キ�
 
 直近の不具合は `arb_status` で `crash_autosave.last_bundle_id` と `capture.buffer.can_save` を確認し、`arb_save_and_inspect` のクラッシュ・プロセス終了・画面・物理入力・注入要求から対象を選ぶ。保存済みなら `arb_list_bundles` → `arb_timeline_overview` から開始する。対応するフレームを single または contact_sheet で開き、前後の範囲を指定してログを確認し、`arb_export_trim`・`arb_export_frame_png` で証跡を書き出す。ログだけの保存は `arb_save(logs_only: true)`。
 
-`arb_status` は読み取り専用の入口で、`verbose` に関わらず同じトップレベル形状（`daemon`、`recording_control: "human_managed"`、`capture`（`buffer` に `state`・`buffered_secs`・`newest_age_secs`・`can_save`（`state` が `empty` でないこと））、`config_summary`、`input_capture`、`device_clock_offset`、`save`（`active_jobs`・`failed_jobs`・`oldest_failed_job_id`・`ring_pinned_chunk_count`）、`crash_autosave`、`attention`）を返す。`config_summary` は `config.get` から `capture_enabled`・`capture_mode`・`device_serial`・`save_window_secs`・`audio_enabled`・`audio_capture_mode`・`crash_autosave_enabled`・`crash_autosave_post_roll_ms`・`output_dir_override`・`screenshot_dir_override` を読むだけで、変更は人間が行う。4 版とも `verbose: true` はこれらを変えずに `daemon_hello`（`system.hello`）と `raw_status`（`system.status`）を足すだけの上位集合。attention には非ゼロの復旧件数、設定の警告、失敗ジョブ（Android Studio・`arb-cli jobs` を案内する hint 付き）だけを載せる。端末時計の差は要約の `device_clock_offset` と詳細の `raw_status.device_clock_offset` に返す。未接続時は `offset_ms: null` と理由を返す。待機期限がないときは null とする。
+`arb_status` は読み取り専用の入口で、`verbose` に関わらず同じトップレベル形状（`daemon`、`recording_control: "human_managed"`、`capture`（`buffer` に `state`・`buffered_secs`・`newest_age_secs`・`can_save`（`state` が `empty` でないこと））、`config_summary`、`input_capture`、`device_clock_offset`、`save`（`active_jobs`・`failed_jobs`・`oldest_failed_job_id`・`ring_pinned_chunk_count`）、`crash_autosave`、`attention`）を返す。`config_summary` は `config.get` から `capture_enabled`・`capture_mode`・`device_serial`・`save_window_secs`・`audio_enabled`・`audio_capture_mode`・`crash_autosave_enabled`・`crash_autosave_post_roll_ms`・`output_dir_override`・`screenshot_dir_override` を読むだけで、変更は人間が行う。古い `arbd` が返さない項目は null とする。4 版とも `verbose: true` はこれらを変えずに `daemon_hello`（`system.hello`）と `raw_status`（`system.status`）を足すだけの上位集合。attention には非ゼロの復旧件数、設定の警告、失敗ジョブ（Android Studio・`arb-cli jobs` を案内する hint 付き）だけを載せる。端末時計の差は要約の `device_clock_offset` と詳細の `raw_status.device_clock_offset` に返す。未接続時は `offset_ms: null` と理由を返す。待機期限がないときは null とする。
 
 `bundles gc`（と IDE の整理）は能力を確認した上で候補と回収見込みを返し、対象を確認してから CLI は `--yes` で実行する。デーモンの `bundle.gc` は省略時に本実行し、IDE の既存操作と互換である。MCP は GC・forget・退避・復元を公開しない。

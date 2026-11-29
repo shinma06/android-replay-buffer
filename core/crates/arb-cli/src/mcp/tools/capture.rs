@@ -217,6 +217,29 @@ mod tests {
             assert!(!summary.contains_key("gc_grace_secs"));
         }
     }
+    /// An older daemon's `config.get` may lack newer fields; the published null still matches
+    /// the `ConfigSummary` output schema, so a strict client keeps `arb_status` usable.
+    #[test]
+    fn config_summary_of_an_older_daemon_matches_the_output_schema() {
+        let table: Value = serde_json::from_str(include_str!(
+            "../../../../../../docs/specs/mcp-tools-table.json"
+        ))
+        .unwrap();
+        let mut schema = table["$defs"]["ConfigSummary"].clone();
+        schema["$defs"] = table["$defs"].clone();
+        let full = json!({"capture_enabled":true,"capture_mode":"video_and_logs","device_serial":null,
+            "save_window_secs":60,"audio_enabled":true,"audio_capture_mode":"playback_dup",
+            "crash_autosave_enabled":true,"crash_autosave_post_roll_ms":5000,
+            "output_dir_override":null,"screenshot_dir_override":null});
+        let older = json!({"capture_enabled":true,"device_serial":"emu-1","save_window_secs":60,
+            "audio_enabled":false});
+        for config in [&full, &older, &Value::Null] {
+            let summary = config_summary(config);
+            crate::mcp::validate::validate(&schema, &summary, "config_summary")
+                .unwrap_or_else(|e| panic!("{config}: {e:?}"));
+        }
+    }
+
     #[test]
     fn attention_reports_only_nonzero_counts_and_operator_actions() {
         let status = json!({"recovery":{"reaped_leases":0,"recovered_jobs":2,"failed_purging_bundle_ids":["b"]},
