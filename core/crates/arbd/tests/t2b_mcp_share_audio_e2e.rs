@@ -12,6 +12,7 @@
 )]
 
 use arb_media::codec::VideoCodecBackend;
+use arb_os::display::public_path;
 use std::f64::consts::PI;
 use std::fs;
 use std::io::BufReader;
@@ -740,7 +741,7 @@ fn t2b_export_share_mp4_full_trimmed_trash_original_and_legacy_refusal() {
         &json!({"bundle_id":src_id,"in_frame_index":4,"out_frame_index":22,"dest_dir":dest}),
     );
     let path = PathBuf::from(standalone["share_mp4_path"].as_str().unwrap());
-    assert_eq!(path.parent(), Some(dest.as_path()));
+    assert_eq!(path.parent(), Some(public_path(&dest).as_path()));
     assert_eq!(fs::read_dir(&dest).unwrap().count(), 1);
     assert_eq!(Mp4VideoTrack::open(path).unwrap().frame_count(), 19);
     let trimmed_mp4 = tmp.path().join("trimmed-share.mp4");
@@ -776,7 +777,7 @@ fn t2b_export_share_mp4_full_trimmed_trash_original_and_legacy_refusal() {
     assert!(!trimmed_id.is_empty(), "trimmed_bundle_id non-empty");
     assert_eq!(
         Path::new(trim_resp["trimmed_bundle_path"].as_str().unwrap()).parent(),
-        Some(dest.as_path())
+        Some(public_path(&dest).as_path())
     );
     assert!(
         src_dir.join("manifest.json").is_file(),
@@ -1518,6 +1519,10 @@ fn t6i_complete_trimmed_bundle_output_dir_burn_taps_and_non_colliding_share_mp4(
             "bundle_id_or_path": src_id, "in_frame_index": 9, "out_frame_index": 11
         }),
     );
+    assert_eq!(one_log["encoding_mode"], "stream_copy");
+    assert_eq!(one_log["source_frame_count"], 3);
+    assert_eq!(one_log["exported_frame_count"], 3);
+    assert!(one_log.get("frame_count_note").is_none());
     let dir = PathBuf::from(one_log["bundle_path"].as_str().unwrap());
     let app_log = fs::read_to_string(dir.join("app-logs/com.example.shop.log")).unwrap();
     assert!(app_log.contains("HTTP 500"));
@@ -1538,7 +1543,7 @@ fn t6i_complete_trimmed_bundle_output_dir_burn_taps_and_non_colliding_share_mp4(
     );
     let trimmed_dir = PathBuf::from(trim_burned["bundle_path"].as_str().expect("bundle_path"));
     assert!(
-        trimmed_dir.starts_with(&custom_out),
+        trimmed_dir.starts_with(public_path(&custom_out)),
         "trimmed bundle must respect output_dir_override: {trimmed_dir:?}"
     );
     assert_eq!(
@@ -1663,7 +1668,10 @@ fn t6i_complete_trimmed_bundle_output_dir_burn_taps_and_non_colliding_share_mp4(
             .is_some_and(|n| n.ends_with("-taps.mp4")),
         "burn_taps=true default share filename must end with -taps.mp4: {on_path:?}"
     );
-    assert!(off_path.starts_with(&custom_out) && on_path.starts_with(&custom_out));
+    assert!(
+        off_path.starts_with(public_path(&custom_out))
+            && on_path.starts_with(public_path(&custom_out))
+    );
 
     // 4. export.trim with trash_original=true refuses LegacyRo cleanly and succeeds on managed V2.
     let legacy_dir = tmp.path().join("t6i-legacy-ro");
@@ -1924,6 +1932,20 @@ fn realtime_trim_round_trip_and_four_streams_inside_one_held_picture() {
             let atoms = inspect_mp4_atoms(share).unwrap();
             assert_eq!((atoms.edts_count, atoms.elst_count), (0, 0));
             let video = Mp4VideoTrack::open(share).unwrap();
+            assert_eq!(r["source_frame_count"], 1);
+            assert_eq!(r["exported_frame_count"], video.frame_count());
+            assert_eq!(
+                r["encoding_mode"],
+                if burn {
+                    "reencode_overlay"
+                } else {
+                    "stream_copy"
+                }
+            );
+            assert_eq!(
+                r.get("frame_count_note").and_then(Value::as_str),
+                burn.then_some("overlay_split_held_frames")
+            );
             assert_eq!(
                 arb_media::trim::trim_timeline(&video).unwrap().1,
                 2_500_000_000

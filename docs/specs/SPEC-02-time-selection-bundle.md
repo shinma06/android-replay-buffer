@@ -90,6 +90,8 @@ satisfies:
 
 | 結果 | 読み方 |
 | --- | --- |
+| `window_anchor`・`retained_buffer_age_ms` | 手動保存は録画中の時計または停止後の保持終端を採用する。停止後でホスト時計が既知の場合に経過ミリ秒を返す |
+| `storage_scope` | 確定先または再試行先の管理区分。`unmanaged` の場合は `info_codes` に `not_gc_managed` を含む |
 | `requested_duration_secs` | 利用者の要求秒数。実際の録画尺とは独立 |
 | `actual_video_duration_ms` | MP4 の最終サンプルの表示時間まで含む再生尺。測定済みで映像なしなら 0 |
 | `actual_log_duration_ms` | 同一 boot 内の確定ログの最小・最大時刻の差。0〜1 件なら 0。隔離ログと時計アンカーを含めない。行の出現幅であり、被覆時間ではない |

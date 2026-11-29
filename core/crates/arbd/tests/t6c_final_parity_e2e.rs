@@ -12,6 +12,7 @@
     reason = "end-to-end scenario tests read cleanly as linear scripts"
 )]
 
+use arb_os::display::public_path;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::BufReader;
@@ -492,7 +493,10 @@ fn t6c_screenshot_dir_override_output_dir_and_config_wifi_serial() {
     //    and inherits `config.device_serial`.
     let shot_default = rpc.call("save.screenshot", &json!({}));
     let shot_path = Path::new(shot_default["path"].as_str().expect("path"));
-    assert_eq!(shot_path.parent(), Some(logcat_shots_dir.as_path()));
+    assert_eq!(
+        shot_path.parent(),
+        Some(public_path(&logcat_shots_dir).as_path())
+    );
     assert!(shot_path.is_file());
     assert_eq!(
         shot_default["serial"],
@@ -506,7 +510,10 @@ fn t6c_screenshot_dir_override_output_dir_and_config_wifi_serial() {
         &json!({ "output_dir": explicit_dir, "serial": "192.168.1.50:5555" }),
     );
     let explicit_path = Path::new(shot_explicit["path"].as_str().expect("path"));
-    assert_eq!(explicit_path.parent(), Some(explicit_dir.as_path()));
+    assert_eq!(
+        explicit_path.parent(),
+        Some(public_path(&explicit_dir).as_path())
+    );
     assert!(explicit_path.is_file());
     assert_eq!(shot_explicit["serial"], "192.168.1.50:5555");
 
@@ -548,11 +555,14 @@ fn screenshot_fallback_supports_relative_data_and_managed_bundle_output_director
     };
     assert_eq!(
         screenshot(&mut rpc).parent(),
-        Some(data.join("screenshots").canonicalize().unwrap().as_path())
+        Some(public_path(&data.join("screenshots")).as_path())
     );
     let bundles = data.join("bundles");
     rpc.call("config.update", &json!({"output_dir_override": bundles}));
-    assert_eq!(screenshot(&mut rpc).parent(), Some(bundles.as_path()));
+    assert_eq!(
+        screenshot(&mut rpc).parent(),
+        Some(public_path(&bundles).as_path())
+    );
     server.shutdown();
 }
 
@@ -868,9 +878,9 @@ fn capture_intent_rows_match_daemon_responses_and_persisted_config() {
                 }
                 let hint = data["hint"].as_str().unwrap();
                 let needle = if outcome == "conflict" {
-                    "arb_capture_stop"
+                    "arb-cli capture stop"
                 } else {
-                    "arb_devices"
+                    "arb-cli devices"
                 };
                 assert!(hint.contains(needle), "{id}: {hint}");
                 let after = rpc.call("system.status", &json!({}))["capture"].clone();
@@ -951,7 +961,12 @@ fn issue_583_unknown_serial_never_persists_and_never_blocks_recording() {
     assert_eq!(data["error_code"], "CONFLICT", "{conflict}");
     assert_eq!(data["details"]["active_serial"], "A");
     assert_eq!(data["details"]["requested_serial"], "1.2.3.4:5555");
-    assert!(data["hint"].as_str().unwrap().contains("arb_capture_stop"));
+    assert!(
+        data["hint"]
+            .as_str()
+            .unwrap()
+            .contains("arb-cli capture stop")
+    );
     let status = rpc.call("system.status", &json!({}));
     assert_eq!(status["capture"]["active"], true);
     assert_eq!(status["capture"]["serial"], "A");

@@ -536,6 +536,22 @@ impl Catalog {
         })
     }
 
+    /// Whether a destination directory is the catalog's managed root, including aliases.
+    #[must_use]
+    pub fn is_managed_root(&self, path: &Path) -> bool {
+        canonical_or_lexical(path) == self.managed_bundles_root
+    }
+
+    /// Reports whether the bundle's location is within the catalog's GC boundary.
+    #[must_use]
+    pub fn storage_scope(&self, path: &Path) -> StorageScope {
+        if is_strictly_inside_managed_root(path, &self.managed_bundles_root) {
+            StorageScope::Managed
+        } else {
+            StorageScope::Unmanaged
+        }
+    }
+
     /// Returns the managed bundles root directory owned by this catalog.
     #[must_use]
     pub fn managed_bundles_root(&self) -> &Path {
@@ -2885,6 +2901,17 @@ fn count_active_jobs_for_path(
         }
     }
     Ok(matches)
+}
+
+/// Location of a bundle relative to the catalog's garbage collection boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum StorageScope {
+    /// Stored inside the managed bundles directory.
+    Managed,
+    /// Stored outside the GC boundary.
+    Unmanaged,
 }
 
 fn is_strictly_inside_managed_root(candidate: &Path, managed_root: &Path) -> bool {

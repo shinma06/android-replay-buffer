@@ -864,6 +864,13 @@ pub fn export_trim(
     );
 
     Ok(ExportTrimResponse {
+        encoding: crate::protocol::ExportVideoEncoding::from_counts(
+            burn_taps_applied.into(),
+            trim_report.output_frame_count,
+            av_mux_report
+                .as_ref()
+                .map_or(trim_report.output_frame_count, |mux| mux.video_frame_count),
+        ),
         warnings,
         burned_tap_count,
         burned_physical_tap_count: burned_tap_count - burned_injected_tap_count,

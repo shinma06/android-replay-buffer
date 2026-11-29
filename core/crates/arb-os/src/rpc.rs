@@ -92,17 +92,17 @@ fn save_guidance(label: &str) -> Option<(&'static str, &'static str, bool)> {
         ),
         "SAVE_NEEDS_RETARGET" => (
             "save_needs_retarget",
-            "arb_jobs で retarget または discard してください。",
+            "arb-cli jobs で retarget または discard してください。",
             false,
         ),
         "STORAGE_PRESSURE" => (
             "storage_pressure",
-            "arb_jobs で失敗ジョブを retarget または discard してください。",
+            "arb-cli jobs で失敗ジョブを retarget または discard してください。",
             false,
         ),
         "SAVE_FAILED" => (
             "save_failed",
-            "arb_jobs で対象の保存ジョブを discard してください。",
+            "arb-cli jobs で対象の保存ジョブを discard してください。",
             false,
         ),
         "FAILED_RETRYABLE" => (
@@ -133,12 +133,17 @@ pub fn error_guidance(label: &str) -> (&'static str, &'static str, bool) {
         ),
         "ALREADY_TRASHED" => (
             "conflict",
-            "既にごみ箱にあります。復元には arb_restore_bundle を使います。",
+            "既にごみ箱にあります。復元には arb-cli bundles restore を使います。",
             false,
         ),
         "ALREADY_ACTIVE" => (
             "conflict",
             "既に有効です。arb_list_bundles で確認できます。",
+            false,
+        ),
+        "CAPTURE_NOT_RUNNING" => (
+            "conflict",
+            "Android Studio、arb-tray または arb-cli capture start で録画を開始するか、保存済みのバンドルを確認してください。",
             false,
         ),
         "CONFLICT" => (
@@ -148,7 +153,7 @@ pub fn error_guidance(label: &str) -> (&'static str, &'static str, bool) {
         ),
         "DEVICE_NOT_FOUND" => (
             "not_found",
-            "端末を接続し、arb_devices でシリアルと接続状態を確認してください。",
+            "端末を接続し、arb-cli devices でシリアルと接続状態を確認してください。",
             true,
         ),
         "NOT_FOUND" => (
@@ -290,11 +295,11 @@ fn capture_start_hint(label: &str, details: Option<&Value>) -> Option<String> {
                 format!("他にオンラインの端末: [{}]。", others.join(", "))
             };
             Some(format!(
-                "`arb_devices` でオンライン端末を確認してください。{online}設定は変更していません。オフラインの端末を予約するには `arb_config_update` の device_serial を使います。"
+                "`arb-cli devices` でオンライン端末を確認してください。{online}設定は変更していません。オフラインの端末を予約するには Android Studio の端末設定 を使います。"
             ))
         }
         "CONFLICT" if details["reason"] == "different_active_serial" => {
-            Some("端末を切り替えるには `arb_capture_stop` の後に開始してください。".to_owned())
+            Some("端末を切り替えるには `arb-cli capture stop` の後に開始してください。".to_owned())
         }
         "CONFLICT" if details["reason"] == "attach_in_progress" => {
             Some("端末への接続処理が進行中です。完了を待ってから再試行してください。".to_owned())

@@ -61,6 +61,9 @@ pub(super) fn error_hint(label: &str, details: Option<&Value>) -> Cow<'static, s
         "INVALID_PARAMS" => "Check argument names, types and ranges.",
         "ALREADY_TRASHED" => "Already in trash. Use arb_restore_bundle to restore it.",
         "ALREADY_ACTIVE" => "Already active. Check it with arb_list_bundles.",
+        "CAPTURE_NOT_RUNNING" => {
+            "Recording is off and no buffer remains. Ask the user to start recording, or inspect saved bundles with arb_list_bundles."
+        }
         "CONFLICT" => "Check the target's current state and output destination.",
         "DEVICE_NOT_FOUND" => "Connect the device and check its serial and state with arb_devices.",
         "NOT_FOUND" => "Check the target identifier.",
@@ -122,6 +125,7 @@ pub(super) fn error_message(label: &str, message: &str) -> Cow<'static, str> {
         "INVALID_PARAMS" => "Invalid arguments.",
         "ALREADY_TRASHED" => "The bundle is already in trash.",
         "ALREADY_ACTIVE" => "The bundle is already active.",
+        "CAPTURE_NOT_RUNNING" => "Recording is off and there is no retained buffer.",
         "CONFLICT" => "The request conflicts with the current state.",
         "DEVICE_NOT_FOUND" => "Device not found or not online.",
         "NOT_FOUND" => "Target not found.",
@@ -586,12 +590,12 @@ fn is_record_data(key: &str) -> bool {
     )
 }
 
+pub(super) const UNMANAGED_GC_HINT: &str = "Unmanaged bundles are never collected: delete their files manually, then run arb-cli bundles forget <id>.";
+
 /// English replacement for a daemon free-text field that has no machine code beside it.
 fn free_text(key: &str) -> Option<&'static str> {
     Some(match key {
-        "hint" => {
-            "Unmanaged bundles are never collected: delete their files manually, then run arb_forget_bundle (CLI: arb-cli bundles forget <id>)."
-        }
+        "hint" => UNMANAGED_GC_HINT,
         "warning" => {
             "Committed with a non-fatal warning (for example, a parent directory sync failed)."
         }

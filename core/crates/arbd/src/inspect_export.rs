@@ -210,23 +210,9 @@ pub fn export_share_mp4(
         times,
     )?;
 
-    // Refuse an existing output before any trimmed WORM bundle is committed, so a doomed
-    // export never leaves an orphan trimmed bundle in the catalog.
-    if share_mp4_path.symlink_metadata().is_ok() {
-        return Err(DaemonError::Conflict(format!(
-            "share.mp4 output already exists: {}",
-            share_mp4_path.display()
-        )));
-    }
+    prepare_share_output(share_mp4_path)?;
 
-    // Ensure destination parent exists only after validation passes.
-    if let Some(parent) = share_mp4_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    let (av_mux_report, burned, mut warnings, trimmed_bundle) = if params.keep_bundle {
+    let (av_mux_report, encoding, burned, mut warnings, trimmed_bundle) = if params.keep_bundle {
         let trim = export_trim(
             ctx,
             source_bundle_dir,
@@ -251,7 +237,9 @@ pub fn export_share_mp4(
             .ok_or_else(|| DaemonError::Internal("共有動画の検証結果がありません".into()))?;
         (
             report,
+            trim.encoding,
             DrawnGestures {
+                reencoded: trim.burn_taps_applied,
                 total: trim.burned_tap_count,
                 injected: trim.burned_injected_tap_count,
             },
@@ -267,7 +255,12 @@ pub fn export_share_mp4(
             params,
             share_mp4_path,
         )?;
-        (report, burned, warnings, (None, None, None))
+        let encoding = crate::protocol::ExportVideoEncoding::from_counts(
+            burned.reencoded.into(),
+            range.last - range.first + 1,
+            report.video_frame_count,
+        );
+        (report, encoding, burned, warnings, (None, None, None))
     };
     let (trimmed_bundle_id, trimmed_bundle_path, commit_warning) = trimmed_bundle;
 
@@ -282,6 +275,7 @@ pub fn export_share_mp4(
 
     warnings.extend(range.frame_warning(params.in_frame_index, params.out_frame_index));
     Ok(ExportShareMp4Response {
+        encoding,
         burned_tap_count: burned.total,
         burned_physical_tap_count: burned.total - burned.injected,
         burned_injected_tap_count: burned.injected,
@@ -300,6 +294,26 @@ pub fn export_share_mp4(
         av_mux_report,
         warning,
     })
+}
+
+fn prepare_share_output(share_mp4_path: &Path) -> Result<(), DaemonError> {
+    // Refuse an existing output before any trimmed WORM bundle is committed, so a doomed
+    // export never leaves an orphan trimmed bundle in the catalog.
+    if share_mp4_path.symlink_metadata().is_ok() {
+        return Err(DaemonError::Conflict(format!(
+            "share.mp4 output already exists: {}",
+            share_mp4_path.display()
+        )));
+    }
+
+    // Ensure destination parent exists only after validation passes.
+    if let Some(parent) = share_mp4_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    Ok(())
 }
 
 use crate::capture::TempFileGuard as TempFileCleanup;
@@ -326,6 +340,7 @@ fn share_touch_events(
 
 #[derive(Default)]
 struct DrawnGestures {
+    reencoded: bool,
     total: usize,
     injected: usize,
 }
@@ -333,6 +348,7 @@ struct DrawnGestures {
 impl From<arb_media::burn_in::BurnInReport> for DrawnGestures {
     fn from(report: arb_media::burn_in::BurnInReport) -> Self {
         Self {
+            reencoded: report.reencoded,
             total: report.burned_tap_count,
             injected: report.burned_injected_tap_count,
         }

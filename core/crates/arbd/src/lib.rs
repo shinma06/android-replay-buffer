@@ -89,6 +89,7 @@ use crate::protocol::{
 };
 use crate::screenshot::{ScreenshotOverwrite, SharedScreenshotProvider, write_screenshot_atomic};
 use crate::time_util::{current_unix_millis, next_id, utc_now_iso8601};
+use arb_os::display::{canonicalize_lenient, public_output_file, public_path};
 
 const DRAIN_POLL_INTERVAL_MS: u64 = 20;
 /// Upper bound on how long shutdown waits for in-flight client requests to finish.
@@ -278,29 +279,6 @@ fn lock_or_poisoned<'a, T>(
             "{what} lock was poisoned by an earlier panic; arbd is shutting down so a client can restart it"
         ))
     })
-}
-
-/// Canonicalizes the longest existing ancestor of `path` and re-appends the rest, so paths
-/// that do not exist yet can still be compared against canonical directories.
-fn canonicalize_lenient(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    let mut cursor = path;
-    loop {
-        if let Ok(canon) = std::fs::canonicalize(cursor) {
-            let mut out = canon;
-            for part in missing.iter().rev() {
-                out.push(part);
-            }
-            return out;
-        }
-        match (cursor.parent(), cursor.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_os_string());
-                cursor = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
 }
 
 fn is_bundle_directory(dir: &Path) -> bool {
@@ -1415,7 +1393,15 @@ impl DaemonState {
         if created {
             result.note_created_dest_dir();
         }
+        self.describe_save_destination(&mut result);
         Ok(result)
+    }
+
+    fn describe_save_destination(&self, outcome: &mut SaveOutcomeResponse) {
+        let scope = self.catalog.storage_scope(&outcome.job.destination_path);
+        outcome.note_storage_scope(scope);
+        outcome.job.destination_path = public_path(&outcome.job.destination_path);
+        outcome.bundle_path = outcome.bundle_path.as_deref().map(public_path);
     }
 
     fn finish_pinned_save(
@@ -1471,7 +1457,7 @@ impl DaemonState {
             }
             self.validate_output_location(path, "output_path", source_bundle)?;
             self.reject_data_dir_state_file(path, "output_path")?;
-            return Ok(path.to_owned());
+            return Ok(public_output_file(path));
         }
 
         let name = format!("{}.png", next_id("screenshot"));
@@ -1492,7 +1478,7 @@ impl DaemonState {
             path
         };
         self.validate_output_location(&path, "output_dir", source_bundle)?;
-        Ok(path)
+        Ok(public_output_file(&path))
     }
 
     fn handle_save_screenshot(&self, params: Value) -> Result<Value, DaemonError> {
@@ -1660,7 +1646,8 @@ impl DaemonState {
         let plan = self
             .lock_capture()?
             .prepare_retry(&self.catalog, &parsed.job_id)?;
-        let outcome = phase2_materialize(&plan, &self.catalog, &parsed.job_id)?;
+        let mut outcome = phase2_materialize(&plan, &self.catalog, &parsed.job_id)?;
+        self.describe_save_destination(&mut outcome);
         Ok(serde_json::to_value(outcome)?)
     }
 
@@ -1679,6 +1666,7 @@ impl DaemonState {
         if created {
             outcome.note_created_dest_dir();
         }
+        self.describe_save_destination(&mut outcome);
         Ok(serde_json::to_value(outcome)?)
     }
 
@@ -1728,7 +1716,7 @@ impl DaemonState {
                 None => protocol::CatalogSummary::default(),
             },
             bundle_id: entry.bundle_id,
-            path: entry.path,
+            path: public_path(&entry.path),
             format_version: entry.format_version,
             state: entry.state,
             trashed_at_utc: entry.trashed_at_utc,
@@ -1806,7 +1794,7 @@ impl DaemonState {
 
         Ok(serde_json::to_value(BundleOpenResponse {
             bundle_id,
-            path,
+            path: public_path(&path),
             format: summary.format,
             is_legacy: summary.is_legacy,
             lease_id,
@@ -1876,7 +1864,7 @@ impl DaemonState {
             .collect()
         });
         Ok(serde_json::to_value(BundleGcResponse {
-            hint: report.skipped_external.then(||"管理域外のバンドルは GC 対象外です。削除するにはファイルを手動削除した上で arb-cli bundles forget <id> または arb_forget_bundle でカタログから除外してください。".into()),
+            hint: report.skipped_external.then(||"管理域外のバンドルは GC 対象外です。削除するにはファイルを手動削除した上で arb-cli bundles forget <id> でカタログから除外してください。".into()),
             dry_run: parsed.dry_run,
             preview: report.preview,
             counts,
@@ -2112,10 +2100,10 @@ impl DaemonState {
                     other => other,
                 })?;
             let created =
-                dir != self.catalog.managed_bundles_root() && save_policy::probe_output_root(dir)?;
-            Ok((dir.to_path_buf(), created))
+                !self.catalog.is_managed_root(dir) && save_policy::probe_output_root(dir)?;
+            Ok((public_path(dir), created))
         } else {
-            Ok((fallback.to_path_buf(), false))
+            Ok((public_path(fallback), false))
         }
     }
 
@@ -2156,7 +2144,8 @@ impl DaemonState {
             backend: backend.as_ref(),
             faults: &self.faults,
         };
-        let resp = media_engine::export_trim(&ctx, &path, source_id, &dest_parent, &parsed)?;
+        let mut resp = media_engine::export_trim(&ctx, &path, source_id, &dest_parent, &parsed)?;
+        resp.share_mp4_path = resp.share_mp4_path.as_deref().map(public_path);
         Ok(serde_json::to_value(resp)?)
     }
 
@@ -2183,7 +2172,7 @@ impl DaemonState {
                 .as_deref()
                 .or(config.screenshot_dir_override.as_deref())
                 .or(config.output_dir_override.as_deref())
-            && dir != self.catalog.managed_bundles_root()
+            && !self.catalog.is_managed_root(dir)
         {
             save_policy::probe_output_root(dir)?;
         }
@@ -2250,7 +2239,7 @@ impl DaemonState {
             backend: backend.as_ref(),
             faults: &self.faults,
         };
-        let resp = inspect_export::export_share_mp4(
+        let mut resp = inspect_export::export_share_mp4(
             &ctx,
             &path,
             existing.as_ref(),
@@ -2258,6 +2247,7 @@ impl DaemonState {
             &share_mp4_path,
             &parsed,
         )?;
+        resp.share_mp4_path = public_path(&resp.share_mp4_path);
         Ok(serde_json::to_value(resp)?)
     }
 
@@ -3308,6 +3298,81 @@ mod supervisor_hardening_tests {
             cache_dir: tmp.path().join("c"),
             runtime_dir: tmp.path().join("r"),
         }
+    }
+
+    #[test]
+    fn empty_stopped_capture_rejects_manual_saves_before_creating_jobs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = DaemonServer::start(DaemonConfig::new(test_paths(&tmp))).unwrap();
+        for method in ["save.trigger", "save.logs"] {
+            let err = server
+                .state
+                .dispatch(method, json!({}))
+                .unwrap_err()
+                .classify();
+            assert_eq!(err.rpc_code, -32002);
+            assert_eq!(err.code, "CAPTURE_NOT_RUNNING");
+        }
+        assert_eq!(server.state.catalog.list_save_jobs().unwrap().len(), 0);
+        server.shutdown();
+    }
+
+    #[test]
+    fn delayed_save_uses_retained_logs_and_reports_destination_scope() {
+        use arb_adb::mock::{CaptureEvent, FaultScenario, MockDeviceSource};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = test_paths(&tmp);
+        let managed = paths.data_dir.join("bundles");
+        let external = tmp.path().join("external");
+        let server = DaemonServer::start(DaemonConfig::new(paths)).unwrap();
+        let state = &server.state;
+        let retained = arb_os::clock::sample_host_clock()
+            .unwrap()
+            .continuous_mono_ns
+            - 65_000_000_000;
+        {
+            let mut cap = state.lock_capture().unwrap();
+            cap.begin_live_session_with_mode("mock", CaptureMode::LogsOnly);
+            let mut source = MockDeviceSource::from_scenario(FaultScenario::NormalFhd30);
+            while let Some(mut ev) = source.next_event().unwrap() {
+                match &mut ev {
+                    CaptureEvent::Heartbeat { pc_cont_ns, .. } => {
+                        *pc_cont_ns += retained;
+                        cap.ingest_event(ev).unwrap();
+                    }
+                    CaptureEvent::LogRecord { pc_cont_ns, .. } => {
+                        *pc_cont_ns += retained;
+                        cap.ingest_event(ev).unwrap();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            cap.mark_stopped();
+        }
+        for (method, duration, dir, scope) in [
+            ("save.trigger", "duration_sec", managed, "managed"),
+            ("save.logs", "window_secs", external, "unmanaged"),
+        ] {
+            let r = state
+                .dispatch(method, json!({(duration):5, "dest_dir":dir}))
+                .unwrap();
+            assert_eq!(r["job"]["state"], "completed");
+            assert_eq!(r["log_count"], 1);
+            assert_eq!(r["window_anchor"], "retained_buffer_end");
+            assert!(r["retained_buffer_age_ms"].as_u64().unwrap() >= 60_000);
+            assert_eq!(r["storage_scope"], scope);
+            let codes = r["info_codes"].as_array().unwrap();
+            assert_eq!(
+                codes.contains(&json!("not_gc_managed")),
+                scope == "unmanaged"
+            );
+            assert_eq!(
+                codes.contains(&json!("created_dest_dir")),
+                scope == "unmanaged"
+            );
+        }
+        server.shutdown();
     }
 
     #[test]

@@ -8,6 +8,7 @@ use arb_adb::mock::{
 use arb_core::bundle::{LogRecord, RecordBucket};
 use arb_core::config::CaptureMode;
 use arb_core::time::{TimeAlignment, TimestampSemantics};
+use arb_os::display::public_path;
 use arb_os::paths::ArbPaths;
 use arb_os::rpc::RpcClient;
 use arbd::{DaemonConfig, DaemonServer};
@@ -385,6 +386,9 @@ fn pdd_contract_tables_direct_rpc_preserves_legacy_requests_with_warnings() {
                 let detail = &body["warnings"][0];
                 assert_eq!(detail["code"], row["warning"]);
                 assert_eq!(body["burned_tap_count"], 0);
+                assert_eq!(body["encoding_mode"], "stream_copy");
+                assert_eq!(body["source_frame_count"], body["exported_frame_count"]);
+                assert!(body.get("frame_count_note").is_none());
                 let capture = &detail["details"]["input_capture"];
                 assert_eq!(capture["physical"]["gestures"], 0);
                 assert_eq!(capture["injected"]["gestures"], 3);
@@ -450,14 +454,21 @@ fn round4_saved_investigation_and_gc_guidance() {
         cache_dir: root.path().join("c"),
     };
     let server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    let mut c = Client::open(&paths);
+    c.init(ProtocolVersion::default().as_str());
+    let empty = c.result("tools/call", json!({"name":"arb_save", "arguments":{}}));
+    let error = &empty["structuredContent"];
+    assert_eq!(empty["isError"], true);
+    assert_eq!(error["error_code"], "CAPTURE_NOT_RUNNING");
+    assert_eq!(error["retryable"], false);
+    assert!(error["hint"].as_str().unwrap().contains("arb_list_bundles"));
+    assert!(!has_japanese(&empty.to_string()));
     server
         .ingest_device_source_with_mode(
             &mut FaultScenario::NormalFhd30.build(),
             CaptureMode::LogsOnly,
         )
         .unwrap();
-    let mut c = Client::open(&paths);
-    c.init(ProtocolVersion::default().as_str());
     let dest = root.path().join("outside/new");
     let call = |c: &mut Client, name: &str, args: Value| {
         c.result("tools/call", json!({"name":name,"arguments":args}))["structuredContent"].clone()
@@ -473,6 +484,15 @@ fn round4_saved_investigation_and_gc_guidance() {
         "arb_save_logs",
         json!({"dest_dir":dest,"drain_timeout_ms":0}),
     );
+    for save in [&saved["save"], &second] {
+        assert_eq!(save["storage_scope"], "unmanaged");
+        assert!(
+            save["info_codes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("not_gc_managed"))
+        );
+    }
     let jobs = call(
         &mut c,
         "arb_jobs",
@@ -484,6 +504,7 @@ fn round4_saved_investigation_and_gc_guidance() {
         "../../../../../docs/specs/ui-feedback-contract-table.json"
     ))
     .unwrap();
+    assert!(!gc["hint"].as_str().unwrap().contains("arb_forget_bundle"));
     for action in feedback["unmanaged_gc_actions"].as_array().unwrap() {
         assert!(
             gc["hint"]
@@ -1138,7 +1159,8 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
             .iter()
             .any(|c| c["type"] == "image");
         assert_eq!(image, expected);
-        let link = json!({"uri":url::Url::from_file_path(&out).unwrap().as_str(),"name":out.file_name().unwrap().to_str().unwrap(),"mimeType":"image/png"});
+        let public_out = public_path(&out);
+        let link = json!({"uri":url::Url::from_file_path(&public_out).unwrap().as_str(),"name":out.file_name().unwrap().to_str().unwrap(),"mimeType":"image/png"});
         let link_blocks: Vec<_> = result["content"]
             .as_array()
             .unwrap()
@@ -1157,7 +1179,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
         assert_eq!(shot["fallback_reason"].is_string(), inline != Some(true));
         assert_eq!(shot["staleness_ms"], 0);
         assert_eq!(shot["resource_links"], json!([link]));
-        assert_eq!(shot["path"], json!(out));
+        assert_eq!(shot["path"], json!(public_out));
         // Every version returns the same `file_uri` as the link.
         assert_eq!(
             shot.get("file_uri"),
@@ -1309,7 +1331,7 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                         .all(|j| j["state"] == "failed_retryable")
                 );
                 let path = Path::new(checked["save"]["bundle_path"].as_str().unwrap());
-                assert!(path.is_dir() && path.starts_with(&dest));
+                assert!(path.is_dir() && path.starts_with(public_path(&dest)));
                 assert_eq!(checked["save"]["note"], "調査");
                 same_errors_as_overview(
                     &mut c,
@@ -1350,7 +1372,10 @@ fn every_tool_and_session_feature_matches_the_wire_contract() {
                 json!({"bundle_id":id,"frame_index":2,"output_dir":pngs}),
             );
             let path = std::path::PathBuf::from(out["output_path"].as_str().unwrap());
-            assert!(path.starts_with(&pngs) && path.is_file(), "{out}");
+            assert!(
+                path.starts_with(public_path(&pngs)) && path.is_file(),
+                "{out}"
+            );
             assert_eq!(out["report"]["frame_index"], 2);
             path
         })

@@ -10,12 +10,14 @@ use arb_core::bundle::{
 };
 use arb_core::config::{ArbConfig, CaptureMode};
 use arb_core::gesture::GestureKind;
+pub use arb_core::save_window::SaveWindowAnchorKind;
 use arb_core::selection::SelectionPolicy;
 use arb_core::state::{BundleLifecycleState, SaveJobState, SaveTriggerKind};
 use arb_core::time::DiscontinuityEvent;
 use arb_media::mux_av::AvMuxReport;
 use arb_media::trim::{PngExportReport, TrimReport};
 use arb_storage::bundle_io::BundleFormat;
+pub use arb_storage::catalog::StorageScope;
 use arb_storage::catalog::{BundleDiskState, CatalogFormatVersion, LeaseHolderKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -643,6 +645,15 @@ pub struct SaveJobView {
 /// Response payload for `save.trigger`, `save.retry`, and `save.retarget`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveOutcomeResponse {
+    /// Source of the endpoint of this manual save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_anchor: Option<SaveWindowAnchorKind>,
+    /// Time between the retained endpoint and the request, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_buffer_age_ms: Option<u64>,
+    /// Whether the destination is inside the managed GC boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_scope: Option<StorageScope>,
     /// Evidence present in a committed recording, including a pending catalog retry.
     #[serde(flatten)]
     pub evidence: SaveEvidence,
@@ -675,6 +686,16 @@ pub struct SaveOutcomeResponse {
 }
 
 impl SaveOutcomeResponse {
+    pub(crate) fn note_storage_scope(&mut self, scope: StorageScope) {
+        self.storage_scope = Some(scope);
+        if scope == StorageScope::Unmanaged {
+            let codes = self.evidence.info_codes.get_or_insert_with(Vec::new);
+            if !codes.iter().any(|code| code == "not_gc_managed") {
+                codes.push("not_gc_managed".into());
+            }
+        }
+    }
+
     /// Report a directory created by this operation's destination probe.
     pub(crate) fn note_created_dest_dir(&mut self) {
         self.evidence
@@ -1306,9 +1327,62 @@ pub struct ExportTrimParams {
     pub trash_original: bool,
 }
 
+/// Video encoding used to produce the exported pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ExportEncodingMode {
+    /// Source pictures retained their sample boundaries during the overlay stage.
+    StreamCopy,
+    /// Tap overlays were rasterized and encoded.
+    ReencodeOverlay,
+}
+
+/// Picture counts before overlays and in the published artifact.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportVideoEncoding {
+    /// Actual encoding path, including the zero-mapped-taps fast path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding_mode: Option<ExportEncodingMode>,
+    /// Selected source pictures before overlay scheduling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_frame_count: Option<u64>,
+    /// Video samples in the exported video or share MP4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_frame_count: Option<u64>,
+    /// Machine-readable reason the counts differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_count_note: Option<String>,
+}
+
+impl From<bool> for ExportEncodingMode {
+    fn from(reencoded: bool) -> Self {
+        if reencoded {
+            Self::ReencodeOverlay
+        } else {
+            Self::StreamCopy
+        }
+    }
+}
+
+impl ExportVideoEncoding {
+    pub(super) fn from_counts(mode: ExportEncodingMode, source: u64, exported: u64) -> Self {
+        Self {
+            encoding_mode: Some(mode),
+            source_frame_count: Some(source),
+            exported_frame_count: Some(exported),
+            frame_count_note: (mode == ExportEncodingMode::ReencodeOverlay && source != exported)
+                .then(|| "overlay_split_held_frames".into()),
+        }
+    }
+}
+
 /// Response payload for `export.trim`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportTrimResponse {
+    /// Encoding and counts for this published video.
+    #[serde(flatten)]
+    pub encoding: ExportVideoEncoding,
     /// Nonfatal details about the requested operation.
     #[serde(default)]
     pub warnings: Vec<WarningDetail>,
@@ -1592,6 +1666,9 @@ pub struct ExportShareMp4Params {
 /// Response payload for `export.share_mp4`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportShareMp4Response {
+    /// Encoding and counts for this published video.
+    #[serde(flatten)]
+    pub encoding: ExportVideoEncoding,
     /// Nonfatal details about the requested operation.
     #[serde(default)]
     pub warnings: Vec<WarningDetail>,

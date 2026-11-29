@@ -144,6 +144,9 @@ pub enum DaemonError {
     /// Required materialization data is missing.
     #[error("{0}")]
     SaveFailed(String),
+    /// No recording or retained buffer is available for a manual save.
+    #[error("録画が停止しており、保存できる記録がありません。")]
+    CaptureNotRunning,
     /// Requested operation conflicts with current daemon state.
     #[error("conflict: {0}")]
     Conflict(String),
@@ -278,6 +281,11 @@ impl DaemonError {
                 Some("ALREADY_ACTIVE"),
                 "このバンドルは既に復元されています。",
             ),
+            Self::CaptureNotRunning => (
+                RPC_ERR_CONFLICT,
+                Some("CAPTURE_NOT_RUNNING"),
+                "録画が停止しており、保存できる記録がありません。",
+            ),
             Self::Storage(StorageError::StateTransition(_))
             | Self::Conflict(_)
             | Self::CaptureConflict { .. } => (
@@ -307,6 +315,7 @@ impl DaemonError {
 
     fn diagnostics(&self) -> (Value, Option<String>) {
         let details = match self {
+            Self::CaptureNotRunning => return (json!({}), None),
             Self::OutputExtension(_, details) => return (details.clone(), None),
             Self::OutputDirUnusable { dest_dir, kind } => {
                 return (
@@ -502,6 +511,7 @@ mod tests {
             DaemonError::InstallationIncomplete(reason.into()),
             DaemonError::SaveFailed(reason.into()),
             StorageError::MissingSaveData(reason.into()).into(),
+            DaemonError::CaptureNotRunning,
             DaemonError::Conflict(reason.into()),
             DaemonError::MethodNotFound(reason.into()),
             DaemonError::Internal(reason.into()),

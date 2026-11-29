@@ -92,3 +92,5 @@ ADB の通常接続で映像・ログ・入力を取得し、root・対象アプ
 screenshot の source は auto が既定。同一 serial の録画中で、現在の VideoSession と同じ寸法・boot の K14 被覆が開き、ビーコンが期限内なら、最新 IDR から末尾を復号する。auto は最新フレームから 2,000 ms を超えれば `capture_frame_stale` として screencap に切り替える。明示 capture は静止被覆が続く場合に限り古いフレームも返す。capture 応答は元フレームのホスト受信 UTC と経過 ms、実寸法を返す。auto は利用できない理由を fallback_reason に残して screencap を使う。明示 capture は理由と screencap の案内を返す。全経路で明示出力は PNG のみ。
 
 buffer_state は録画中を live、停止後に同じ端末の記録が残る場合を retained_after_stop、それ以外を empty とする。newest_age_secs は保持中の最新イベントの受信からの経過秒で、観測できない場合は null。
+
+手動保存（画面・ログ、ログのみ）は録画中に `window_anchor: live_now` を返す。`retained_after_stop` では最新の保持イベントを窓の終端とし、ホスト時計が得られる場合は現在時刻を上限とする。応答は `window_anchor: retained_buffer_end` と、計測できた場合に限り `retained_buffer_age_ms` を返す。停止後に保存時間より長く待っても保持中の区間を保存できる。停止後に保持データがない場合はジョブを作らず `CAPTURE_NOT_RUNNING`（-32002）を返す。クラッシュ自動保存の終端はクラッシュ通知の時刻を使う。
