@@ -1121,6 +1121,7 @@ impl CapturePipeline {
         &self,
         serial: Option<&str>,
         now: i64,
+        source: crate::protocol::ScreenshotSource,
     ) -> Result<RecordingGop, &'static str> {
         if !self.is_active() || !self.connected {
             return Err("capture_inactive");
@@ -1141,7 +1142,7 @@ impl CapturePipeline {
         if self.timeline.current_boot_id() != Some(interval.key.boot_id.as_str()) {
             return Err("video_boot_mismatch");
         }
-        self.screenshot.snapshot(interval, now)
+        self.screenshot.snapshot(interval, now, source)
     }
 
     /// Returns the generation of the most recently started capture session.

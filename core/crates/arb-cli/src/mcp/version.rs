@@ -56,13 +56,10 @@ impl ProtocolVersion {
     pub(super) fn supports_batch(self) -> bool {
         self <= Self::V2025_03_26
     }
-    pub(super) fn allows_legacy_screenshot_overwrite(self) -> bool {
+    pub(super) fn accepts_legacy_export_flags(self) -> bool {
         self <= Self::V2025_06_18
     }
     pub(super) fn legacy_result_fields(self) -> bool {
-        self <= Self::V2025_06_18
-    }
-    pub(super) fn allows_legacy_trash_original(self) -> bool {
         self <= Self::V2025_06_18
     }
     pub(super) fn accepts_assert_abbreviation(self) -> bool {

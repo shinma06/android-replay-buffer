@@ -50,7 +50,7 @@ pub struct CrashStackDetail {
 /// marker without its app-side block is never given a stack.
 #[must_use]
 pub fn crash_stack_rows(marker: &CrashMarker, logs: &[LogRecord]) -> Vec<usize> {
-    let Some(pid) = marker.pid else {
+    let Some(pid) = super::resolved_crash_pid(marker, logs).filter(|&p| p > 0) else {
         return Vec::new();
     };
     let Some(source) = logs.iter().position(|l| l.seq == marker.source_log_seq) else {
@@ -596,7 +596,13 @@ fn without_consequential_deaths(
     // An ANR does not end the process, so only crashes and kills explain a death.
     let causes: Vec<Cause> = crashes
         .iter()
-        .filter_map(|c| Some((c.pid?, c.boottime_ns, crash_boot(c))))
+        .filter_map(|c| {
+            Some((
+                super::resolved_crash_pid(c, logs)?,
+                c.boottime_ns,
+                crash_boot(c),
+            ))
+        })
         .chain(kills)
         .collect();
     let mut events: Vec<ProcessEvent> = out

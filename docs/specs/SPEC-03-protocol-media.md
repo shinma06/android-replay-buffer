@@ -70,7 +70,7 @@ satisfies:
 
 ### 実時間トリムと四つのストリーム
 
-`edit.update_session`、`export.trim`、`export.share_mp4` は元動画先頭からの整数 ns の対を受け付ける。成立条件は `0 ≤ in_time_ns < out_time_ns ≤ duration_ns`。片側だけ・空・逆順・総尺超過は `-32602`。両端があればフレーム指定に優先し、両端省略なら従来の両端を含むフレーム番号を使用する。カタログには時刻対と互換用フレーム番号を保存し、`edit.get_session` が返す。時刻対のない旧セッションは Studio がフレームの表示開始と OUT の次の開始（末尾なら総尺）から復元する。[範囲解決](../../core/crates/arbd/src/trim_range.rs)・[編集セッション](../../core/crates/arbd/src/lib.rs)
+`edit.update_session`、`export.trim`、`export.share_mp4` は元動画先頭からの整数 ns の対を受け付ける。成立条件は `0 ≤ in_time_ns < out_time_ns ≤ duration_ns`。片側だけ・空・逆順・総尺超過は `-32602`。両端があり既存クライアントのフレーム指定が時刻対から決まる番号と矛盾する場合、書き出し RPC は時刻対を使用して `trim_frame_range_ignored` と両範囲を返す。両端省略なら従来の両端を含むフレーム番号を使用する。カタログには時刻対と互換用フレーム番号を保存し、`edit.get_session` が返す。時刻対のない旧セッションは Studio がフレームの表示開始と OUT の次の開始（末尾なら総尺）から復元する。[範囲解決](../../core/crates/arbd/src/trim_range.rs)・[編集セッション](../../core/crates/arbd/src/lib.rs)
 
 | ストリーム | 同じ半開区間 `[in_time_ns, out_time_ns)` をどう出力するか |
 | --- | --- |

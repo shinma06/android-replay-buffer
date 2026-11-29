@@ -1457,7 +1457,14 @@ impl BundleReader for V2BundleReader {
     fn crashes(&self) -> Result<Vec<CrashMarker>, StorageError> {
         let conn = self.open_timeline_ro()?;
         if sqlite_table_exists(&conn, "crashes")? {
-            return read_persisted_crashes(&conn);
+            let mut crashes = read_persisted_crashes(&conn)?;
+            if crashes.iter().any(|m| m.pid == Some(0)) {
+                let logs = self.query_logs(Some(RecordBucket::Main), TimeRange::all(), None)?;
+                for marker in &mut crashes {
+                    marker.pid = arb_core::analytics::resolved_crash_pid(marker, &logs);
+                }
+            }
+            return Ok(crashes);
         }
         let logs = self.query_logs(None, TimeRange::all(), None)?;
         let frames = self.frames()?;
@@ -3805,6 +3812,39 @@ mod tests {
             ),
             "tampered logs.jsonl must fail SHA-256 check"
         );
+    }
+
+    #[test]
+    fn round5_reading_a_persisted_zero_pid_preserves_the_database() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("saved");
+        let mut draft = sample_draft();
+        let mut fatal = draft
+            .logs
+            .iter()
+            .find(|row| row.bucket == RecordBucket::Main)
+            .unwrap()
+            .clone();
+        fatal.pid = Some(1142);
+        fatal.tag = Some("AndroidRuntime".into());
+        fatal.message = "FATAL EXCEPTION: main\nProcess: com.android.settings, PID: 1142\njava.lang.Error: example".into();
+        let mut event = fatal.clone();
+        event.seq += 1;
+        event.pid = Some(650);
+        event.uid = Some(1000);
+        event.tag = Some("am_crash".into());
+        event.message = "[1142,0,com.android.settings,1,java.lang.Error,example,F.java,1,0]".into();
+        draft.logs = vec![fatal, event];
+        V2BundleWriter::write(&dest, "job", &draft).unwrap();
+        let db = dest.join(super::TIMELINE_DB_FILE);
+        // Model the older writer in this temporary fixture.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        assert_eq!(conn.execute("UPDATE crashes SET pid = 0", []).unwrap(), 1);
+        drop(conn);
+        let before = super::stream_hash_file(&db).unwrap();
+        let reader = V2BundleReader::open(&dest).unwrap();
+        assert_eq!(reader.crashes().unwrap()[0].pid, Some(1142));
+        assert_eq!(super::stream_hash_file(&db).unwrap(), before);
     }
 
     #[test]

@@ -788,10 +788,11 @@ pub fn export_trim(
         });
     }
 
-    let warnings = crate::inspect_export::burn_warnings(
+    let mut warnings = crate::inspect_export::burn_warnings(
         reader.as_ref(),
         params.burn_taps.then_some(burned_tap_count),
     )?;
+    warnings.extend(range.frame_warning(params.in_frame_index, params.out_frame_index));
     let dest_bundle_dir = dest_parent.join(&new_bundle_id);
     // R3 S8c: a trim that includes the source's last frame inherits its incomplete tail.
     let includes_source_tail = range.reaches_end;

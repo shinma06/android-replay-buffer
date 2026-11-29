@@ -116,6 +116,70 @@ fn pdd_contract_tables_crash_detail() {
     }
 }
 
+#[test]
+fn round5_api37_crash_identity_and_death_suppression() {
+    let cases = table();
+    let case = cases["crashRows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "CD-API37")
+        .unwrap();
+    for columns in ["1142,0", "1142,10", "10,1142"] {
+        let mut logs = logs_of(case);
+        logs[1].message = logs[1].message.replace("1142,0", columns);
+        let markers = arb_core::analytics::extract_crash_markers(&logs, &[]);
+        assert_eq!(markers.len(), 1);
+        let m = &markers[0];
+        assert_eq!(m.source_log_seq, 2621);
+        assert_eq!(json!(m.pid), case["expected_pid"], "{columns}");
+        assert_eq!(json!(enrich_crash_marker(m, &logs)), case["expected"]);
+        assert_eq!(extract_process_events(&logs, &markers), []);
+    }
+}
+
+#[test]
+fn round5_legacy_marker_recovers_only_its_own_stack() {
+    let cases = table();
+    let case = cases["crashRows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "CD-API37")
+        .unwrap();
+    let marker = marker_of(&case["marker"]);
+    let mut logs = logs_of(case);
+    logs[0].message.push_str("\nCaused by: java.lang.Error: example\n\tat com.android.settings.Example.run(Example.java:1)");
+    let detail = enrich_crash_marker(&marker, &logs);
+    assert_eq!(
+        arb_core::analytics::resolved_crash_pid(&marker, &logs),
+        Some(1142)
+    );
+    assert_eq!(
+        detail.first_app_frame.as_deref(),
+        Some("at com.android.settings.Example.run(Example.java:1)")
+    );
+    assert_eq!(
+        detail.caused_by.as_deref(),
+        Some("Caused by: java.lang.Error: example")
+    );
+    assert_eq!(
+        extract_process_events(&logs, std::slice::from_ref(&marker)),
+        []
+    );
+    for (from, to) in [
+        ("PID: 1142", "PID: 1143"),
+        ("com.android.settings,", "com.android.settings:worker,"),
+    ] {
+        let mut other = logs.clone();
+        other[0].message = other[0].message.replace(from, to);
+        assert_eq!(
+            enrich_crash_marker(&marker, &other),
+            CrashStackDetail::default()
+        );
+    }
+}
+
 const TAGS: [&str; 6] = [
     "AndroidRuntime",
     "ActivityManager",

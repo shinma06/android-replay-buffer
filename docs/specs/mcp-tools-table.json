@@ -29,11 +29,14 @@
     {"tools":["arb_query_logs"],"names":["start_ns","start_frame","start_offset_ms"],"allowEqual":false},
     {"tools":["arb_query_logs"],"names":["end_ns","end_frame","end_offset_ms"],"allowEqual":false},
     {"tools":["arb_query_logs"],"names":["level","min_level"]},
-    {"tools":["arb_screenshot"],"names":["output_path","output_dir"]}
+    {"tools":["arb_export_trim"],"names":["output_path","dest_dir"]},
+    {"tools":["arb_screenshot","arb_export_frame_png"],"names":["output_path","output_dir"]}
   ],
   "overlays": [
-    {"when":"legacyScreenshotOverwrite","tools":{"arb_screenshot":{"inputSchema":{"properties":{"overwrite":{"type":"boolean","default":false,"description":"Overwrite an existing PNG."}}},"annotations":{"destructiveHint":true}}}},
-    {"when":"legacyTrashOriginal","tools":{"arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","default":false,"description":"Move the source bundle to trash after export."}}},"annotations":{"destructiveHint":true}}}},
+    {"when":"legacyExportFlags","tools":{
+      "arb_screenshot":{"inputSchema":{"properties":{"overwrite":{"type":"boolean","const":false,"description":"Existing files are preserved."}}}},
+      "arb_export_trim":{"inputSchema":{"properties":{"trash_original":{"type":"boolean","const":false,"description":"Use arb_trash_bundle to trash the source."}}}}
+    }},
     {"when":"legacyAssertAbbreviation","tools":{"arb_query_logs":{"inputSchema":{"properties":{"level":{"description":"Exact level (case-insensitive): V/D/I/W/E/F or VERBOSE/DEBUG/INFO/WARN/WARNING/ERROR/FATAL/ASSERT. A = F.","pattern":"^([Aa]|[Vv]|[Dd]|[Ii]|[Ww]|[Ee]|[Ff]|[Vv][Ee][Rr][Bb][Oo][Ss][Ee]|[Dd][Ee][Bb][Uu][Gg]|[Ii][Nn][Ff][Oo]|[Ww][Aa][Rr][Nn]|[Ww][Aa][Rr][Nn][Ii][Nn][Gg]|[Ee][Rr][Rr][Oo][Rr]|[Ff][Aa][Tt][Aa][Ll]|[Aa][Ss][Ss][Ee][Rr][Tt])$"}}}}}}
   ],
   "tools": [
@@ -167,7 +170,7 @@
           "source": {"type":"string","enum":["auto","capture","screencap"],"default":"auto"},
           "include_image": {"description": "Attach the PNG. Default: file_uri and resource_links only.", "type": "boolean", "default": false},
           "output_dir": {"description": "Directory for an auto-named file.", "type": "string"},
-          "output_path": {"description": "Output path.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
+          "output_path": {"description": "Absolute output path.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
           "serial": {"description": "ADB serial. Default: auto-select.", "type": "string"},
           "time_zone": {"enum": ["utc", "host"], "default": "utc", "description": "host adds local time."}
         },
@@ -398,13 +401,11 @@
           "keep_bundle": {"description": "Save both the shared MP4 and the edited bundle in dest_dir.", "type": "boolean", "default": false},
           "include_share_mp4": {"description": "Include a shared MP4 in the edited bundle. Default true for format=bundle.", "type": "boolean"},
           "out_frame_index": {"minimum": 0, "type": "integer", "description": "Last frame (inclusive)."},
-          "output_path": {"description": "Shared MP4 output path.", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
+          "output_path": {"description": "Absolute MP4 path (omit dest_dir).", "type":"string","pattern":"[^/\\\\]+\\.[mM][pP]4$"}
         },
         "type": "object",
-        "anyOf": [{"required":["in_frame_index"]},{"required":["out_frame_index"]},{"required":["in_time_ns"]},{"required":["out_time_ns"]},{"required":["full_range"],"properties":{"full_range":{"const":true}}}],
-        "dependentRequired": {"in_time_ns": ["out_time_ns"], "out_time_ns": ["in_time_ns"]},
-        "if": {"not": {"required": ["in_time_ns"]}},
-        "then": {"dependentRequired": {"in_frame_index": ["out_frame_index"], "out_frame_index": ["in_frame_index"]}}
+        "oneOf": [{"required":["in_frame_index"]},{"required":["in_time_ns"]},{"required":["full_range"],"properties":{"full_range":{"const":true}}}],
+        "dependentRequired": {"in_time_ns":["out_time_ns"],"out_time_ns":["in_time_ns"],"in_frame_index":["out_frame_index"],"out_frame_index":["in_frame_index"]}
       },
       "name": "arb_export_trim",
       "outputType": "Export",
@@ -424,7 +425,7 @@
         "properties": {
           "bundle_id": {"description": "Bundle ID or path.", "type": "string", "pattern": "\\S"},
           "frame_index": {"minimum": 0, "type": "integer", "description": "0-based frame index."},
-          "output_path": {"description": "Output path. Fails if it exists.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
+          "output_path": {"description": "Absolute output path. Fails if it exists.", "type": "string", "pattern": "[^/\\\\]+\\.[pP][nN][gG]$"},
           "output_dir": {"description": "Directory for an auto-named file.", "type": "string"}
         },
         "required": ["frame_index"],

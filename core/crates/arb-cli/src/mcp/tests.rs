@@ -64,6 +64,144 @@ fn assert_local_refs(node: &Value, root: &Value) {
     }
 }
 
+fn round5_args(
+    tool: &str,
+    args: Value,
+) -> Result<serde_json::Map<String, Value>, super::validate::Violation> {
+    let entry = catalog::listed(ProtocolVersion::default())
+        .iter()
+        .find(|t| t["name"] == tool)
+        .unwrap();
+    super::args::normalize(tool, &entry["inputSchema"], args)
+}
+
+#[test]
+fn round5_mixed_trim_bounds() {
+    let fields = [
+        "in_frame_index",
+        "out_frame_index",
+        "in_time_ns",
+        "out_time_ns",
+    ];
+    let error = round5_args("arb_export_trim", json!({"bundle_id":"b","in_frame_index":180,"out_frame_index":185,"in_time_ns":0,"out_time_ns":1_000_000_000})).unwrap_err();
+    assert_eq!(error.details["conflicts"], json!(fields));
+}
+
+#[test]
+fn round5_output_path_contract() {
+    for (tool, args, dir) in [
+        (
+            "arb_export_trim",
+            json!({"bundle_id":"b","full_range":true,"output_path":"file.mp4"}),
+            "dest_dir",
+        ),
+        (
+            "arb_export_frame_png",
+            json!({"bundle_id":"b","frame_index":0,"output_path":"file.png"}),
+            "output_dir",
+        ),
+        (
+            "arb_screenshot",
+            json!({"output_path":"file.png"}),
+            "output_dir",
+        ),
+    ] {
+        let mut both = args.clone();
+        both[dir] = json!("folder");
+        let conflict = round5_args(tool, both).unwrap_err();
+        assert_eq!(conflict.details["conflicts"], json!(["output_path", dir]));
+        assert!(
+            conflict
+                .hint
+                .contains(&format!("either an absolute output_path or {dir}"))
+        );
+        assert!(
+            round5_args(tool, args)
+                .unwrap_err()
+                .hint
+                .contains("output_path must be an absolute path")
+        );
+    }
+}
+
+#[test]
+fn round5_argument_suggestions() {
+    for (tool, wrong, right, mut args) in [
+        ("arb_status", "verbse", "verbose", json!({})),
+        (
+            "arb_inspect_frames",
+            "include_image",
+            "include_images",
+            json!({"bundle_id":"b","mode":"single","frame_index":0}),
+        ),
+    ] {
+        args[wrong] = json!(true);
+        let error = round5_args(tool, args).unwrap_err();
+        assert_eq!(error.details["suggestions"], json!([right]));
+        assert!(error.hint.contains(&format!("Did you mean '{right}'?")));
+    }
+}
+
+#[test]
+fn round5_discovery_and_resource_cost() {
+    let mut server = McpServer::new(unit_paths("round5"));
+    let templates = server
+        .resource_request("resources/templates/list", &json!({}))
+        .unwrap();
+    let frame = templates["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["uriTemplate"].as_str().unwrap().contains("/frame/"))
+        .unwrap();
+    for token in ["500 KB", "45 KB", "arb_inspect_frames"] {
+        assert!(
+            frame["description"].as_str().unwrap().contains(token),
+            "{frame}"
+        );
+        assert!(super::SERVER_INSTRUCTIONS.contains(token));
+    }
+    for token in [
+        "wait_connected:true",
+        "crash_autosave.last_bundle_id",
+        "tasks/get",
+        "tasks/result",
+        "current stdio session",
+    ] {
+        assert!(super::SERVER_INSTRUCTIONS.contains(token));
+    }
+    for version in ProtocolVersion::ALL {
+        for tool in catalog::listed(version)
+            .iter()
+            .filter(|t| t["name"] == "arb_screenshot" || t["name"] == "arb_export_trim")
+        {
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+        }
+    }
+}
+
+#[test]
+fn round5_save_summary_reflects_created_directory_and_visible_warnings() {
+    let saved =
+        json!({"bundle_id":"id","info_codes":["created_dest_dir"],"warnings":["save warning"]});
+    for tool in ["arb_save", "arb_save_logs", "arb_save_and_inspect"] {
+        let body = if tool == "arb_save_and_inspect" {
+            json!({"bundle_id":"id","save":saved,"warnings":[]})
+        } else {
+            saved.clone()
+        };
+        let summary = super::summary::summarize_tool_result(tool, &body);
+        assert!(summary.contains("(created dest_dir)"), "{summary}");
+        assert!(
+            summary.contains(&format!(
+                "warnings={}",
+                body["warnings"].as_array().unwrap().len()
+            )),
+            "{summary}"
+        );
+    }
+}
+
 fn unit_paths(tag: &str) -> ArbPaths {
     ArbPaths {
         data_dir: std::env::temp_dir().join(format!("arb-mcp-unit-{tag}-d")),

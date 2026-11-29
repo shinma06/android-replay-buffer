@@ -347,6 +347,40 @@ fn declares_field(schema: &Value, key: &str, root: &Value) -> bool {
             .is_some_and(|parts| parts.iter().any(|sub| declares_field(sub, key, root)))
 }
 
+// Property names are ASCII. Limit edit-distance work to the length of a known
+// name plus two, even for very long untrusted argument names.
+fn suggestion<'a>(unknown: &str, properties: &'a Value) -> Option<&'a str> {
+    properties
+        .as_object()?
+        .keys()
+        .filter_map(|name| {
+            let gap = name.len().abs_diff(unknown.len());
+            let prefix =
+                !unknown.is_empty() && (name.starts_with(unknown) || unknown.starts_with(name));
+            let distance = if prefix {
+                gap
+            } else {
+                if gap > 2 || !unknown.is_ascii() {
+                    return None;
+                }
+                let mut row: Vec<_> = (0..=name.len()).collect();
+                for (i, a) in unknown.bytes().enumerate() {
+                    let mut diagonal = row[0];
+                    row[0] = i + 1;
+                    for (j, b) in name.bytes().enumerate() {
+                        let previous = row[j + 1];
+                        row[j + 1] = (diagonal + usize::from(a != b)).min(previous.min(row[j]) + 1);
+                        diagonal = previous;
+                    }
+                }
+                *row.last()?
+            };
+            (distance <= 2 || prefix).then_some((distance, name.as_str()))
+        })
+        .min()
+        .map(|(_, name)| name)
+}
+
 fn validate_object(schema: &Value, v: &Value, path: &str, root: &Value) -> Result<(), Violation> {
     if let Some(obj) = v.as_object() {
         for k in schema["required"]
@@ -365,10 +399,17 @@ fn validate_object(schema: &Value, v: &Value, path: &str, root: &Value) -> Resul
             } else if schema["additionalProperties"] == false
                 || (schema["unevaluatedProperties"] == false && !declares_field(schema, k, root))
             {
+                let mut details = json!({"field":k,"unknown":k});
+                let hint = if let Some(name) = suggestion(k, &schema["properties"]) {
+                    details["suggestions"] = json!([name]);
+                    format!("Did you mean '{name}'?")
+                } else {
+                    format!("Remove {k}.")
+                };
                 return Err(Violation::new(
                     format!("{path} has an unknown argument {k}."),
-                    json!({"field":k,"unknown":k}),
-                    format!("Remove {k}."),
+                    details,
+                    hint,
                 ));
             } else if schema["additionalProperties"].is_object() {
                 validate_node(

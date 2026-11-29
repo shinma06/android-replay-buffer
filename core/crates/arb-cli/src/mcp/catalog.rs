@@ -25,18 +25,15 @@ struct Overlay {
 }
 #[derive(Deserialize)]
 enum Capability {
-    #[serde(rename = "legacyScreenshotOverwrite")]
-    ScreenshotOverwrite,
-    #[serde(rename = "legacyTrashOriginal")]
-    TrashOriginal,
+    #[serde(rename = "legacyExportFlags")]
+    ExportFlags,
     #[serde(rename = "legacyAssertAbbreviation")]
     AssertAbbreviation,
 }
 impl Capability {
     fn applies(&self, version: ProtocolVersion) -> bool {
         match self {
-            Self::ScreenshotOverwrite => version.allows_legacy_screenshot_overwrite(),
-            Self::TrashOriginal => version.allows_legacy_trash_original(),
+            Self::ExportFlags => version.accepts_legacy_export_flags(),
             Self::AssertAbbreviation => version.accepts_assert_abbreviation(),
         }
     }

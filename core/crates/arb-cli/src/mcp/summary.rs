@@ -170,7 +170,8 @@ fn summary_core(tool: &str, b: &Value) -> String {
         "arb_save_and_inspect" => {
             let s = &b["save"];
             format!(
-                "Saved {} ({}ms, crashes={}, process_events={}, error_groups={}, taps={}, injected={}, warnings={}).",
+                "Saved{} {} ({}ms, crashes={}, process_events={}, error_groups={}, taps={}, injected={}, warnings={}).",
+                created_dest_dir(s),
                 text(&b["bundle_id"]),
                 duration_ms(s),
                 len(&b["crashes"]),
@@ -180,7 +181,7 @@ fn summary_core(tool: &str, b: &Value) -> String {
                     .map_or_else(|| "0".to_owned(), |n| n.to_string()),
                 len(&b["taps"]),
                 len(&b["injected_inputs"]),
-                warnings(s) + warnings(b)
+                len(&b["warnings"])
             )
         }
         other => library_summary(other, b),
@@ -332,9 +333,21 @@ fn join_buckets(buckets: &[(String, usize)]) -> String {
         .join(", ")
 }
 
+fn created_dest_dir(save: &Value) -> &'static str {
+    if save["info_codes"]
+        .as_array()
+        .is_some_and(|codes| codes.iter().any(|c| c == "created_dest_dir"))
+    {
+        " (created dest_dir)"
+    } else {
+        ""
+    }
+}
+
 fn save(b: &Value) -> String {
     format!(
-        "Saved {} ({}ms, frames={}, logs={}, warnings={}).",
+        "Saved{} {} ({}ms, frames={}, logs={}, warnings={}).",
+        created_dest_dir(b),
         text(&b["bundle_id"]),
         duration_ms(b),
         b["video_frame_count"]
