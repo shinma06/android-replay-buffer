@@ -149,7 +149,7 @@ fn evidence_summary(tool: &str, b: &Value) -> String {
             text(&b["bundle_id"]),
             text(&b["mode"]),
             len(&b["frame_indices_rendered"]),
-            len(&b["dropped_frame_indices"]),
+            b["dropped_frame_count"].as_u64().unwrap_or(0),
             flag(&Value::Bool(!b["image_format"].is_null())),
             warnings(b)
         ),

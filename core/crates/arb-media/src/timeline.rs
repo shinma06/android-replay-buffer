@@ -1,5 +1,29 @@
 //! Media time coordinates used by the viewport. Frame intervals are half-open.
 
+/// Next boundary of a nanosecond overlay hold. Players may interpret large unsigned
+/// stts deltas as negative. Split the hold without ever advancing beyond its endpoint.
+pub(crate) fn overlay_hold_end(start: u64, end: u64) -> Option<u64> {
+    (start < end).then(|| start + (end - start).min(i32::MAX.unsigned_abs().into()))
+}
+
+/// Subdivide every ordered picture/gesture interval, including the final hold up to OUT.
+/// Emit the initial zero and exclusive end as well as intermediate sample starts.
+pub(crate) fn overlay_boundaries<E>(
+    starts: impl IntoIterator<Item = u64>,
+    end: u64,
+    mut emit: impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cursor = 0;
+    emit(cursor)?;
+    for boundary in starts.into_iter().chain(std::iter::once(end)) {
+        while let Some(next) = overlay_hold_end(cursor, boundary) {
+            emit(next)?;
+            cursor = next;
+        }
+    }
+    Ok(())
+}
+
 /// Relative sample starts for the wire. An empty table selects estimated CFR on the client.
 /// Reserve one nanosecond for each remaining frame and the exclusive end, even on overflow.
 pub fn viewport_timestamps(pts: impl ExactSizeIterator<Item = i64>) -> Vec<i64> {

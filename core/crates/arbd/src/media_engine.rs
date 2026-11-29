@@ -17,7 +17,7 @@ use arb_media::audio::trim_audio_m4a;
 use arb_media::burn_in::{BurnInDisplayGeometry, BurnInTouchEvent, burn_in_taps_video};
 use arb_media::codec::{PixelFormat as MediaPixelFormat, VideoCodecBackend, default_codec_backend};
 use arb_media::mp4::{Mp4VideoTrack, inspect_mp4_atoms};
-use arb_media::mux_av::mux_share_mp4;
+use arb_media::mux_av::mux_share_mp4_for_span;
 use arb_media::playback::{
     FilmstripCache, FilmstripConfig, FilmstripOrigin, GopLruCache, ScrubController,
 };
@@ -769,11 +769,12 @@ pub fn export_trim(
         let tmp_share_mp4 = tmp_dir.join(format!("{trim_job_id}-{share_name}"));
         let lead_in = trimmed_audio.as_ref().map_or(0, |a| a.lead_in_offset_ns);
         _tmp_share_guard = Some(FileCleanupGuard(tmp_share_mp4.clone()));
-        av_mux_report = Some(mux_share_mp4(
+        av_mux_report = Some(mux_share_mp4_for_span(
             &video_for_share,
             trimmed_audio.as_ref().map(|a| a.tmp_m4a.as_path()),
             lead_in,
             &tmp_share_mp4,
+            Some(range.end - range.start),
         )?);
         let atoms = inspect_mp4_atoms(&tmp_share_mp4)?;
         if atoms.edts_count != 0 || atoms.elst_count != 0 {
@@ -788,6 +789,23 @@ pub fn export_trim(
             payload: MediaPayload::File(tmp_share_mp4),
         });
     }
+
+    let requested_duration_ns = range.end - range.start;
+    let clean_video_ns =
+        arb_media::mux_av::verified_video_duration(&trimmed_track, requested_duration_ns)?;
+    let durations = if let Some(mux) = &av_mux_report {
+        crate::protocol::ExportDurations::from_mux(requested_duration_ns, mux)
+    } else {
+        crate::protocol::ExportDurations {
+            requested_duration_ns,
+            actual_video_stream_duration_ns: clean_video_ns,
+            actual_audio_stream_duration_ns: trimmed_audio
+                .as_ref()
+                .map(|a| arb_media::Mp4AudioTrack::open(&a.tmp_m4a).map(|t| t.sample_duration_ns()))
+                .transpose()?,
+            duration_verified: true,
+        }
+    };
 
     let mut warnings = crate::inspect_export::burn_warnings(
         reader.as_ref(),
@@ -865,6 +883,7 @@ pub fn export_trim(
     );
 
     Ok(ExportTrimResponse {
+        durations,
         encoding: crate::protocol::ExportVideoEncoding::from_counts(
             burn_taps_applied.into(),
             trim_report.output_frame_count,

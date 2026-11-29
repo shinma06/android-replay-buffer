@@ -29,6 +29,39 @@ pub(super) const REMOVED_TOOLS: [&str; 11] = [
     "arb_forget_bundle",
 ];
 
+/// Recognize control vocabulary in guessed tool names while keeping ordinary typo hints.
+pub(super) fn guessed_control(name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "start",
+        "stop",
+        "record",
+        "recording",
+        "capture",
+        "device",
+        "devices",
+        "config",
+        "setting",
+        "settings",
+        "delete",
+        "remove",
+        "trash",
+        "gc",
+        "clean",
+        "cleanup",
+        "forget",
+        "job",
+        "jobs",
+        "tap",
+        "click",
+        "swipe",
+        "input",
+        "type",
+        "press",
+        "launch",
+    ];
+    name.split('_').any(|word| WORDS.contains(&word))
+}
+
 /// The `-32602` message for a tool that MCP no longer exposes, or `None` for any other name.
 pub(super) fn removed_tool(name: &str) -> Option<String> {
     let reason = match name {

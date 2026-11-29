@@ -525,3 +525,26 @@ fn emit_share_mp4_for_external_probe() {
         println!("{name}: {report:?}");
     }
 }
+
+#[test]
+fn verified_share_rejects_truncated_video_before_publish() {
+    let f = fixture();
+    let output = f.dir.join("share.mp4");
+    let error = arb_media::mux_av::mux_share_mp4_for_span(
+        &f.video,
+        Some(&f.audio),
+        0,
+        &output,
+        Some(3_000_000_000),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        arb_media::MediaError::VideoDurationIntegrity(_)
+    ));
+    assert!(
+        error.to_string().contains("measured 2000000000 ns"),
+        "{error}"
+    );
+    assert!(!output.exists());
+}

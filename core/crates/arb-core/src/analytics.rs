@@ -1514,12 +1514,18 @@ impl PidOwners {
         }
     }
 
-    fn at(&self, seq: u64) -> Option<&str> {
+    fn matches(&self, seq: u64, target: &str) -> bool {
         let end = self.confirmed.partition_point(|(start, _)| *start <= seq);
-        self.confirmed[..end]
-            .last()
-            .map(|(_, pkg)| pkg.as_str())
-            .or(self.inferred.as_deref())
+        if let Some((_, owner)) = self.confirmed[..end].last() {
+            return owner == target;
+        }
+        // Only an inferred activity class can include a Java subpackage in its owner.
+        self.inferred.as_deref().is_some_and(|pkg| {
+            pkg == target
+                || pkg
+                    .strip_prefix(target)
+                    .is_some_and(|suffix| suffix.starts_with('.'))
+        })
     }
 }
 
@@ -1582,12 +1588,19 @@ impl LogPackageTimeline {
     /// Applies the PID owner at the row's sequence and the usual non-PID signals.
     #[must_use]
     pub fn matches_package(&self, log: &LogRecord, target: &str) -> bool {
+        self.match_basis(log, target).is_some()
+    }
+
+    /// Evidence linking this row to the filter. A PID match describes the emitting
+    /// process, including framework code executing inside that process.
+    #[must_use]
+    pub fn match_basis(&self, log: &LogRecord, target: &str) -> Option<&'static str> {
         if let Some(pkg) = log.package_name.as_deref() {
             if pkg == target {
-                return true;
+                return Some("record_package");
             }
             if !matches!(pkg, "android" | "system_server") {
-                return false;
+                return None;
             }
         }
         if let Some(pid) = log.pid
@@ -1595,16 +1608,11 @@ impl LogPackageTimeline {
                 .epochs
                 .get(&log_boot_id_hint(log).map(str::to_owned))
                 .and_then(|pids| pids.get(&pid))
-            && epochs.at(log.seq).is_some_and(|pkg| {
-                pkg == target
-                    || pkg
-                        .strip_prefix(target)
-                        .is_some_and(|suffix| suffix.starts_with('.'))
-            })
+            && epochs.matches(log.seq, target)
         {
-            return true;
+            return Some("process_pid");
         }
-        matches_non_pid_package_signals(log, target)
+        matches_non_pid_package_signals(log, target).then_some("row_reference")
     }
 }
 
@@ -1927,6 +1935,34 @@ mod tests {
             package_name: None,
             message: message.to_owned(),
         }
+    }
+
+    #[test]
+    fn shared_uid_framework_log_matches_only_the_observed_emitting_process() {
+        let mut start = make_log(
+            1,
+            0,
+            "ActivityManager",
+            643,
+            "Start proc 4690:com.android.settings/1000 for next-top-activity",
+        );
+        start.uid = Some(1000);
+        let mut sms = make_log(
+            2,
+            1,
+            "SmsApplication",
+            4690,
+            "com.google.android.apps.messaging lost android:read_cell_broadcasts",
+        );
+        sms.uid = Some(1000);
+        let resolver = super::LogPackageTimeline::from_logs(&[start, sms.clone()]);
+        assert_eq!(
+            resolver.match_basis(&sms, "com.android.settings"),
+            Some("process_pid")
+        );
+        assert!(!resolver.matches_package(&sms, "com.android"));
+        sms.pid = Some(643);
+        assert!(!resolver.matches_package(&sms, "com.android.settings"));
     }
 
     fn make_frame(idx: u64, bt_ns: i64) -> FrameRecord {

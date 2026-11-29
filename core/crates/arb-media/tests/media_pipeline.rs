@@ -1524,3 +1524,59 @@ fn constant_ctts_track_accepts_the_viewport_end() {
         6_000
     );
 }
+
+#[test]
+fn burned_overlay_preserves_player_safe_tail_and_final_picture() {
+    use arb_media::burn_in::{BurnInDisplayGeometry, BurnInTouchEvent, burn_in_taps_time_range};
+    let tmp = TempDir::new().unwrap();
+    let source = tmp.path().join("source.mp4");
+    let output = tmp.path().join("overlay.mp4");
+    build_synthetic_fixture_mp4(&source);
+    let track = Mp4VideoTrack::open(&source).unwrap();
+    let (mut boundaries, _) = arb_media::trim::trim_timeline(&track).unwrap();
+    boundaries.push(23_500_000_000);
+    let touch = BurnInTouchEvent {
+        injected: false,
+        epoch_end_ns: None,
+        kind: arb_core::gesture::GestureKind::Tap,
+        start_t_ns: 0,
+        end_t_ns: 0,
+        x: 0.5,
+        y: 0.5,
+        end_x: None,
+        end_y: None,
+        path: Vec::new(),
+    };
+    let backend = OpenH264Backend::new();
+    burn_in_taps_time_range(
+        &source,
+        &output,
+        &boundaries,
+        &[touch],
+        BurnInDisplayGeometry::default(),
+        &backend,
+    )
+    .unwrap();
+    let track = Mp4VideoTrack::open(&output).unwrap();
+    assert!(
+        track
+            .frames()
+            .iter()
+            .all(|f| i32::try_from(f.duration_ticks).is_ok() && f.duration_ticks > 0)
+    );
+    assert_eq!(
+        track
+            .frames()
+            .iter()
+            .map(|f| u64::from(f.duration_ticks))
+            .sum::<u64>(),
+        23_500_000_000
+    );
+    let last = backend
+        .decode_frame(&track, track.frame_count() - 1, PixelFormat::Yuv420p)
+        .unwrap();
+    assert_eq!(
+        read_barcode_from_y(&last.data, usize::try_from(WIDTH).unwrap()),
+        Some(89)
+    );
+}

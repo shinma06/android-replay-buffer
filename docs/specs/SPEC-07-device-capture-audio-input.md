@@ -94,3 +94,5 @@ screenshot の source は auto が既定。同一 serial の録画中で、現�
 buffer_state は録画中を live、停止後に同じ端末の記録が残る場合を retained_after_stop、それ以外を empty とする。newest_age_secs は保持中の最新イベントの受信からの経過秒で、観測できない場合は null。
 
 手動保存（画面・ログ、ログのみ）は録画中に `window_anchor: live_now` を返す。`retained_after_stop` では最新の保持イベントを窓の終端とし、ホスト時計が得られる場合は現在時刻を上限とする。応答は `window_anchor: retained_buffer_end` と、計測できた場合に限り `retained_buffer_age_ms` を返す。停止後に保存時間より長く待っても保持中の区間を保存できる。停止後に保持データがない場合はジョブを作らず `CAPTURE_NOT_RUNNING`（-32002）を返す。クラッシュ自動保存の終端はクラッシュ通知の時刻を使う。
+
+停止後の保持バッファからも、窓直前のライフサイクルログとその近傍の時計ビーコンを一緒に pin する。同一 boot の観測から窓先頭までログの連続被覆がある場合に画面名を引き継ぐ。

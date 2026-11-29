@@ -243,6 +243,11 @@ pub(super) fn annotate_package(
         }
     }
     let known_packages_sample: Vec<String> = sample.into_iter().collect();
+    let tip = if known_packages_sample.is_empty() {
+        ""
+    } else {
+        "known_packages_sample からパッケージ名を選べます。"
+    };
     let seen = evidence.matched_logs
         + matched_crashes
         + matched_process_events
@@ -261,7 +266,7 @@ pub(super) fn annotate_package(
         vec![WarningDetail {
             code: PACKAGE_NOT_SEEN.into(),
             message: format!(
-                "パッケージ {package} はこのバンドルのログ・クラッシュ・プロセス終了・画面のどれにも現れません。エラー集約と noise_candidates は 0 件に絞られ、ほかの配列は matches_package=false の注釈付きで全件を返しています。known_packages_sample から正しいパッケージ名を選んでください。"
+                "パッケージ {package} はこのバンドルのログ・クラッシュ・プロセス終了・画面のどれにも現れません。エラー集約と noise_candidates は 0 件に絞られ、ほかの配列は matches_package=false の注釈付きで全件を返しています。{tip}"
             ),
             details: Some(details),
         }]

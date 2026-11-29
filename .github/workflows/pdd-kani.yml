@@ -48,7 +48,7 @@ jobs:
           - crate: arb-adb
             group: K9-wire
           - crate: arb-media
-            group: K9-mp4-K23
+            group: K9-mp4-K23-K25
           - crate: arbd
             group: K6-axis
     name: kani (${{ matrix.crate }} ${{ matrix.group }})

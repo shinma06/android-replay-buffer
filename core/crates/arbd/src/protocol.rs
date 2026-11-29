@@ -1377,9 +1377,41 @@ impl ExportVideoEncoding {
     }
 }
 
+/// Stream durations measured before publication. Older responses default to unverified.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportDurations {
+    /// Selected media span in nanoseconds.
+    pub requested_duration_ns: u64,
+    /// Duration from the published video sample table.
+    pub actual_video_stream_duration_ns: u64,
+    /// Duration from the audio sample table when present.
+    pub actual_audio_stream_duration_ns: Option<u64>,
+    /// True after checking the muxed video against the selection.
+    pub duration_verified: bool,
+}
+
+impl ExportDurations {
+    pub(crate) const fn from_mux(requested_duration_ns: u64, mux: &AvMuxReport) -> Self {
+        Self {
+            requested_duration_ns,
+            actual_video_stream_duration_ns: mux.video_duration_ns,
+            actual_audio_stream_duration_ns: if mux.audio_included {
+                Some(mux.audio_duration_ns)
+            } else {
+                None
+            },
+            duration_verified: true,
+        }
+    }
+}
+
 /// Response payload for `export.trim`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportTrimResponse {
+    /// Requested and measured durations.
+    #[serde(flatten, default)]
+    pub durations: ExportDurations,
     /// Encoding and counts for this published video.
     #[serde(flatten)]
     pub encoding: ExportVideoEncoding,
@@ -1666,6 +1698,9 @@ pub struct ExportShareMp4Params {
 /// Response payload for `export.share_mp4`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportShareMp4Response {
+    /// Requested and measured durations.
+    #[serde(flatten, default)]
+    pub durations: ExportDurations,
     /// Encoding and counts for this published video.
     #[serde(flatten)]
     pub encoding: ExportVideoEncoding,
@@ -1832,6 +1867,9 @@ const fn one_occurrence() -> usize {
 /// Compact `E`/`F` error log highlight returned inside [`TimelineOverviewResponse`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorLogHighlight {
+    /// How the representative row matched the requested package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_basis: Option<String>,
     /// Number of raw rows represented by this signature.
     #[serde(default = "one_occurrence")]
     pub repeat_count: usize,

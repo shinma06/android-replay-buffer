@@ -5,6 +5,24 @@ use arb_core::save_failure::{SaveFailureClass, SaveFailureIoKind, SaveFailureSta
 use arb_storage::catalog::{CatalogSaveJob, parse_utc_timestamp_ns};
 use std::{fs, path::Path};
 
+pub(super) fn export_result(
+    response: impl serde::Serialize,
+    info: Option<&str>,
+) -> Result<serde_json::Value, DaemonError> {
+    let mut body = serde_json::to_value(response)?;
+    if let Some(code) = info {
+        body["info_codes"] = serde_json::json!([code]);
+    }
+    Ok(body)
+}
+
+pub(super) fn probe_output_parent(path: &Path) -> Result<bool, DaemonError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| DaemonError::InvalidParams("出力先の親ディレクトリがありません".into()))?;
+    probe_output_root(dir)
+}
+
 pub(super) fn probe_output_root(dir: &Path) -> Result<bool, DaemonError> {
     let result = (|| {
         let created = if dir.is_dir() {

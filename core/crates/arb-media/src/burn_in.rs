@@ -1031,28 +1031,16 @@ fn overlay_times(
         }
         add(expiry)?;
     }
-    // Repeat held pictures across long quiet gaps to fit nanosecond stts deltas in u32.
-    let mut bounded: Vec<u64> = Vec::with_capacity(starts.len().saturating_add(1));
-    for next in starts.into_iter().chain(std::iter::once(end)) {
-        if let Some(&prev) = bounded.last() {
-            for split in (prev.saturating_add(u64::from(u32::MAX))..next)
-                .step_by(usize::try_from(u32::MAX).unwrap_or(usize::MAX))
-            {
-                if bounded.len() >= crate::mp4::MAX_TRACK_SAMPLES {
-                    return Err(MediaError::InvalidArgument(
-                        "overlay exceeds track sample limit".into(),
-                    ));
-                }
-                bounded.push(split);
-            }
+    let mut bounded = Vec::with_capacity(starts.len().saturating_add(1));
+    crate::timeline::overlay_boundaries(starts, end, |boundary| {
+        if bounded.len() > crate::mp4::MAX_TRACK_SAMPLES {
+            return Err(MediaError::InvalidArgument(
+                "overlay exceeds track sample limit".into(),
+            ));
         }
-        bounded.push(next);
-    }
-    if bounded.len() - 1 > crate::mp4::MAX_TRACK_SAMPLES {
-        return Err(MediaError::InvalidArgument(
-            "overlay exceeds track sample limit".into(),
-        ));
-    }
+        bounded.push(boundary);
+        Ok(())
+    })?;
     Ok(bounded)
 }
 

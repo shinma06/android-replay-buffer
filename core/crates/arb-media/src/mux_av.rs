@@ -189,6 +189,27 @@ pub fn mux_share_mp4(
     audio_lead_in_offset_ns: i64,
     output_mp4: impl AsRef<Path>,
 ) -> Result<AvMuxReport, MediaError> {
+    mux_share_mp4_for_span(
+        video_mp4,
+        audio_m4a,
+        audio_lead_in_offset_ns,
+        output_mp4,
+        None,
+    )
+}
+
+/// Mux and verify the staging file's playable sample duration against the original cut,
+/// before publishing the file. An absent span uses the input video's sample duration.
+///
+/// # Errors
+/// Returns the mux errors of [`mux_share_mp4`] or a duration integrity error.
+pub fn mux_share_mp4_for_span(
+    video_mp4: impl AsRef<Path>,
+    audio_m4a: Option<&Path>,
+    audio_lead_in_offset_ns: i64,
+    output_mp4: impl AsRef<Path>,
+    expected_ns: Option<u64>,
+) -> Result<AvMuxReport, MediaError> {
     let video_path = video_mp4.as_ref();
     let out_path = output_mp4.as_ref();
     ensure_output_is_not_input(video_path, out_path)?;
@@ -214,12 +235,13 @@ pub fn mux_share_mp4(
     };
 
     let schedule = build_schedule(&mut vplan, aplan.as_mut())?;
-    let output_bytes = write_share_file(
+    let (output_bytes, (actual_video_ns, actual_audio_ns)) = write_share_file(
         out_path,
         &video,
         &vplan,
         audio.as_ref().zip(aplan.as_ref()),
         &schedule,
+        expected_ns.unwrap_or(video_duration_ns),
     )?;
 
     let video_keyframe_count = u64::try_from(vplan.table.sync.len()).unwrap_or(u64::MAX);
@@ -228,7 +250,7 @@ pub fn mux_share_mp4(
         height: vplan.height,
         video_frame_count: u64::try_from(vplan.table.sizes.len()).unwrap_or(u64::MAX),
         video_keyframe_count,
-        video_duration_ns,
+        video_duration_ns: actual_video_ns,
         audio_included: false,
         audio_packet_count: 0,
         audio_packets_skipped_leading: selection.skipped_leading,
@@ -247,7 +269,7 @@ pub fn mux_share_mp4(
     if let Some(plan) = &aplan {
         report.audio_included = true;
         report.audio_packet_count = u64::try_from(plan.table.sizes.len()).unwrap_or(u64::MAX);
-        report.audio_duration_ns = ticks_to_ns_unsigned(plan.table.total_ticks()?, plan.timescale);
+        report.audio_duration_ns = actual_audio_ns.unwrap_or(0);
         report.sample_rate_hz = plan.sample_rate_hz;
         report.channels = plan.channels;
         report.audio_residual_offset_ns = selection.ideal_first_start_ns;
@@ -966,13 +988,43 @@ fn layout_share_moov(
     Ok((moov, mode, payload_offset))
 }
 
+/// Measures the indexed stts deltas and rejects values commonly clipped by players.
+///
+/// # Errors
+/// Returns an integrity error if any delta is unplayable or the track misses the cut.
+pub fn verified_video_duration(
+    track: &Mp4VideoTrack,
+    requested_ns: u64,
+) -> Result<u64, MediaError> {
+    let mut ticks = 0_u64;
+    for frame in track.frames() {
+        if frame.duration_ticks == 0 || i32::try_from(frame.duration_ticks).is_err() {
+            return Err(MediaError::VideoDurationIntegrity(format!(
+                "unplayable stts sample delta {}",
+                frame.duration_ticks
+            )));
+        }
+        ticks = ticks
+            .checked_add(u64::from(frame.duration_ticks))
+            .ok_or_else(|| MediaError::VideoDurationIntegrity("video duration overflow".into()))?;
+    }
+    let actual = ticks_to_ns_unsigned(ticks, track.timescale());
+    if actual.abs_diff(requested_ns) > 250_000_000 {
+        return Err(MediaError::VideoDurationIntegrity(format!(
+            "requested {requested_ns} ns, measured {actual} ns"
+        )));
+    }
+    Ok(actual)
+}
+
 fn write_share_file(
     path: &Path,
     video: &Mp4VideoTrack,
     vplan: &VideoPlan,
     audio: Option<(&Mp4AudioTrack, &AudioPlan)>,
     schedule: &[ChunkRef],
-) -> Result<u64, MediaError> {
+    expected_ns: u64,
+) -> Result<(u64, (u64, Option<u64>)), MediaError> {
     let aplan = audio.map(|(_, plan)| plan);
     // Core Audio honors the iTunes gapless metadata for an MPEG-4 video brand.
     let brand = if aplan.is_some_and(|a| a.table.durations.first() == Some(&0)) {
@@ -1070,7 +1122,11 @@ fn write_share_file(
                     "share.mp4 verification failed".into(),
                 ));
             }
-            Ok(())
+            let video_ns = verified_video_duration(&verified, expected_ns)?;
+            let audio_ns = aplan
+                .map(|_| Mp4AudioTrack::open(tmp).map(|t| t.sample_duration_ns()))
+                .transpose()?;
+            Ok((video_ns, audio_ns))
         },
     )
 }

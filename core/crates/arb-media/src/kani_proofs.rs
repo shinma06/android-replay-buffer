@@ -1273,3 +1273,62 @@ fn k23_fit_within_rounds_to_the_nearest_ratio() {
     }
     kani::cover!(w > max && oh > 1, "scaled");
 }
+
+/// Induction over arbitrary source, gesture and terminal boundaries: the prefix already
+/// written is cursor - origin. Each emitted stts delta preserves the telescoping sum.
+#[kani::proof]
+fn k25_overlay_schedule_preserves_duration() {
+    let (origin, cursor, boundary, end): (u64, u64, u64, u64) = kani::any();
+    kani::assume(origin <= cursor && cursor <= boundary && boundary <= end);
+    if let Some(next) = crate::timeline::overlay_hold_end(cursor, boundary) {
+        assert!(cursor < next && next <= boundary);
+        let delta = next - cursor;
+        assert!(i32::try_from(delta).is_ok());
+        assert_eq!((cursor - origin) + delta + (end - next), end - origin);
+        assert!(end - next < end - cursor);
+        if boundary - cursor <= u64::from(i32::MAX.unsigned_abs()) {
+            assert_eq!(next, boundary);
+        }
+        kani::cover!(next < boundary, "held picture split");
+        kani::cover!(
+            next == end && end == u64::MAX,
+            "final hold reaches maximum endpoint"
+        );
+    } else {
+        assert_eq!(cursor, boundary);
+        kani::cover!(cursor == end, "finished");
+    }
+}
+
+/// Exercise the same terminal-boundary insertion and splitting loop as the encoder.
+#[kani::proof]
+#[kani::unwind(8)]
+fn k25_overlay_schedule_reaches_out_after_last_picture() {
+    let (picture, gesture, end): (u64, u64, u64) = kani::any();
+    kani::assume(picture < gesture && gesture < end && end <= 8_000_000_000);
+    let mut previous = None;
+    let mut ticks = 0;
+    let (mut saw_picture, mut saw_gesture) = (false, false);
+    crate::timeline::overlay_boundaries([0, picture, gesture], end, |boundary| {
+        if let Some(start) = previous {
+            assert!(start < boundary);
+            let delta = boundary - start;
+            assert!(i32::try_from(delta).is_ok());
+            ticks += delta;
+        } else {
+            assert_eq!(boundary, 0);
+        }
+        previous = Some(boundary);
+        saw_picture |= boundary == picture;
+        saw_gesture |= boundary == gesture;
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert!(saw_picture && saw_gesture);
+    assert_eq!(previous, Some(end));
+    assert_eq!(ticks, end);
+    kani::cover!(
+        end - gesture > u64::from(u32::MAX),
+        "terminal hold longer than unsigned stts delta"
+    );
+}

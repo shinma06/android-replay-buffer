@@ -1279,3 +1279,31 @@ fn screenshot_requires_a_current_session_gop_and_fresh_beacon() {
         .is_err()
     );
 }
+
+#[test]
+fn retained_after_stop_preserves_anchored_foreground_from_a_distant_chunk() {
+    let tmp = TempDir::new().unwrap();
+    let mut cap = pipeline(&tmp);
+    beacons(&mut cap, 0, 900_000_000);
+    cap.flush_pending_chunk().unwrap();
+    let mut event = log_row(SEC, "");
+    if let CaptureEvent::LogRecord { payload, .. } = &mut event {
+        payload.uid = 1000;
+        payload.payload =
+            b"\x04wm_resumed_activity\0[0,com.example/.Home,resumeTopActivity]\0".to_vec();
+    }
+    cap.ingest_event(event).unwrap();
+    cap.flush_pending_chunk().unwrap();
+    beacons(&mut cap, 1_100_000_000, 30 * SEC);
+    frames(&mut cap, 30 * SEC, 1, 40);
+    beacons(&mut cap, 30_100_000_000, 60 * SEC);
+    cap.mark_stopped();
+    let (result, _) = save(&mut cap, &tmp, "retained", 10, SaveMode::Full, Ledger::Keep);
+    assert_eq!(result.evidence.carried_in_frame, Some(true));
+    let reader = arb_storage::bundle_io::open_bundle(result.bundle_path.unwrap()).unwrap();
+    let screens = reader.screens().unwrap();
+    assert_eq!(screens.len(), 1);
+    assert!(screens[0].carried_in);
+    assert_eq!(screens[0].start_frame_index, Some(0));
+    assert_eq!(screens[0].package_name, "com.example");
+}
