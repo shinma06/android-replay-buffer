@@ -123,5 +123,5 @@ GHA の `release-gate-dist` のコールド成果物を使い、リポジトリ�
 - **G-M8**: オーナーの明示的な GO は未取得。`main` 昇格 PR での必須チェック（`test`、`os-parity (macos-latest)`、`os-parity (windows-latest)`、`Entire Gates`）と、他ゲートが同一コミットで緑であることの確認も、昇格 PR で行う。本記録の PR は `codex review --base develop` と `entire trail finding` で扱う。
 - 物理 USB 端末（Android 9 / 13 以上の実機パネル・音声、Running Devices の物理ミラーリング）。任意の手順は `docs/testing/work-device-smoke-checklist.md`。
 - 署名なし配布の初回起動時の OS 警告（macOS Gatekeeper、Windows SmartScreen）。手順は `docs/testing/first-run-os-permissions.md`。
-- 任意の週次ジョブ `kani-extended`（無制限の CBMC）。run 46795863735 の `kani-extended (arb-media)` は失敗。必須の Kani 165/165 と Miri 122/122 は成功。
+- 任意の週次ジョブ `kani-extended`（無制限の CBMC）。run 46795863735 では、記録時点で `kani-extended (arb-media)` と `kani-extended (arbd)` が失敗、`kani-extended (arb-core)` は実行中。必須の Kani 165/165 と Miri 122/122 は成功。
 - Windows と Linux の GUI は CI と Devin の VM 上の確認で、実機デスクトップではない。macOS の Android Studio は隔離環境で、空のプロジェクトを開いて確認した。
