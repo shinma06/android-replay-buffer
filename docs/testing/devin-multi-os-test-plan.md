@@ -20,7 +20,7 @@ cargo build --manifest-path core/Cargo.toml --release -p arbd --example arb_gate
 
 録画は各 OS 標準（Linux: `ffmpeg -f x11grab` / OBS、Windows: Win+Alt+R または `ffmpeg -f gdigrab`、macOS: Cmd+Shift+5）。チェックポイントの push は `checkpoints` リモートのみ（`origin` へは push しない）。
 
-配布物は CI の `Release Gate`（`release-gate.yml`）のアーティファクト `release-gate-dist`（`arb-<os>-<arch>.zip` 3 個 + `arb-ide-plugin-<版>.zip`）を使う。ローカルで組み立てる場合は `main-release-gate.md` の「ローカルでの実行」に従う。
+配布物は CI の `Release Gate`（`release-gate.yml`）のアーティファクト `release-gate-dist`（`arb-<os>-<arch>-<版>.zip` 3 個 + `arb-ide-plugin-<版>.zip` + `SHA256SUMS.txt`）を使う。ローカルで組み立てる場合は `main-release-gate.md` の「ローカルでの実行」に従う。
 
 ## Suite A: OS ネイティブ基盤（動画不要、ログ提出）
 
@@ -39,7 +39,7 @@ cargo build --manifest-path core/Cargo.toml --release -p arbd --example arb_gate
 2. 組み立て済みの自 OS 向け ZIP を、リポジトリの外のクリーンなディレクトリで検査する（展開・`arbd` 起動・MCP・旧形式・Suite B・焼き込み・`arb-tray` を 1 回で実行）:
    ```bash
    python3 core/scripts/verify_release_bundle.py \
-     --bundle-zip arb-<os>-<arch>.zip --plugin-zip arb-ide-plugin-<版>.zip \
+     --bundle-zip arb-<os>-<arch>-<版>.zip --plugin-zip arb-ide-plugin-<版>.zip \
      --fixtures-dir <arb_gate_bundle の出力> --check-tray --out-dir out-<os>
    ```
    G-M3 の `legacy-read-only` で、schema 3 の `session.json` と schema 4 の `replay.json` が読取専用で開き、操作前後に全ファイルの SHA-256 が一致することを確認する。
@@ -103,7 +103,7 @@ CI の `gate-windows` が自動で行い、アーティファクト `release-gat
 | --- | --- | --- |
 | U3 | 旧配布版 → 新候補版（稼働中 `arbd`、状態保持） | `verify_release_bundle.py --upgrade-from-zip <前リリースの ZIP>` の `upgrade` セクションが PASS。下記「前 `early` → 新候補プラグイン」で IDE 側も確認 |
 | U4 | `arb-tray` の再起動跨ぎ | `--check-tray --upgrade-from-zip ...` の `upgrade` セクション。トレイの標準エラーに「arbd に再接続しました」が出る |
-| U5 | 公開済み `early` からの実アップグレード | `gh release download early --pattern arb-<os>-<arch>.zip` で取得し、`--upgrade-from-zip` に渡す。CI は `release-gate.yml` が 3 OS で実施 |
+| U5 | 公開済み `early` からの実アップグレード | `gh release download early --pattern 'arb-<os>-<arch>*.zip'` で取得し、`--upgrade-from-zip` に渡す。CI は `release-gate.yml` が 3 OS で実施 |
 
 ### 前 `early` → 新候補プラグイン（Devin Cloud Linux / macOS）
 

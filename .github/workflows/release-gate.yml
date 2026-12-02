@@ -1,6 +1,7 @@
 name: Release Gate
 # `main` 昇格前の 3-OS 配布ゲート（G-M2 / G-M3 / G-M4 / G-M7 / G-M9）。手動起動のみ。
-# 1. 本番（release.yml）と同じ経路で 3 OS の ZIP と IDE プラグイン ZIP を組み立てる。
+# 1. 本番（release.yml / ci.yml の early）と同じ経路で、4 ZIP（arb-ide-plugin-<ver>.zip と arb-<os>-<arch>-<ver>.zip 3 個）
+#    と SHA256SUMS.txt の 5 点を組み立て、release_manifest.py でタイトル・本文・配布物の厳密な 5 点を検証する。
 # 2. JetBrains Plugin Verifier（Android Studio 2026.2.2.8）を実行する。
 # 3. 組み立て済み ZIP をクリーンな場所へ展開し、各 OS で verify_release_bundle.py を完走させる
 #    （IPC / MCP 10 ツール / 旧形式の読取専用 / Suite B 17/17 / 焼き込み実画素 / arb-tray / 旧リリースからのアップグレード）。
@@ -73,7 +74,8 @@ jobs:
           sha="$(git rev-parse HEAD)"
           base="$(sed -n 's/^devBaseVersion=//p' ide-plugin/gradle.properties)"
           version="${LABEL:-${base}-dev.${sha:0:7}}"
-          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || exit 2
+          # 正式版は X.Y.Z、開発版は <base>-dev.<sha7> のみ（-alpha / -beta / -rc は扱わない）。
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-dev[.][0-9a-f]{7})?$ ]] || { echo "::error::version label must be X.Y.Z or <base>-dev.<sha7>, got '$version'"; exit 2; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "Release gate for ${sha} as ${version}"
@@ -203,17 +205,16 @@ jobs:
           pattern: release-*
           path: raw-dist
           merge-multiple: true
-      - name: Dry run of the release.yml tag classification
+      - name: Dry run of the release.yml tag classification (Stable vX.Y.Z only)
         run: |
           set -euo pipefail
           classify() { python3 core/scripts/package_distribution.py --classify-tag "$1" --github-output "$2"; }
           classify v1.0.0 "$RUNNER_TEMP/stable.out" >/dev/null
-          grep -qx 'prerelease=false' "$RUNNER_TEMP/stable.out"
+          grep -qx 'version=1.0.0' "$RUNNER_TEMP/stable.out"
+          grep -qx 'channel=stable' "$RUNNER_TEMP/stable.out"
           grep -qx 'gh_release_flags=--latest' "$RUNNER_TEMP/stable.out"
-          classify v1.0.0-rc.1 "$RUNNER_TEMP/rc.out" >/dev/null
-          grep -qx 'prerelease=true' "$RUNNER_TEMP/rc.out"
-          grep -qx 'gh_release_flags=--prerelease --latest=false' "$RUNNER_TEMP/rc.out"
-          for bad in v1.0 1.0.0 v1.0.0-dev.1 v1.0.0+build v01.0.0 early; do
+          ! grep -q prerelease "$RUNNER_TEMP/stable.out"
+          for bad in v1.0.0-rc.1 v1.0.0-alpha.1 v1.0.0-beta.1 v1.0 1.0.0 v1.0.0-dev.1 v1.0.0+build v01.0.0 early; do
             if classify "$bad" "$RUNNER_TEMP/bad.out" >/dev/null 2>&1; then
               echo "::error::tag '$bad' must be rejected"; exit 1
             fi
@@ -225,24 +226,60 @@ jobs:
             echo "::error::a mismatching core version must be rejected"; exit 1
           fi
           echo "tag classification and core version checks passed for ${VERSION}"
-      - name: Assemble the 4 production ZIPs (universal plugin + 3 OS bundles)
+      - name: Assemble the 5 release assets (universal plugin + 3 OS bundles + SHA256SUMS.txt)
         run: |
           set -euo pipefail
           python3 core/scripts/package_distribution.py \
             --assemble-release --version "$VERSION" --input-dir raw-dist --out-dir dist
           ls -lh dist
-          for name in "arb-ide-plugin-${VERSION}.zip" arb-linux-x86_64.zip arb-macos-arm64.zip arb-windows-x86_64.zip; do
+          # exactly 4 versioned ZIPs + SHA256SUMS.txt: no duplicate, stale or unversioned file, SHA-256 matches
+          python3 core/scripts/release_manifest.py \
+            --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --validate-assets dist
+          for name in "arb-ide-plugin-${VERSION}.zip" "arb-linux-x86_64-${VERSION}.zip" "arb-macos-arm64-${VERSION}.zip" "arb-windows-x86_64-${VERSION}.zip" SHA256SUMS.txt; do
             test -f "dist/$name" || { echo "::error::missing dist/$name"; exit 1; }
           done
-          test "$(ls dist/*.zip | wc -l)" -eq 4
-          (cd dist && sha256sum -- *.zip | tee SHA256SUMS-zips.txt)
+          test "$(ls dist | wc -l | tr -d ' ')" -eq 5
+          test "$(ls dist/*.zip | wc -l | tr -d ' ')" -eq 4
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          # a stale or unversioned leftover must make the validator fail
+          mkdir stale-check && cp dist/* stale-check/ && echo x > stale-check/arb-linux-x86_64.zip
+          if python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --validate-assets stale-check >/dev/null 2>&1; then
+            echo "::error::release_manifest.py must reject a stale asset"; exit 1
+          fi
+      - name: Preview the release title and body (release_manifest.py, not published)
+        env:
+          SHA: ${{ needs.prepare.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-preview
+          if [[ "$VERSION" == *-dev.* ]]; then
+            channel=early
+            if [[ "$VERSION" != *-dev.${SHA:0:7} ]]; then
+              echo "::notice::version label $VERSION does not end with the commit ${SHA:0:7}; skipping the body preview"
+              exit 0
+            fi
+          else
+            channel=stable
+          fi
+          python3 core/scripts/release_manifest.py \
+            --channel "$channel" --version "$VERSION" --repo "$GH_REPO" --sha "$SHA" --run-url "$RUN_URL" \
+            --validate-assets dist --prev-tag none --base-ref HEAD \
+            --title-out release-preview/title.txt --body-out release-preview/body.md
+          cat release-preview/title.txt; echo
+          cat release-preview/body.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-gate-dist
-          path: |
-            dist/*.zip
-            dist/SHA256SUMS-zips.txt
+          path: dist/*
           if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-gate-preview
+          path: release-preview
+          if-no-files-found: ignore
           retention-days: 7
 
   plugin-verifier:
@@ -321,11 +358,16 @@ jobs:
           set -euo pipefail
           mkdir -p previous
           tag="$PREVIOUS_TAG"
-          if gh release download --pattern arb-linux-x86_64.zip --dir previous -- "$tag"; then
-            echo "zip=previous/arb-linux-x86_64.zip" >> "$GITHUB_OUTPUT"
-            echo "Previous release '$tag' (arb-linux-x86_64.zip) downloaded: $(sha256sum previous/arb-linux-x86_64.zip)"
+          # 新形式 arb-linux-x86_64-<ver>.zip と旧形式（版なし）arb-linux-x86_64.zip のどちらも受け付ける。
+          if gh release download --pattern 'arb-linux-x86_64*.zip' --dir previous -- "$tag"; then
+            shopt -s nullglob
+            found=(previous/arb-linux-x86_64*.zip)
+            [ "${#found[@]}" -eq 1 ] || { echo "::error::expected exactly one arb-linux-x86_64*.zip in release '$tag', found ${#found[@]}"; exit 1; }
+            prev_zip="${found[0]}"
+            echo "zip=${prev_zip}" >> "$GITHUB_OUTPUT"
+            echo "Previous release '$tag' ($(basename "$prev_zip")) downloaded: $(sha256sum "$prev_zip")"
             same_core="$(python3 core/scripts/verify_release_bundle.py --same-core-previous-bundle \
-              previous/arb-linux-x86_64.zip "$tag" "$CANDIDATE_SHA")"
+              "$prev_zip" "$tag" "$CANDIDATE_SHA")"
             echo "same_core=${same_core}" >> "$GITHUB_OUTPUT"
           elif [ "${{ inputs.allow_missing_previous }}" = "true" ]; then
             echo "::warning::previous release '$tag' is not available; U5 (real upgrade) is NOT exercised on this run"
@@ -341,7 +383,7 @@ jobs:
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
           xvfb-run -a dbus-run-session -- python3 core/scripts/verify_release_bundle.py \
-            --bundle-zip dist/arb-linux-x86_64.zip \
+            --bundle-zip "dist/arb-linux-x86_64-${VERSION}.zip" \
             --plugin-zip "dist/arb-ide-plugin-${VERSION}.zip" \
             --fixtures-dir gate-fixtures \
             --check-tray ${upgrade[@]+"${upgrade[@]}"} \
@@ -387,11 +429,16 @@ jobs:
           set -euo pipefail
           mkdir -p previous
           tag="$PREVIOUS_TAG"
-          if gh release download --pattern arb-macos-arm64.zip --dir previous -- "$tag"; then
-            echo "zip=previous/arb-macos-arm64.zip" >> "$GITHUB_OUTPUT"
-            echo "Previous release '$tag' (arb-macos-arm64.zip) downloaded: $(shasum -a 256 previous/arb-macos-arm64.zip)"
+          # 新形式 arb-macos-arm64-<ver>.zip と旧形式（版なし）arb-macos-arm64.zip のどちらも受け付ける。
+          if gh release download --pattern 'arb-macos-arm64*.zip' --dir previous -- "$tag"; then
+            shopt -s nullglob
+            found=(previous/arb-macos-arm64*.zip)
+            [ "${#found[@]}" -eq 1 ] || { echo "::error::expected exactly one arb-macos-arm64*.zip in release '$tag', found ${#found[@]}"; exit 1; }
+            prev_zip="${found[0]}"
+            echo "zip=${prev_zip}" >> "$GITHUB_OUTPUT"
+            echo "Previous release '$tag' ($(basename "$prev_zip")) downloaded: $(shasum -a 256 "$prev_zip")"
             same_core="$(python3 core/scripts/verify_release_bundle.py --same-core-previous-bundle \
-              previous/arb-macos-arm64.zip "$tag" "$CANDIDATE_SHA")"
+              "$prev_zip" "$tag" "$CANDIDATE_SHA")"
             echo "same_core=${same_core}" >> "$GITHUB_OUTPUT"
           elif [ "${{ inputs.allow_missing_previous }}" = "true" ]; then
             echo "::warning::previous release '$tag' is not available; U5 (real upgrade) is NOT exercised on this run"
@@ -407,7 +454,7 @@ jobs:
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
           python3 core/scripts/verify_release_bundle.py \
-            --bundle-zip dist/arb-macos-arm64.zip \
+            --bundle-zip "dist/arb-macos-arm64-${VERSION}.zip" \
             --plugin-zip "dist/arb-ide-plugin-${VERSION}.zip" \
             --fixtures-dir gate-fixtures \
             --check-tray ${upgrade[@]+"${upgrade[@]}"} \
@@ -461,7 +508,7 @@ jobs:
           import os, zipfile
           from pathlib import Path
           dest = Path(os.environ["RUNNER_TEMP"]) / "gradle-natives"
-          with zipfile.ZipFile("dist/arb-windows-x86_64.zip") as zf:
+          with zipfile.ZipFile(f"dist/arb-windows-x86_64-{os.environ['VERSION']}.zip") as zf:
               zf.extractall(dest)
           bin_dir = dest / "arb-windows-x86_64" / "bin"
           exe = bin_dir / "arbd.exe"
@@ -513,11 +560,16 @@ jobs:
           set -euo pipefail
           mkdir -p previous
           tag="$PREVIOUS_TAG"
-          if gh release download --pattern arb-windows-x86_64.zip --dir previous -- "$tag"; then
-            echo "zip=previous/arb-windows-x86_64.zip" >> "$GITHUB_OUTPUT"
-            echo "Previous release '$tag' (arb-windows-x86_64.zip) downloaded: $(sha256sum previous/arb-windows-x86_64.zip)"
+          # 新形式 arb-windows-x86_64-<ver>.zip と旧形式（版なし）arb-windows-x86_64.zip のどちらも受け付ける。
+          if gh release download --pattern 'arb-windows-x86_64*.zip' --dir previous -- "$tag"; then
+            shopt -s nullglob
+            found=(previous/arb-windows-x86_64*.zip)
+            [ "${#found[@]}" -eq 1 ] || { echo "::error::expected exactly one arb-windows-x86_64*.zip in release '$tag', found ${#found[@]}"; exit 1; }
+            prev_zip="${found[0]}"
+            echo "zip=${prev_zip}" >> "$GITHUB_OUTPUT"
+            echo "Previous release '$tag' ($(basename "$prev_zip")) downloaded: $(sha256sum "$prev_zip")"
             same_core="$(python3 core/scripts/verify_release_bundle.py --same-core-previous-bundle \
-              previous/arb-windows-x86_64.zip "$tag" "$CANDIDATE_SHA")"
+              "$prev_zip" "$tag" "$CANDIDATE_SHA")"
             echo "same_core=${same_core}" >> "$GITHUB_OUTPUT"
           elif [ "${{ inputs.allow_missing_previous }}" = "true" ]; then
             echo "::warning::previous release '$tag' is not available; U5 (real upgrade) is NOT exercised on this run"
@@ -535,7 +587,7 @@ jobs:
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
           python3 core/scripts/verify_release_bundle.py \
-            --bundle-zip dist/arb-windows-x86_64.zip \
+            --bundle-zip "dist/arb-windows-x86_64-${VERSION}.zip" \
             --plugin-zip "dist/arb-ide-plugin-${VERSION}.zip" \
             --fixtures-dir gate-fixtures \
             --check-tray ${upgrade[@]+"${upgrade[@]}"} \

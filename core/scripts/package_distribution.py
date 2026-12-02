@@ -2,7 +2,7 @@
 """Cross-OS self-contained distribution packager for Android Replay Buffer (ARB).
 
 Pure Python 3 stdlib (Linux / macOS / Windows, UTF-8 safe).
-Packages `arb-<os>-<arch>.zip` containing:
+Packages `arb-<os>-<arch>-<version>.zip` (the folder inside stays `arb-<os>-<arch>/`) containing:
   - `arb-ide-plugin-*.zip` (Android Studio plugin)
   - `bin/{arbd,arb-cli,arb-tray}` (`.exe` on Windows)
   - `device-agent/*.dex.jar` (`arb-companion.dex.jar`, `replay-scrcpy-audio.dex.jar`)
@@ -13,9 +13,14 @@ Packages `arb-<os>-<arch>.zip` containing:
     also placed under `licenses/` of the universal IDE plugin ZIP)
   - `SHA256SUMS.txt` (SHA-256 checksums for every packaged file)
 
+`--assemble-release` merges the per-OS bundles and the base plugin ZIP into the five release assets
+(`arb-ide-plugin-<ver>.zip`, three `arb-<os>-<arch>-<ver>.zip`, release-level `SHA256SUMS.txt` over the four ZIPs).
+The title, body and asset-set validation of a GitHub Release live in `release_manifest.py`.
+
 Also classifies release tags for `.github/workflows/release.yml` (`--classify-tag`): only
-`vX.Y.Z` is a stable `--latest` release; `vX.Y.Z-{alpha,beta,rc}.N` is published with
-`--prerelease --latest=false`; anything else is rejected.
+`vX.Y.Z` (a Stable `--latest` release from `main`) is accepted; pre-release tags
+(`-alpha` / `-beta` / `-rc`) and every other form are rejected. The rolling pre-release channel is
+`early` (`develop`), published by `ci.yml`, never by a tag.
 """
 
 from __future__ import annotations
@@ -25,12 +30,16 @@ import hashlib
 import os
 import platform
 import re
+import shutil
 import stat
 import sys
 import tempfile
 import zipfile
 from pathlib import Path
 from typing import Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_manifest  # noqa: E402  (single source of the release asset names and SHA256SUMS.txt)
 
 BINARIES = ("arbd", "arb-cli", "arb-tray")
 DEVICE_AGENT_JARS = ("arb-companion.dex.jar", "replay-scrcpy-audio.dex.jar")
@@ -39,18 +48,19 @@ LICENSE_FILES = ("LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md")
 PLUGIN_LICENSE_DIR = "licenses"
 ZIP_TIMESTAMP = (2026, 11, 23, 0, 0, 0)
 REQUIRED_RELEASE_OSES = ("linux", "macos", "windows")
-BUNDLE_ZIP_RE = re.compile(r"^arb-(linux|macos|windows)-([a-z0-9_]+)\.zip$")
+# `arb-<os>-<arch>-<version>.zip`; the unversioned legacy `arb-<os>-<arch>.zip` is still read as input.
+VERSION_LABEL_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
+BUNDLE_ZIP_RE = re.compile(r"^arb-(linux|macos|windows)-([a-z0-9_]+)(?:-([0-9A-Za-z][0-9A-Za-z._+-]*))?\.zip$")
 _SEMVER_CORE = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 STABLE_TAG_RE = re.compile(rf"^v{_SEMVER_CORE}$")
-PRERELEASE_TAG_RE = re.compile(rf"^v{_SEMVER_CORE}-(alpha|beta|rc)\.(0|[1-9][0-9]*)$")
 
 
 def classify_release_tag(tag: str) -> dict[str, object]:
-    """Classifies a release tag (M12).
+    """Classifies a release tag: only `vX.Y.Z` is accepted (Stable, `gh release create --latest`).
 
-    `vX.Y.Z` -> stable (`gh release create --latest`); `vX.Y.Z-alpha.N` / `-beta.N` / `-rc.N` ->
-    prerelease (`--prerelease --latest=false`, never marked as the latest stable release).
-    Raises `ValueError` for any other tag so the release workflow fails before publishing.
+    The two GitHub Releases are the latest Stable (`main`, `vX.Y.Z`) and the rolling `early` (`develop`,
+    published by ci.yml). Pre-release tags (`-alpha` / `-beta` / `-rc`) and any other form raise `ValueError`
+    so the release workflow fails before publishing.
     """
     value = tag.strip()
     if STABLE_TAG_RE.fullmatch(value):
@@ -58,21 +68,9 @@ def classify_release_tag(tag: str) -> dict[str, object]:
             "tag": value,
             "version": value[1:],
             "channel": "stable",
-            "prerelease": False,
             "gh_release_flags": ["--latest"],
         }
-    if PRERELEASE_TAG_RE.fullmatch(value):
-        return {
-            "tag": value,
-            "version": value[1:],
-            "channel": "prerelease",
-            "prerelease": True,
-            "gh_release_flags": ["--prerelease", "--latest=false"],
-        }
-    raise ValueError(
-        f"unsupported release tag {tag!r}: expected vX.Y.Z (stable) or "
-        "vX.Y.Z-alpha.N / -beta.N / -rc.N (prerelease)"
-    )
+    raise ValueError(f"unsupported release tag {tag!r}: expected vX.Y.Z (pre-release tags are not published)")
 
 
 def write_tag_classification(
@@ -85,7 +83,6 @@ def write_tag_classification(
     lines = [
         f"version={classification['version']}",
         f"channel={classification['channel']}",
-        f"prerelease={'true' if classification['prerelease'] else 'false'}",
         f"gh_release_flags={flags}",
     ]
     if github_output is not None:
@@ -406,8 +403,10 @@ def build_distribution_zip(
     target_os = normalize_os(target_os)
     arch = normalize_arch(arch)
     package_stem = f"arb-{target_os}-{arch}"
+    if not VERSION_LABEL_RE.fullmatch(version):
+        raise ValueError(f"version label {version!r} cannot be used in a release file name")
     out_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = out_dir / f"{package_stem}.zip"
+    zip_path = out_dir / f"{package_stem}-{version}.zip"
 
     # Validate required binaries upfront
     binary_paths: list[tuple[str, Path]] = []
@@ -565,11 +564,12 @@ def assemble_universal_release(
 ) -> list[Path]:
     """Assemble a universal 3-OS zero-zsh plugin ZIP and symmetric 3-OS bundles.
 
-    Reads per-OS `arb-<os>-<arch>.zip` bundles and a base `arb-ide-plugin-*.zip`
-    found recursively under `input_dir`, merges all 3 OS native binaries + both
-    `device-agent/*.dex.jar` files into one universal `arb-ide-plugin-<version>.zip`,
-    and rebuilds every `arb-<os>-<arch>.zip` with `device-agent/*.dex.jar`,
-    the universal plugin ZIP, and fresh `SHA256SUMS.txt`.
+    Reads per-OS `arb-<os>-<arch>-<ver>.zip` (or legacy `arb-<os>-<arch>.zip`) bundles and a base
+    `arb-ide-plugin-*.zip` found recursively under `input_dir`, merges all 3 OS native binaries + both
+    `device-agent/*.dex.jar` files into one universal `arb-ide-plugin-<version>.zip`, and rebuilds every
+    `arb-<os>-<arch>-<version>.zip` with `device-agent/*.dex.jar`, the universal plugin ZIP, and a fresh
+    in-ZIP `SHA256SUMS.txt`. Finally writes the release-level `SHA256SUMS.txt` (the four ZIPs, sorted)
+    next to them, so `out_dir` holds exactly the five release assets.
     """
     if not input_dir.is_dir():
         raise FileNotFoundError(f"missing release input directory: {input_dir}")
@@ -718,6 +718,7 @@ def assemble_universal_release(
             )
             outputs.append(archive)
 
+    outputs.append(release_manifest.write_checksums(out_dir, version, out_dir / release_manifest.CHECKSUMS_NAME))
     return outputs
 
 
@@ -764,7 +765,7 @@ def run_self_test(repo_root: Path) -> int:
                 out_dir=out_dir,
             )
             stem = f"arb-{target_os}-{arch}"
-            assert archive.name == f"{stem}.zip", f"unexpected archive name: {archive.name}"
+            assert archive.name == f"{stem}-2.0.0-selftest.zip", f"unexpected archive name: {archive.name}"
 
             with zipfile.ZipFile(archive, "r") as zf:
                 names = set(zf.namelist())
@@ -876,6 +877,24 @@ def run_self_test(repo_root: Path) -> int:
             allow_missing_device_agent=True,
         )
 
+        # Tolerant input: a legacy unversioned per-OS bundle is still assembled.
+        legacy_macos = raw_release / "macOS" / "arb-macos-arm64-dev-abcdef0.zip"
+        assert legacy_macos.is_file(), "versioned per-OS bundle expected"
+        legacy_macos.rename(raw_release / "macOS" / "arb-macos-arm64.zip")
+        # Two bundles for one OS/arch (versioned + unversioned) are ambiguous and must fail.
+        dup = raw_release / "Linux" / "arb-linux-x86_64.zip"
+        shutil.copyfile(raw_release / "Linux" / "arb-linux-x86_64-2.0.0-dev.abcdef0.zip", dup)
+        try:
+            assemble_universal_release(
+                input_dir=raw_release, out_dir=tmp / "assembled-dup", version="2.0.0-dev.abcdef0",
+                permissions_doc_path=permissions_doc,
+            )
+        except ValueError as err:
+            assert "duplicate OS bundle" in str(err), err
+        else:
+            raise AssertionError("duplicate versioned/unversioned bundles must be rejected")
+        dup.unlink()
+
         assembled_dir = tmp / "assembled"
         assembled = assemble_universal_release(
             input_dir=raw_release,
@@ -883,7 +902,12 @@ def run_self_test(repo_root: Path) -> int:
             version="2.0.0-dev.abcdef0",
             permissions_doc_path=permissions_doc,
         )
-        assert len(assembled) == 4, f"expected 4 release archives, got {assembled}"
+        assert len(assembled) == 5, f"expected 4 ZIPs + SHA256SUMS.txt, got {assembled}"
+        assert sorted(p.name for p in assembled_dir.iterdir()) == sorted(
+            release_manifest.asset_names("2.0.0-dev.abcdef0")
+        ), f"unexpected release asset set: {sorted(p.name for p in assembled_dir.iterdir())}"
+        problems = release_manifest.validate_assets(assembled_dir, "2.0.0-dev.abcdef0")
+        assert not problems, problems
         uni_plugin = assembled_dir / "arb-ide-plugin-2.0.0-dev.abcdef0.zip"
         assert uni_plugin.is_file(), "missing assembled universal plugin ZIP"
         with zipfile.ZipFile(uni_plugin, "r") as uzf:
@@ -906,7 +930,7 @@ def run_self_test(repo_root: Path) -> int:
 
         for target_os, arch, _ in matrix:
             stem = f"arb-{target_os}-{arch}"
-            bzip = assembled_dir / f"{stem}.zip"
+            bzip = assembled_dir / f"{stem}-2.0.0-dev.abcdef0.zip"
             assert bzip.is_file(), f"missing assembled bundle {bzip}"
             with zipfile.ZipFile(bzip, "r") as bzf:
                 bnames = set(bzf.namelist())
@@ -932,7 +956,8 @@ def run_self_test(repo_root: Path) -> int:
         print(
             "package_distribution.py --self-test: OK "
             "(verified linux-x86_64, macos-arm64, windows-x86_64 archives, universal 3-OS plugin assembly, POSIX modes, UTF-8 docs, SHA256SUMS, "
-            "same-size build digest identity, license files + SHA256SUMS + no retired version label, release tag classification, "
+            "same-size build digest identity, license files + SHA256SUMS + no retired version label, Stable-only release tag classification, "
+            "versioned asset names + release-level SHA256SUMS.txt, "
             "shared launcher upgrade command)"
         )
     return 0
@@ -1001,31 +1026,28 @@ def run_core_version_self_test(tmp: Path, repo_root: Path) -> None:
 
 
 def run_release_tag_self_test(tmp: Path) -> None:
-    """M12: only `vX.Y.Z` is a stable `--latest` release; SemVer prereleases never are."""
-    expectations = {
-        "v2.0.0": ("stable", False, ["--latest"]),
-        "v10.20.30": ("stable", False, ["--latest"]),
-        "v2.1.0-rc.1": ("prerelease", True, ["--prerelease", "--latest=false"]),
-        "v2.1.0-beta.3": ("prerelease", True, ["--prerelease", "--latest=false"]),
-        "v2.1.0-alpha.0": ("prerelease", True, ["--prerelease", "--latest=false"]),
-    }
-    for tag, (channel, prerelease, flags) in expectations.items():
+    """Only `vX.Y.Z` is accepted (Stable, `--latest`); pre-release tags are not supported."""
+    for tag in ("v2.0.0", "v1.0.0", "v10.20.30"):
         got = classify_release_tag(tag)
-        assert got["channel"] == channel, f"{tag}: channel {got['channel']} != {channel}"
-        assert got["prerelease"] is prerelease, f"{tag}: prerelease flag mismatch"
-        assert got["gh_release_flags"] == flags, f"{tag}: gh flags {got['gh_release_flags']} != {flags}"
+        assert got["channel"] == "stable", f"{tag}: channel {got['channel']}"
+        assert got["gh_release_flags"] == ["--latest"], f"{tag}: gh flags {got['gh_release_flags']}"
         assert got["version"] == tag[1:], f"{tag}: version mismatch"
-    for bad in ("v2.0", "2.0.0", "v02.0.0", "v2.0.0-rc", "v2.0.0-dev.1", "v2.0.0+build", "v2-early", "v2.0.0-rc.01", ""):
+        assert "prerelease" not in got, f"{tag}: prerelease key must not exist"
+    bad_tags = (
+        "v1.0.0-rc.1", "v1.0.0-alpha.1", "v2.1.0-beta.3", "v2.1.0-alpha.0", "v2.1.0-rc.1",
+        "v2.0", "2.0.0", "v02.0.0", "v2.0.0-rc", "v2.0.0-dev.1", "v2.0.0+build", "v2-early", "v2.0.0-rc.01", "early", "",
+    )
+    for bad in bad_tags:
         try:
             classify_release_tag(bad)
         except ValueError:
             continue
         raise AssertionError(f"{bad!r} must be rejected")
     out = tmp / "github-output.txt"
-    write_tag_classification(classify_release_tag("v2.1.0-rc.1"), out, echo=False)
+    write_tag_classification(classify_release_tag("v2.1.0"), out, echo=False)
     text = out.read_text(encoding="utf-8")
-    assert "prerelease=true" in text and "gh_release_flags=--prerelease --latest=false" in text, text
-    assert "version=2.1.0-rc.1" in text, text
+    assert "gh_release_flags=--latest" in text and "version=2.1.0" in text and "channel=stable" in text, text
+    assert "prerelease" not in text, text
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1051,7 +1073,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--classify-tag",
         default=None,
-        help="Classify a release tag (vX.Y.Z stable vs vX.Y.Z-{alpha,beta,rc}.N prerelease) and print gh flags.",
+        help="Accept only a Stable release tag vX.Y.Z (pre-release tags are rejected) and print gh flags.",
     )
     parser.add_argument(
         "--check-core-version",

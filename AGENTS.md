@@ -9,7 +9,7 @@ Records the last moments of an Android device's screen, logcat, taps and timing,
 - `ide-plugin/` — Kotlin Gradle build: `client-core` (pure client library) + the IDE plugin (Compose/Jewel).
 - `docs/` — requirements, specs, verification records, testing plans. `docs/sara.toml` is the traceability root.
 - `fixtures/` — read-only legacy schema 3/4 bundle fixtures. `third-party/scrcpy/` — pinned Apache-2.0 scrcpy-server and the audio patch.
-- `.github/workflows/` — `ci.yml` (checks + `early` prerelease), `release.yml` (stable tag release).
+- `.github/workflows/` — `ci.yml` (checks + `early` prerelease), `release.yml` (stable tag release). `core/scripts/release_manifest.py` is the single source of the release title, body and 5-asset set for both.
 
 ## Build and test
 
@@ -31,7 +31,9 @@ Entire Trails drive the change; GitHub runs CI and publishes releases. Always pa
 - Review with `codex review --base <base>`; post real issues with `entire trail finding add` (when none, add one `--severity low` finding saying so and resolve it). Fix real findings and resolve the rest with a reason, in both `entire trail finding list <n>` and the GitHub review threads.
 - Merge with `entire trail merge <n>` once gates pass (findings, required checks, up to date). Never `--force`. Merge on Entire, not on GitHub. Afterwards close the trail with `entire trail update <n> --status closed`.
 - Required CI check names are fixed by repository rulesets: `test`, `os-parity (macos-latest)`, `os-parity (windows-latest)`. Do not rename those jobs.
-- `early` follows `develop` (CI `early` job); never edit it by hand. Stable releases are tags `vX.Y.Z` on `main` (SemVer) after VM IDE/emulator acceptance.
+- GitHub Releases hold exactly two releases: the latest Stable (`main`, annotated tag `vX.Y.Z`, `--latest`) and the rolling `early` (`develop`, `--prerelease --latest=false`). `-alpha`/`-beta`/`-rc` tags are not supported; `release.yml` deletes older Releases (never the Git tags) after publishing.
+- `early` follows `develop` (CI `early` job); never edit it by hand. Stable releases are annotated tags `vX.Y.Z` on `main` (SemVer) after VM IDE/emulator acceptance; each needs `docs/releases/vX.Y.Z.md` (from `docs/releases/TEMPLATE.md`).
+- Release titles: `Android Replay Buffer vX.Y.Z` / `Android Replay Buffer Early (<base>-dev.<sha7>)`. Assets are always 5: `arb-ide-plugin-<ver>.zip`, `arb-{macos-arm64,linux-x86_64,windows-x86_64}-<ver>.zip`, `SHA256SUMS.txt`. Change titles, body or assets only in `release_manifest.py` / `package_distribution.py` and update `verify_release_bundle.py` and the workflows in the same PR.
 - Support floor: Android 9 (API 28)+ core guaranteed (API 28–32 degrade audio cleanly to `audio=false` / `Unavailable`), Android 13 (API 33)+ recommended for audio capture/playback (non-muting `audio_source=playback audio_dup=true`, SPEC-03), API ≤ 27 unsupported (non-blocking warning). IDE plugin targets Android Studio Rabbit (2026.2 / IntelliJ `262.9437.185`–`262.*`); older Android Studio and VS Code/Cursor use native `arb-tray` + `arb-cli` + MCP.
 - Proceed on reversible decisions and report them; stop only for public exposure, data deletion, billing, credentials, or anything a platform gate requires.
 
