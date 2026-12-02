@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "arb-adb"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-core",
  "proptest",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "arb-cli"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-adb",
  "arb-core",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "arb-core"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "proptest",
  "serde",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "arb-media"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-core",
  "arb-os",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "arb-os"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-core",
  "libc",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "arb-storage"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-core",
  "arb-os",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "arb-tray"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-core",
  "arb-os",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "arbd"
-version = "1.0.0"
+version = "1.1.0-dev"
 dependencies = [
  "arb-adb",
  "arb-core",
