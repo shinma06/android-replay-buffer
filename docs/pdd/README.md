@@ -33,18 +33,18 @@ cargo test -p arb-verified --locked                           # Verus なしの�
 
 ## 反則封鎖
 
-`verus --no-cheating` は `admit` / `assume` / `external_body` / `assume_specification` などを止めますが、次は止めません。`pdd-check.py` がコメントと文字列を除いたトークン列で検査し、`verifier :: external` のような空白での偽装も検出します。
+`verus --no-cheating` は `admit` / `assume` / `external_body` / `assume_specification` などを止めますが、次は止めません。`pdd-check.py` がコメントと文字列を除いたトークン列（`r#` 生識別子も正規化）で検査し、`verifier :: external` や `verifier::r#external` のような偽装も検出します。
 
 | 抜け道 | 規則 |
 | --- | --- |
 | `#[verifier::external]`（検証を黙ってスキップ） | `AC-EXTERNAL` |
-| `#[verifier::exec_allows_no_decreases_clause]`（停止しないループ） | `AC-CHEAT` |
-| `verus!` の外の `fn` / `impl` / `struct` / `enum` / `trait` / `const` / `static` / `type` / マクロ（外側は `#![...]`、`mod`、`use`、`#[cfg(test)] mod tests` だけ許す） | `AC-OUTSIDE` |
-| `cfg(verus_keep_ghost)` / `cfg(not(verus_keep_ghost))` / `cfg(verus_only)`（Cargo と Verus で別のコードになる）。許すのは `use vstd::prelude…;` への付与と `#![cfg_attr(verus_keep_ghost, allow(missing_docs))]` のみ | `AC-CFG` |
-| `external_type_specification` / `external_trait_specification` / `inline_air_stmt` | `AC-CHEAT` |
-| `unsafe`、`lib.rs` に `#![forbid(unsafe_code)]` がない | `AC-UNSAFE` |
+| `#[verifier::exec_allows_no_decreases_clause]`（停止しないループ）、`macro_rules!`（`verus!` の後に展開され未検証になる）、`axiom fn`、`#[verus::internal(...)]` | `AC-CHEAT` |
+| `verus!` の外の `fn` / `impl` / `struct` / `enum` / `trait` / `const` / `static` / `type` / マクロ、`as verus` の別名（外側は `#![...]`、`mod`、`use`、モジュール直下の `#[cfg(test)] mod tests` だけ許す） | `AC-OUTSIDE` |
+| `cfg(...)` / `cfg_attr(...)` / `cfg!(...)` による Cargo と Verus・ビルド構成の分岐（`verus_keep_ghost`、`verus_only`、`debug_assertions`、OS 分岐、`verus!` 内の `#[cfg(test)]` 等）。許すのは `use vstd::prelude::verus;` / `use vstd::prelude::*;` の 2 行、`#![cfg_attr(verus_keep_ghost, allow(missing_docs))]`、`#![cfg_attr(not(test), deny|forbid|warn(...))]` のみ | `AC-CFG` |
+| `external_type_specification` / `external_trait_specification` / `external_trait_extension` / `inline_air_stmt` | `AC-CHEAT` |
+| `unsafe`、`lib.rs` 先頭に `#![forbid(unsafe_code)]` がない | `AC-UNSAFE` |
 | `admit` / `assume` / `assume_specification` / `external_body` / `external_fn_specification` / `verifier_skip`（深層防御） | `AC-CHEAT` |
-| `#[path = …]`、`include!`、`build.rs`（走査外のコードを取り込める） | `AC-PATH` |
+| `#[path = …]`（`cfg_attr` 経由を含む）、`include!` / `use ...::include`、`build.rs`（走査外のコードを取り込める） | `AC-PATH` |
 
 さらに `--verify` は検証済み件数が `docs/pdd/pdd-kit.json` の `min_verified` 以上であることを求めます。`external` で関数が黙って消えると件数が減るので、二重の備えになります。
 

@@ -10,6 +10,8 @@ on:
   pull_request:
     branches: [main, develop]
     paths:
+      - 'core/Cargo.toml'
+      - 'core/Cargo.lock'
       - 'core/crates/arb-verified/**'
       - 'core/scripts/pdd-*'
       - 'core/scripts/verus-toolchain.json'
@@ -18,6 +20,8 @@ on:
   push:
     branches: [main, develop]
     paths:
+      - 'core/Cargo.toml'
+      - 'core/Cargo.lock'
       - 'core/crates/arb-verified/**'
       - 'core/scripts/pdd-*'
       - 'core/scripts/verus-toolchain.json'
@@ -50,7 +54,7 @@ jobs:
       - uses: actions/cache@v4.2.3
         with:
           path: ~/.cache/arb-verus
-          key: arb-verus-${{ runner.os }}-${{ hashFiles('core/scripts/verus-toolchain.json') }}
+          key: arb-verus-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('core/scripts/verus-toolchain.json') }}
       - name: Install the pinned minimal rustc (the default toolchain is untouched)
         run: |
           rustc_version="$(python3 -I -c 'import json; print(json.load(open("core/scripts/verus-toolchain.json"))["rustc_version"])')"

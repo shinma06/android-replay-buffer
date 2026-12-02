@@ -60,32 +60,49 @@ sha256_of() {
 if [[ ! -x "${VERUS_BIN}" ]]; then
     mkdir -p "${CACHE_ROOT}"
     ZIP="${CACHE_ROOT}/${ASSET_FILE}"
+    TMP_ZIP=""
+    TMP_UNPACK=""
+    cleanup() {
+        if [[ -n "${TMP_ZIP}" ]]; then rm -f "${TMP_ZIP}"; fi
+        if [[ -n "${TMP_UNPACK}" ]]; then rm -rf "${TMP_UNPACK}"; fi
+    }
+    trap cleanup EXIT
+
     if [[ ! -f "${ZIP}" || "$(sha256_of "${ZIP}")" != "${ASSET_SHA}" ]]; then
+        TMP_ZIP="${ZIP}.part.$$"
         log "downloading ${ASSET_URL}"
-        curl --fail --silent --show-error --location --retry 3 --output "${ZIP}.part" "${ASSET_URL}"
-        mv "${ZIP}.part" "${ZIP}"
-    fi
-    ACTUAL_SHA="$(sha256_of "${ZIP}")"
-    if [[ "${ACTUAL_SHA}" != "${ASSET_SHA}" ]]; then
-        rm -f "${ZIP}"
-        die "SHA-256 mismatch for ${ASSET_FILE}: expected ${ASSET_SHA}, got ${ACTUAL_SHA}"
+        curl --fail --silent --show-error --location --retry 3 --output "${TMP_ZIP}" "${ASSET_URL}"
+        ACTUAL_SHA="$(sha256_of "${TMP_ZIP}")"
+        if [[ "${ACTUAL_SHA}" != "${ASSET_SHA}" ]]; then
+            die "SHA-256 mismatch for ${ASSET_FILE}: expected ${ASSET_SHA}, got ${ACTUAL_SHA}"
+        fi
+        mv -f "${TMP_ZIP}" "${ZIP}"
+        TMP_ZIP=""
+    else
+        ACTUAL_SHA="$(sha256_of "${ZIP}")"
+        if [[ "${ACTUAL_SHA}" != "${ASSET_SHA}" ]]; then
+            rm -f "${ZIP}"
+            die "SHA-256 mismatch for cached ${ASSET_FILE}: expected ${ASSET_SHA}, got ${ACTUAL_SHA}"
+        fi
     fi
     log "SHA-256 verified (${ASSET_SHA})"
-    rm -rf "${UNPACK_DIR}.tmp"
-    mkdir -p "${UNPACK_DIR}.tmp"
+
+    TMP_UNPACK="$(mktemp -d "${CACHE_ROOT}/.unpack.XXXXXX")"
     if command -v unzip >/dev/null 2>&1; then
-        unzip -q -o "${ZIP}" -d "${UNPACK_DIR}.tmp"
+        unzip -q -o "${ZIP}" -d "${TMP_UNPACK}"
     else
-        python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${ZIP}" "${UNPACK_DIR}.tmp"
+        python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "${ZIP}" "${TMP_UNPACK}"
     fi
+    chmod +x "${TMP_UNPACK}/verus-${HOST_KEY}/"* 2>/dev/null || true
+    [[ -x "${TMP_UNPACK}/verus-${HOST_KEY}/${EXE}" ]] || die "unpacked archive has no verus-${HOST_KEY}/${EXE}"
     rm -rf "${UNPACK_DIR}"
-    mv "${UNPACK_DIR}.tmp" "${UNPACK_DIR}"
-    chmod +x "${UNPACK_DIR}/verus-${HOST_KEY}/"* 2>/dev/null || true
+    mv "${TMP_UNPACK}" "${UNPACK_DIR}"
+    TMP_UNPACK=""
     [[ -x "${VERUS_BIN}" ]] || die "unpacked archive has no ${VERUS_BIN}"
 fi
 
 TOOLCHAIN="${RUSTC_VERSION}-${RUST_TARGET}"
-if ! rustup toolchain list | cut -d' ' -f1 | grep -qx "${TOOLCHAIN}"; then
+if ! rustup toolchain list | cut -d' ' -f1 | grep -Fqx "${TOOLCHAIN}"; then
     log "installing rustup toolchain ${TOOLCHAIN} (minimal; default toolchain untouched)"
     rustup toolchain install "${TOOLCHAIN}" --profile minimal --no-self-update >&2
 fi

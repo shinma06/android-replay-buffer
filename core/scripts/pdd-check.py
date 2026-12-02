@@ -196,10 +196,11 @@ _OPEN = {"(": ")", "[": "]", "{": "}"}
 _CLOSE = {")", "]", "}"}
 
 
-def match_close(toks: list[Tok], i: int) -> int:
-    """Index of the bracket closing the one at `i` (the last token if the source is unbalanced)."""
+def match_close(toks: list[Tok], i: int, hi: int | None = None) -> int:
+    """Index of the bracket closing the one at `i` within `toks[:hi]` (or `hi - 1` if unbalanced)."""
+    limit = len(toks) if hi is None else hi
     depth = 0
-    for j in range(i, len(toks)):
+    for j in range(i, limit):
         if toks[j].kind == "punct":
             if toks[j].text in _OPEN:
                 depth += 1
@@ -207,43 +208,59 @@ def match_close(toks: list[Tok], i: int) -> int:
                 depth -= 1
                 if depth == 0:
                     return j
-    return len(toks) - 1
+    return max(i, limit - 1)
 
 
-def item_end(toks: list[Tok], i: int) -> int:
-    """Index just past the item starting at `i`: the first `;` or balanced `{...}` at depth 0."""
+def item_end(toks: list[Tok], i: int, hi: int | None = None) -> int:
+    """Index just past the item starting at `i` within `toks[:hi]`: the first `;` or balanced
+    `{...}` at depth 0. Never walks past an enclosing closing delimiter."""
+    limit = len(toks) if hi is None else hi
     depth = 0
-    for j in range(i, len(toks)):
+    for j in range(i, limit):
         t = toks[j]
         if t.kind != "punct":
             continue
         if t.text == "{" and depth == 0:
-            end = match_close(toks, j)
-            return end + 2 if end + 1 < len(toks) and toks[end + 1].text == ";" else end + 1
+            end = match_close(toks, j, limit)
+            return end + 2 if end + 1 < limit and toks[end + 1].text == ";" else end + 1
         if t.text in "([{":
             depth += 1
         elif t.text in ")]}":
+            if depth == 0:
+                return j
             depth -= 1
         elif t.text == ";" and depth == 0:
             return j + 1
-    return len(toks)
+    return limit
 
 
-def attr_span(toks: list[Tok], i: int) -> tuple[int, int, bool] | None:
-    """If an attribute starts at `i`, returns (index of `[`, index of closing `]`, is_inner)."""
-    if toks[i].text != "#":
+def attr_span(toks: list[Tok], i: int, hi: int | None = None) -> tuple[int, int, bool] | None:
+    """If an attribute starts at `i` within `toks[:hi]`, returns (index of `[`, index of `]`, is_inner)."""
+    limit = len(toks) if hi is None else hi
+    if i >= limit or toks[i].text != "#":
         return None
     j = i + 1
-    inner = j < len(toks) and toks[j].text == "!"
+    inner = j < limit and toks[j].text == "!"
     if inner:
         j += 1
-    if j < len(toks) and toks[j].text == "[":
-        return j, match_close(toks, j), inner
+    if j < limit and toks[j].text == "[":
+        return j, match_close(toks, j, limit), inner
     return None
 
 
 def texts(toks: list[Tok]) -> list[str]:
     return [t.text for t in toks]
+
+
+def norm_ident(tok: Tok) -> str:
+    """Identifier text with any leading `r#` raw-identifier prefix stripped."""
+    if tok.kind == "ident" and tok.text.startswith("r#"):
+        return tok.text[2:]
+    return tok.text
+
+
+def norm_texts(toks: list[Tok]) -> list[str]:
+    return [norm_ident(t) for t in toks]
 
 
 # --------------------------------------------------------------------------------------------
@@ -273,6 +290,7 @@ BANNED_IDENTS = {
     "external_fn_specification": "external_fn_specification trusts an external function",
     "external_type_specification": "external_type_specification trusts an external type",
     "external_trait_specification": "external_trait_specification trusts an external trait",
+    "external_trait_extension": "external_trait_extension extends an external trait without full verification",
     "verifier_skip": "verifier_skip skips verification",
     "exec_allows_no_decreases_clause": "exec_allows_no_decreases_clause allows non-terminating loops",
     "unsafe": "unsafe is forbidden in verified kernels",
@@ -280,34 +298,93 @@ BANNED_IDENTS = {
 # `external` alone is a common word; it is only a bypass as a verifier attribute.
 VERIFIER_ATTR_BANNED = {"external"}
 VERUS_CFG_IDENT = re.compile(r"verus_keep_ghost\w*|verus_only")
+INCLUDE_MACROS = {"include", "include_str", "include_bytes"}
+ALLOWED_LINT_ATTRS = {"deny", "forbid", "warn"}
 
-_STAGE1 = ("cfg", "(", "test", ")")
+_CFG_TEST_BODY = ["cfg", "(", "test", ")"]
 
 
-def strip_test_items(toks: list[Tok]) -> tuple[list[Tok], list[str]]:
-    """Removes items gated by exactly `#[cfg(test)]` (brace-balanced). Verus and a plain
-    `cargo build` both drop them. Returns (tokens, names of `#[cfg(test)] mod name;` files)."""
-    out: list[Tok] = []
-    test_mods: list[str] = []
-    i = 0
-    while i < len(toks):
-        span = attr_span(toks, i)
-        if span and not span[2] and texts(toks[span[0] + 1 : span[1]]) == list(_STAGE1):
-            j = span[1] + 1
-            while (nxt := attr_span(toks, j)) is not None:
-                j = nxt[1] + 1
-            end = item_end(toks, j)
-            body = toks[j:end]
-            k = 0
-            if body and body[0].text == "pub":
-                k = match_close(body, 1) + 1 if len(body) > 1 and body[1].text == "(" else 1
-            if len(body) > k + 2 and body[k].text == "mod" and body[k + 2].text == ";":
-                test_mods.append(body[k + 1].text)
+def _skip_vis(toks: list[Tok], k: int, hi: int) -> int:
+    if k < hi and toks[k].text == "pub":
+        k += 1
+        if k < hi and toks[k].text == "(":
+            k = match_close(toks, k, hi) + 1
+    return k
+
+
+def _strip_module_items(
+    toks: list[Tok],
+    lo: int,
+    hi: int,
+    mod_prefix: tuple[str, ...],
+    out: list[Tok],
+    prod_mods: list[tuple[tuple[str, ...], str]],
+    test_mods: list[tuple[tuple[str, ...], str]],
+) -> None:
+    """Strips items gated by exact `#[cfg(test)]` ONLY at module-item level (never inside
+    `verus! { ... }` or expressions/structs/match arms), and records external `mod name;`
+    declarations with their exact inline module path."""
+    i = lo
+    while i < hi:
+        span = attr_span(toks, i, hi)
+        if span and span[2]:
+            # Inner attribute belongs to the enclosing module; keep verbatim.
+            out.extend(toks[i : span[1] + 1])
+            i = span[1] + 1
+            continue
+        attrs: list[tuple[int, int]] = []
+        j = i
+        while (aspan := attr_span(toks, j, hi)) is not None and not aspan[2]:
+            attrs.append((aspan[0], aspan[1]))
+            j = aspan[1] + 1
+        if j >= hi:
+            out.extend(toks[i:hi])
+            break
+        end = item_end(toks, j, hi)
+        if end <= i:
+            out.append(toks[i])
+            i += 1
+            continue
+        is_cfg_test = any(texts(toks[lb + 1 : rb]) == _CFG_TEST_BODY for lb, rb in attrs)
+        k = _skip_vis(toks, j, end)
+        is_ext_mod = k + 2 < end and toks[k].text == "mod" and toks[k + 1].kind == "ident" and toks[k + 2].text == ";"
+        is_inline_mod = k + 2 < end and toks[k].text == "mod" and toks[k + 1].kind == "ident" and toks[k + 2].text == "{"
+        if is_cfg_test:
+            if is_ext_mod:
+                test_mods.append((mod_prefix, norm_ident(toks[k + 1])))
             i = end
             continue
-        out.append(toks[i])
-        i += 1
-    return out, test_mods
+        if is_inline_mod:
+            body_end = match_close(toks, k + 2, hi)
+            out.extend(toks[i : k + 3])
+            _strip_module_items(
+                toks,
+                k + 3,
+                body_end,
+                mod_prefix + (norm_ident(toks[k + 1]),),
+                out,
+                prod_mods,
+                test_mods,
+            )
+            out.extend(toks[body_end:end])
+            i = end
+            continue
+        if is_ext_mod:
+            prod_mods.append((mod_prefix, norm_ident(toks[k + 1])))
+        out.extend(toks[i:end])
+        i = end
+
+
+def strip_test_items(
+    toks: list[Tok],
+) -> tuple[list[Tok], list[tuple[tuple[str, ...], str]], list[tuple[tuple[str, ...], str]]]:
+    """Removes module-level items gated by exact `#[cfg(test)]`. Returns
+    `(stripped_tokens, prod_mods, test_mods)` where each mod entry is `(inline_mod_prefix, name)`."""
+    out: list[Tok] = []
+    prod_mods: list[tuple[tuple[str, ...], str]] = []
+    test_mods: list[tuple[tuple[str, ...], str]] = []
+    _strip_module_items(toks, 0, len(toks), (), out, prod_mods, test_mods)
+    return out, prod_mods, test_mods
 
 
 def _scan_items(toks: list[Tok], lo: int, hi: int, file: str, out: list[Violation]) -> None:
@@ -315,15 +392,11 @@ def _scan_items(toks: list[Tok], lo: int, hi: int, file: str, out: list[Violatio
     outside the verus! macro."""
     i = lo
     while i < hi:
-        span = attr_span(toks, i)
+        span = attr_span(toks, i, hi)
         if span:
             i = span[1] + 1
             continue
-        k = i
-        if toks[k].text == "pub":
-            k += 1
-            if k < hi and toks[k].text == "(":
-                k = match_close(toks, k) + 1
+        k = _skip_vis(toks, i, hi)
         kw = toks[k].text if k < hi else ""
         if kw == "use":
             depth = 0
@@ -335,11 +408,11 @@ def _scan_items(toks: list[Tok], lo: int, hi: int, file: str, out: list[Violatio
         elif kw == "mod" and k + 2 < hi and toks[k + 2].text == ";":
             i = k + 3
         elif kw == "mod" and k + 2 < hi and toks[k + 2].text == "{":
-            end = match_close(toks, k + 2)
+            end = match_close(toks, k + 2, hi)
             _scan_items(toks, k + 3, end, file, out)
             i = end + 1
         elif kw == "verus" and k + 2 < hi and toks[k + 1].text == "!" and toks[k + 2].text == "{":
-            i = match_close(toks, k + 2) + 1
+            i = match_close(toks, k + 2, hi) + 1
             if i < hi and toks[i].text == ";":
                 i += 1
         else:
@@ -348,100 +421,254 @@ def _scan_items(toks: list[Tok], lo: int, hi: int, file: str, out: list[Violatio
                 what = kw
             out.append(Violation("AC-OUTSIDE", file, toks[i].line,
                                  f"`{what}` item outside verus! {{ ... }}: Verus does not verify it"))
-            i = item_end(toks, i)
+            nxt = item_end(toks, i, hi)
+            i = nxt if nxt > i else i + 1
+
+
+def _is_allowed_not_test_lint_cfg_attr(body_toks: list[Tok]) -> bool:
+    """True iff `body_toks` is strictly `cfg_attr(not(test), deny|forbid|warn(<lints>))`
+    with no extra comma-separated attributes."""
+    raw = texts(body_toks)
+    if len(raw) < 11:
+        return False
+    if raw[:7] != ["cfg_attr", "(", "not", "(", "test", ")", ","]:
+        return False
+    if raw[7] not in ALLOWED_LINT_ATTRS or raw[8] != "(" or raw[-1] != ")":
+        return False
+    if match_close(body_toks, 8, len(body_toks)) != len(body_toks) - 2:
+        return False
+    inner = body_toks[9:-2]
+    return bool(inner) and all(
+        (t.kind == "ident" and not t.text.startswith("r#")) or t.text in {"::", ","}
+        for t in inner
+    )
 
 
 def _scan_cfg(toks: list[Tok], file: str, out: list[Violation]) -> None:
-    """`verus_keep_ghost` / `verus_only` may appear only on `use vstd::prelude::...;` imports and
-    in `#![cfg_attr(verus_keep_ghost, allow(missing_docs))]`; anywhere else Cargo and Verus would
-    compile different code."""
+    """Only an exact allowlist of `cfg` / `cfg_attr` attributes may appear in non-test kernel code:
+      - `#[cfg(not(verus_keep_ghost))] use vstd::prelude::verus;`
+      - `#[cfg(verus_keep_ghost)] use vstd::prelude::*;`
+      - `#![cfg_attr(verus_keep_ghost, allow(missing_docs))]`
+      - `#![cfg_attr(not(test), deny|forbid|warn(...))]`
+    Any other `cfg(...)`, `cfg_attr(...)`, `cfg!(...)`, or `verus_keep_ghost` / `verus_only`
+    could cause Cargo (debug/release/OS/feature) and Verus to compile different code."""
     allowed: set[int] = set()
     i = 0
     while i < len(toks):
         span = attr_span(toks, i)
         if span:
-            body = texts(toks[span[0] + 1 : span[1]])
-            exact_cfg = body in (
-                ["cfg", "(", "verus_keep_ghost", ")"],
-                ["cfg", "(", "not", "(", "verus_keep_ghost", ")", ")"],
-            )
-            nxt = toks[span[1] + 1 : span[1] + 6]
-            if not span[2] and exact_cfg and texts(nxt[:4]) == ["use", "vstd", "::", "prelude"]:
+            body_toks = toks[span[0] + 1 : span[1]]
+            raw_body = texts(body_toks)
+            norm_body = norm_texts(body_toks)
+            nxt = texts(toks[span[1] + 1 : span[1] + 8])
+            if (
+                not span[2]
+                and raw_body == ["cfg", "(", "not", "(", "verus_keep_ghost", ")", ")"]
+                and nxt == ["use", "vstd", "::", "prelude", "::", "verus", ";"]
+            ):
                 allowed.update(range(i, span[1] + 1))
-            elif span[2] and body == ["cfg_attr", "(", "verus_keep_ghost", ",", "allow", "(", "missing_docs", ")", ")"]:
+            elif (
+                not span[2]
+                and raw_body == ["cfg", "(", "verus_keep_ghost", ")"]
+                and nxt == ["use", "vstd", "::", "prelude", "::", "*", ";"]
+            ):
                 allowed.update(range(i, span[1] + 1))
+            elif span[2] and raw_body == ["cfg_attr", "(", "verus_keep_ghost", ",", "allow", "(", "missing_docs", ")", ")"]:
+                allowed.update(range(i, span[1] + 1))
+            elif span[2] and _is_allowed_not_test_lint_cfg_attr(body_toks):
+                allowed.update(range(i, span[1] + 1))
+            else:
+                for b in body_toks:
+                    bn = norm_ident(b)
+                    if b.kind == "ident" and bn in {"cfg", "cfg_attr"}:
+                        out.append(Violation(
+                            "AC-CFG",
+                            file,
+                            b.line,
+                            f"`{b.text}` attribute is not in the verified-kernel allowlist: "
+                            "Cargo and Verus must compile identical code",
+                        ))
+                        break
             i = span[1] + 1
         else:
             i += 1
     for j, t in enumerate(toks):
-        if t.kind == "ident" and VERUS_CFG_IDENT.fullmatch(t.text) and j not in allowed:
-            out.append(Violation("AC-CFG", file, t.line,
-                                 f"`{t.text}` outside a `use vstd::prelude` import or the missing_docs cfg_attr: "
-                                 "Cargo and Verus would compile different code"))
+        if j in allowed or t.kind != "ident":
+            continue
+        tn = norm_ident(t)
+        if VERUS_CFG_IDENT.fullmatch(tn):
+            out.append(Violation(
+                "AC-CFG",
+                file,
+                t.line,
+                f"`{t.text}` outside an allowlisted `use vstd::prelude` import or `missing_docs` cfg_attr: "
+                "Cargo and Verus would compile different code",
+            ))
+        elif tn == "cfg" and j + 1 < len(toks) and toks[j + 1].text == "!":
+            out.append(Violation(
+                "AC-CFG",
+                file,
+                t.line,
+                f"`{t.text}!` conditional compilation macro is forbidden in verified kernels",
+            ))
 
 
 def _scan_idents(toks: list[Tok], file: str, out: list[Violation]) -> None:
-    for t in toks:
-        if t.kind == "ident" and t.text in BANNED_IDENTS:
-            rule = "AC-UNSAFE" if t.text == "unsafe" else "AC-CHEAT"
-            out.append(Violation(rule, file, t.line, f"`{t.text}`: {BANNED_IDENTS[t.text]}"))
+    for j, t in enumerate(toks):
+        if t.kind != "ident":
+            continue
+        tn = norm_ident(t)
+        if tn in BANNED_IDENTS:
+            rule = "AC-UNSAFE" if tn == "unsafe" else "AC-CHEAT"
+            out.append(Violation(rule, file, t.line, f"`{t.text}`: {BANNED_IDENTS[tn]}"))
+        if tn == "macro_rules" and j + 1 < len(toks) and toks[j + 1].text == "!":
+            out.append(Violation(
+                "AC-CHEAT",
+                file,
+                t.line,
+                "`macro_rules!` expands after `verus!` so generated items are not verified",
+            ))
+        if tn == "axiom" and j + 1 < len(toks) and toks[j + 1].text == "fn":
+            out.append(Violation("AC-CHEAT", file, t.line, "`axiom fn` introduces an unproved assumption"))
+        if tn in INCLUDE_MACROS and j + 1 < len(toks) and toks[j + 1].text == "!":
+            out.append(Violation("AC-PATH", file, t.line, f"`{t.text}!` can include unscanned files"))
+        if t.text == "use":
+            depth = 0
+            k = j + 1
+            while k < len(toks) and not (toks[k].text == ";" and depth == 0):
+                tk = toks[k]
+                if tk.kind == "punct":
+                    if tk.text in "([{":
+                        depth += 1
+                    elif tk.text in ")]}":
+                        if depth == 0:
+                            break
+                        depth -= 1
+                elif tk.kind == "ident":
+                    tkn = norm_ident(tk)
+                    if tkn in INCLUDE_MACROS:
+                        out.append(Violation("AC-PATH", file, tk.line, f"importing `{tk.text}` can include unscanned files"))
+                    elif tk.text == "as" and k + 1 < len(toks) and norm_ident(toks[k + 1]) == "verus":
+                        out.append(Violation(
+                            "AC-OUTSIDE",
+                            file,
+                            toks[k + 1].line,
+                            "aliasing an item as `verus` can shadow `vstd::prelude::verus!`",
+                        ))
+                k += 1
     for j, t in enumerate(toks):
         span = attr_span(toks, j)
         if not span:
             continue
         body = toks[span[0] + 1 : span[1]]
-        names = texts(body)
+        names = norm_texts(body)
         if "verifier" in names:
             for b in body:
-                if b.kind == "ident" and b.text in VERIFIER_ATTR_BANNED:
+                if b.kind == "ident" and norm_ident(b) in VERIFIER_ATTR_BANNED:
                     out.append(Violation("AC-EXTERNAL", file, b.line,
                                          f"`verifier::{b.text}` silently skips verification of the item"))
-        if names[:1] == ["path"] and names[1:2] == ["="]:
-            out.append(Violation("AC-PATH", file, t.line, "`#[path = ...]` can include unscanned files"))
-    for j, t in enumerate(toks[:-1]):
-        if t.kind == "ident" and t.text in {"include", "include_str", "include_bytes"} and toks[j + 1].text == "!":
-            out.append(Violation("AC-PATH", file, t.line, f"`{t.text}!` can include unscanned files"))
+        if "verus" in names and "internal" in names:
+            out.append(Violation("AC-CHEAT", file, t.line, "`verus::internal` attributes bypass verification"))
+        if any(names[k] == "path" and names[k + 1] == "=" for k in range(len(names) - 1)):
+            out.append(Violation("AC-PATH", file, t.line, "`path = ...` attribute can include unscanned files"))
+
+
+def _has_root_inner_attr(toks: list[Tok], want: list[str]) -> bool:
+    """True iff the top-level inner attributes of a file contain exact `want`."""
+    i = 0
+    while i < len(toks):
+        span = attr_span(toks, i)
+        if span and span[2]:
+            if texts(toks[span[0] + 1 : span[1]]) == want:
+                return True
+            i = span[1] + 1
+            continue
+        break
+    return False
 
 
 def has_forbid_unsafe(toks: list[Tok]) -> bool:
-    want = ["#", "!", "[", "forbid", "(", "unsafe_code", ")", "]"]
-    names = texts(toks)
-    return any(names[i : i + len(want)] == want for i in range(len(names)))
+    return _has_root_inner_attr(toks, ["forbid", "(", "unsafe_code", ")"])
 
 
-def scan_file(file: str, src: str, is_root: bool) -> tuple[list[Violation], list[str]]:
+def _scan_file_detail(
+    file: str,
+    src: str,
+    is_root: bool,
+) -> tuple[list[Violation], list[tuple[tuple[str, ...], str]], list[tuple[tuple[str, ...], str]]]:
     toks = tokenize(src)
-    stripped, test_mods = strip_test_items(toks)
+    stripped, prod_mods, test_mods = strip_test_items(toks)
     out: list[Violation] = []
-    if texts(toks[:7]) == ["#", "!", "[", "cfg", "(", "test", ")"]:
-        return out, test_mods  # the whole module is test-only
+    if not is_root and _has_root_inner_attr(toks, _CFG_TEST_BODY):
+        return out, [], test_mods + prod_mods  # non-root module is wholly test-only
     if is_root and not has_forbid_unsafe(stripped):
         out.append(Violation("AC-UNSAFE", file, 1, "crate root lacks `#![forbid(unsafe_code)]`"))
     _scan_idents(stripped, file, out)
     _scan_cfg(stripped, file, out)
     _scan_items(stripped, 0, len(stripped), file, out)
-    return out, test_mods
+    return out, prod_mods, test_mods
+
+
+def scan_file(file: str, src: str, is_root: bool) -> tuple[list[Violation], list[str]]:
+    out, _, test_mods = _scan_file_detail(file, src, is_root)
+    return out, [name for _, name in test_mods]
+
+
+def _mod_candidates(rel: str, mod_prefix: tuple[str, ...], name: str) -> tuple[str, str]:
+    parent = Path(rel).parent
+    stem = Path(rel).stem
+    base = parent if stem in {"lib", "main", "mod"} else parent / stem
+    if mod_prefix:
+        base = base.joinpath(*mod_prefix)
+    return (base / f"{name}.rs").as_posix(), (base / name / "mod.rs").as_posix()
 
 
 def scan_sources(sources: dict[str, str]) -> list[Violation]:
     """Scans a crate given as {path relative to src/: source}. `lib.rs` is the crate root.
-    Files that only `#[cfg(test)] mod x;` pulls in are skipped."""
-    test_only: set[str] = set()
-    for rel, src in sorted(sources.items()):
-        parent = Path(rel).parent
-        stem = Path(rel).stem
-        base = parent if stem in {"lib", "main", "mod"} else parent / stem
-        _, test_mods = scan_file(rel, src, rel == "lib.rs")
-        for name in test_mods:
-            test_only.update({(base / f"{name}.rs").as_posix(), (base / name / "mod.rs").as_posix()})
-    violations: list[Violation] = []
+    Only files reached exclusively via `#[cfg(test)] mod x;` from `lib.rs` are skipped; orphan
+    files or inline test submodules can never exempt a production module."""
     if "lib.rs" not in sources:
         return [Violation("AC-UNSAFE", "lib.rs", 1, "crate root lib.rs not found")]
+
+    parsed: dict[str, tuple[list[Violation], list[tuple[tuple[str, ...], str]], list[tuple[tuple[str, ...], str]]]] = {}
     for rel, src in sorted(sources.items()):
+        parsed[rel] = _scan_file_detail(rel, src, rel == "lib.rs")
+
+    prod_paths: set[str] = {"lib.rs"}
+    test_only: set[str] = set()
+    queue: list[str] = ["lib.rs"]
+    while queue:
+        rel = queue.pop(0)
+        _, prod_mods, test_mods = parsed[rel]
+        for mod_prefix, name in prod_mods:
+            for cand in _mod_candidates(rel, mod_prefix, name):
+                if cand not in prod_paths:
+                    prod_paths.add(cand)
+                    if cand in sources:
+                        queue.append(cand)
+        for mod_prefix, name in test_mods:
+            for cand in _mod_candidates(rel, mod_prefix, name):
+                test_only.add(cand)
+
+    test_only -= prod_paths
+    test_queue = [p for p in sorted(test_only) if p in sources]
+    seen_test = set(test_queue)
+    while test_queue:
+        rel = test_queue.pop(0)
+        _, prod_mods, test_mods = parsed[rel]
+        for mod_prefix, name in prod_mods + test_mods:
+            for cand in _mod_candidates(rel, mod_prefix, name):
+                if cand not in prod_paths and cand not in seen_test:
+                    test_only.add(cand)
+                    if cand in sources:
+                        seen_test.add(cand)
+                        test_queue.append(cand)
+
+    violations: list[Violation] = []
+    for rel in sorted(sources):
         if Path(rel).as_posix() in test_only:
             continue
-        found, _ = scan_file(rel, src, rel == "lib.rs")
-        violations.extend(found)
+        violations.extend(parsed[rel][0])
     return violations
 
 
@@ -463,7 +690,7 @@ def check_anticheat(cfg: Config) -> list[Violation]:
 
 
 def cargo_vstd_pin(cargo_toml: str) -> str | None:
-    """The `X` of `vstd = "=X"` (or `vstd = { version = "=X" ... }`) in [dependencies]."""
+    """The `X` of `vstd = "=X"` (or `vstd = { version = "=X" ... }` without path/git) in [dependencies]."""
     section = ""
     for raw in cargo_toml.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -471,16 +698,22 @@ def cargo_vstd_pin(cargo_toml: str) -> str | None:
             section = line
             continue
         if section == "[dependencies]":
-            m = re.fullmatch(r'vstd\s*=\s*"=([^"]+)"', line) or re.fullmatch(
-                r'vstd\s*=\s*\{.*version\s*=\s*"=([^"]+)".*\}', line)
+            m = re.fullmatch(r'vstd\s*=\s*"=([^"]+)"', line)
             if m:
                 return m.group(1)
+            m = re.fullmatch(r'vstd\s*=\s*\{(.*)\}', line)
+            if m:
+                inner = m.group(1)
+                if re.search(r'\b(?:path|git)\s*=', inner):
+                    return None
+                vm = re.search(r'\bversion\s*=\s*"=([^"]+)"', inner)
+                if vm:
+                    return vm.group(1)
     return None
 
 
-def lockfile_version(lock: str, package: str) -> str | None:
-    m = re.search(rf'\[\[package\]\]\nname = "{re.escape(package)}"\nversion = "([^"]+)"', lock)
-    return m.group(1) if m else None
+def lockfile_versions(lock: str, package: str) -> list[str]:
+    return re.findall(rf'\[\[package\]\]\nname = "{re.escape(package)}"\nversion = "([^"]+)"', lock)
 
 
 def check_lockstep(cargo_toml: str, lock: str, manifest: dict) -> list[str]:
@@ -488,12 +721,12 @@ def check_lockstep(cargo_toml: str, lock: str, manifest: dict) -> list[str]:
     want = manifest["vstd_version"]
     pin = cargo_vstd_pin(cargo_toml)
     if pin is None:
-        errors.append('kernel Cargo.toml has no `vstd = "=<version>"` exact pin in [dependencies]')
+        errors.append('kernel Cargo.toml has no registry `vstd = "=<version>"` exact pin in [dependencies]')
     elif pin != want:
         errors.append(f"kernel Cargo.toml pins vstd =={pin}, toolchain manifest says {want}")
-    locked = lockfile_version(lock, "vstd")
-    if locked != want:
-        errors.append(f"Cargo.lock locks vstd {locked}, toolchain manifest says {want}")
+    locked = lockfile_versions(lock, "vstd")
+    if locked != [want]:
+        errors.append(f"Cargo.lock locks vstd {locked or None}, toolchain manifest says {want}")
     return errors
 
 
@@ -983,25 +1216,78 @@ class AntiCheatTests(unittest.TestCase):
         self.assertEqual(_rules(_outside('#[cfg(test)]\nmod tests { fn f() { let _ = "}"; let _ = \'}\'; } fn g() { unsafe {} } }')), set())
         self.assertIn("AC-OUTSIDE", _rules(_outside('#[cfg(test)]\nmod tests { fn f() { let _ = "}"; } }\npub fn leak() {}')))
         self.assertEqual(_rules(_outside("#[cfg(test)]\n#[allow(dead_code)]\nmod tests { fn f() {} }")), set())
+        self.assertEqual(_rules(_outside("#[allow(dead_code)]\n#[cfg(test)]\nmod tests { fn f() {} }")), set())
+
+    def test_nested_cfg_test_cannot_swallow_following_code(self) -> None:
+        for snippet in (
+            "pub struct S { #[cfg(test)] _t: u8, pub x: u64 }\n#[verifier::external]\npub fn evil() {}",
+            "pub fn f(x: u64) -> u64 { match x { #[cfg(test)] 0 => 1, _ => 2 } }\n#[verifier::external]\npub fn evil() {}",
+            "pub fn f(x: u64) -> u64 { let a = [#[cfg(test)] 1u64, x]; a[0] }\n#[verifier::external]\npub fn evil() {}",
+        ):
+            with self.subTest(snippet[:32]):
+                rules = _rules(_with_item(snippet))
+                self.assertIn("AC-EXTERNAL", rules)
+                self.assertIn("AC-CFG", rules)
 
     def test_non_exact_cfg_test_is_not_exempt(self) -> None:
         self.assertIn("AC-OUTSIDE", _rules(_outside("#[cfg(any(test, feature = \"x\"))]\nfn f() {}")))
 
-    def test_cfg_test_mod_file_is_skipped(self) -> None:
+    def test_cfg_test_mod_file_is_skipped_without_shadowing_prod_mods(self) -> None:
         sources = {"lib.rs": GOOD_LIB + "#[cfg(test)]\nmod tests;\n", "smoke.rs": GOOD_MOD,
-                   "tests.rs": "fn f() { unsafe {} }\n"}
+                   "tests.rs": "mod helper;\nfn f() { unsafe {} }\n", "tests/helper.rs": "fn h() { unsafe {} }\n"}
         self.assertEqual(scan_sources(sources), [])
         self.assertIn("AC-UNSAFE", _rules({**sources, "lib.rs": GOOD_LIB + "mod tests;\n"}))
 
+        # Inline `mod wrapper { #[cfg(test)] mod evil; }` must NEVER exempt top-level `pub mod evil;`.
+        inline_shadow = {
+            "lib.rs": GOOD_LIB + "pub mod evil;\nmod wrapper { #[cfg(test)] mod evil; }\n",
+            "smoke.rs": GOOD_MOD,
+            "evil.rs": "pub fn unverified() {}\n",
+            "wrapper/evil.rs": "fn test_only() { unsafe {} }\n",
+        }
+        self.assertIn("AC-OUTSIDE", _rules(inline_shadow))
+
+        # Orphan `src/mod.rs` declaring `#[cfg(test)] mod evil;` must NEVER exempt `pub mod evil;`.
+        orphan_shadow = {
+            "lib.rs": GOOD_LIB + "pub mod evil;\n",
+            "smoke.rs": GOOD_MOD,
+            "mod.rs": "#[cfg(test)]\nmod evil;\n",
+            "evil.rs": "pub fn unverified() {}\n",
+        }
+        self.assertIn("AC-OUTSIDE", _rules(orphan_shadow))
+
+    def test_raw_identifier_obfuscation_is_caught(self) -> None:
+        self.assertIn("AC-EXTERNAL", _rules(_with_item("#[verifier::r#external]\npub fn f() {}")))
+        self.assertIn("AC-EXTERNAL", _rules(_with_item("#[r#verifier::external]\npub fn f() {}")))
+        self.assertIn("AC-EXTERNAL", _rules(_with_item("#[cfg_attr(all(), verifier::r#external)]\npub fn f() {}")))
+        self.assertIn("AC-CHEAT", _rules(_with_item("#[verifier::r#exec_allows_no_decreases_clause]\npub fn spin() { loop {} }")))
+        self.assertIn("AC-CHEAT", _rules(_with_item("pub proof fn p() { r#admit(); }")))
+        self.assertIn("AC-CFG", _rules(_with_item("#[cfg(r#verus_keep_ghost)]\npub fn f() {}")))
+        self.assertIn("AC-PATH", _rules(_with_item('pub fn f() -> u64 { r#include!("../evil.rs") }')))
+        self.assertIn("AC-PATH", _rules({"lib.rs": GOOD_LIB + '#[r#path = "../evil.rs"]\nmod x;\n', "smoke.rs": GOOD_MOD}))
+        self.assertIn("AC-EXTERNAL", _rules({"lib.rs": GOOD_LIB, "smoke.rs": "#![verifier::r#external]\n" + GOOD_MOD}))
+
+    def test_macro_rules_and_verus_alias_and_internal_attrs(self) -> None:
+        self.assertIn("AC-CHEAT", _rules(_with_item("macro_rules! make_fn { ($id:ident) => { pub fn $id() {} }; }")))
+        self.assertIn("AC-CHEAT", _rules(_with_item("#[verus::internal(external)]\npub fn f() {}")))
+        self.assertIn("AC-CHEAT", _rules(_with_item("pub axiom fn lie() ensures false;")))
+        self.assertIn("AC-OUTSIDE", _rules({"lib.rs": GOOD_LIB, "smoke.rs": "use core::stringify as verus;\nverus! {}\n"}))
+
     def test_cfg_divergence(self) -> None:
         for pred in ("verus_keep_ghost", "not(verus_keep_ghost)", "verus_only", "not(verus_only)",
-                     "all(verus_keep_ghost, unix)", "any(verus_only, test)"):
+                     "all(verus_keep_ghost, unix)", "any(verus_only, test)",
+                     "debug_assertions", "not(debug_assertions)", "unix", "windows"):
             for target in ("pub fn f() {}", "use other::thing;"):
                 with self.subTest(pred + target):
                     self.assertIn("AC-CFG", _rules(_outside(f"#[cfg({pred})]\n{target}")))
         self.assertIn("AC-CFG", _rules(_with_item("pub fn f() -> bool { cfg!(verus_keep_ghost) }")))
+        self.assertIn("AC-CFG", _rules(_with_item("pub fn f() -> bool { cfg!(debug_assertions) }")))
+        self.assertIn("AC-CFG", _rules(_with_item("#[cfg(debug_assertions)]\npub fn f() {}")))
         self.assertIn("AC-CFG", _rules({"lib.rs": GOOD_LIB + "#[cfg(verus_keep_ghost)]\nuse vstd::other::*;\n", "smoke.rs": GOOD_MOD}))
+        self.assertIn("AC-CFG", _rules({"lib.rs": GOOD_LIB + "#[cfg(not(verus_keep_ghost))]\nuse vstd::prelude::{verus, Seq};\n", "smoke.rs": GOOD_MOD}))
         self.assertIn("AC-CFG", _rules({"lib.rs": GOOD_LIB.replace("missing_docs", "dead_code"), "smoke.rs": GOOD_MOD}))
+        self.assertIn("AC-CFG", _rules({"lib.rs": GOOD_LIB.replace("deny(clippy::unwrap_used, clippy::expect_used)", "deny(clippy::unwrap_used), allow(warnings)"), "smoke.rs": GOOD_MOD}))
+        self.assertIn("AC-CFG", _rules({"lib.rs": "#![cfg(test)]\npub mod smoke;\n", "smoke.rs": GOOD_MOD}))
 
     def test_cfg_in_comments_and_strings_is_fine(self) -> None:
         self.assertEqual(_rules(_with_item('// cfg(verus_only)\npub open spec fn s() -> int { 1 } /* cfg(not(verus_keep_ghost)) */')), set())
@@ -1012,10 +1298,14 @@ class AntiCheatTests(unittest.TestCase):
         self.assertIn("AC-UNSAFE", _rules({"lib.rs": GOOD_LIB.replace("#![forbid(unsafe_code)]", ""), "smoke.rs": GOOD_MOD}))
         self.assertIn("AC-UNSAFE", _rules({"lib.rs": GOOD_LIB.replace("#![forbid(unsafe_code)]", "// #![forbid(unsafe_code)]"), "smoke.rs": GOOD_MOD}))
         self.assertIn("AC-UNSAFE", _rules({"lib.rs": GOOD_LIB.replace("#![forbid(unsafe_code)]", "#![deny(unsafe_code)]"), "smoke.rs": GOOD_MOD}))
+        self.assertIn("AC-UNSAFE", _rules({"lib.rs": "mod inner { #![forbid(unsafe_code)] }\npub mod smoke;\n", "smoke.rs": GOOD_MOD}))
 
     def test_path_and_include(self) -> None:
         self.assertIn("AC-PATH", _rules({"lib.rs": GOOD_LIB + '#[path = "../../x.rs"]\nmod x;\n', "smoke.rs": GOOD_MOD}))
+        self.assertIn("AC-PATH", _rules({"lib.rs": GOOD_LIB + '#[cfg_attr(all(), path = "../../x.rs")]\nmod x;\n', "smoke.rs": GOOD_MOD}))
         self.assertIn("AC-PATH", _rules(_outside('include!("x.rs");')))
+        self.assertIn("AC-PATH", _rules(_outside("use core::include as inc;")))
+        self.assertEqual(_rules(_with_item("pub fn ok(include: bool) -> bool { include }")), set())
 
     def test_missing_crate_root(self) -> None:
         self.assertTrue(scan_sources({"smoke.rs": GOOD_MOD}))
@@ -1038,9 +1328,11 @@ class LockstepTests(unittest.TestCase):
     def test_drift_and_loose_pins(self) -> None:
         self.assertTrue(check_lockstep('[dependencies]\nvstd = "=0.0.0-2026-11-22-0344"\n', self.lock, self.manifest))
         self.assertTrue(check_lockstep('[dependencies]\nvstd = "0.0.0-2026-11-29-0413"\n', self.lock, self.manifest))
+        self.assertTrue(check_lockstep('[dependencies]\nvstd = { version = "=0.0.0-2026-11-29-0413", path = "../fake" }\n', self.lock, self.manifest))
         self.assertTrue(check_lockstep('[dev-dependencies]\nvstd = "=0.0.0-2026-11-29-0413"\n', self.lock, self.manifest))
         toml = '[dependencies]\nvstd = "=0.0.0-2026-11-29-0413"\n'
         self.assertTrue(check_lockstep(toml, self.lock.replace("11-29-0413", "11-22-0344"), self.manifest))
+        self.assertTrue(check_lockstep(toml, self.lock + self.lock.replace("11-29-0413", "11-22-0344"), self.manifest))
 
     def test_version_parse(self) -> None:
         self.assertEqual(parse_verus_version("Verus\n  Version: 0.2026.11.29.f823b28\n  Profile: release\n"), "0.2026.11.29.f823b28")
