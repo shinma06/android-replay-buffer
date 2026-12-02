@@ -1,0 +1,68 @@
+name: PDD Verus
+
+# Verus kernel gate for `core/crates/arb-verified`: anti-cheat self-test, full verification with
+# `--no-cheating`, mutation non-vacuity (100% kill) and the PDD receipt. The required `ci.yml`
+# checks already run the Verus-free half (`pdd-check.py --self-test` / `--static-only` through
+# `core/scripts/verify.sh`); this workflow adds the verifier itself and is path-filtered, so it
+# never replaces them. The toolchain pin lives only in `core/scripts/verus-toolchain.json`.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'core/crates/arb-verified/**'
+      - 'core/scripts/pdd-*'
+      - 'core/scripts/verus-toolchain.json'
+      - 'docs/pdd/**'
+      - '.github/workflows/pdd-verus.yml'
+  push:
+    branches: [main, develop]
+    paths:
+      - 'core/crates/arb-verified/**'
+      - 'core/scripts/pdd-*'
+      - 'core/scripts/verus-toolchain.json'
+      - 'docs/pdd/**'
+      - '.github/workflows/pdd-verus.yml'
+
+concurrency:
+  group: pdd-verus-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  verus:
+    name: verus (arb-verified)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2.7.8
+        with:
+          workspaces: core
+      - uses: actions/cache@v4.2.3
+        with:
+          path: ~/.cache/arb-verus
+          key: arb-verus-${{ runner.os }}-${{ hashFiles('core/scripts/verus-toolchain.json') }}
+      - name: Install the pinned minimal rustc (the default toolchain is untouched)
+        run: |
+          rustc_version="$(python3 -I -c 'import json; print(json.load(open("core/scripts/verus-toolchain.json"))["rustc_version"])')"
+          rustup toolchain install "${rustc_version}" --profile minimal --no-self-update
+      - name: Install the pinned Verus release (SHA-256 verified)
+        run: echo "ARB_VERUS_BIN=$(core/scripts/pdd-install-verus.sh)" >> "$GITHUB_ENV"
+      - name: Anti-cheat self-test
+        run: python3 core/scripts/pdd-check.py --self-test
+      - name: Verify, mutation non-vacuity and receipt
+        run: python3 core/scripts/pdd-check.py --verify --mutations --receipt pdd-receipt.md
+      - name: PDD receipt
+        if: always() && hashFiles('pdd-receipt.md') != ''
+        run: cat pdd-receipt.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Plain cargo test (no Verus involved)
+        run: cargo test --manifest-path core/Cargo.toml -p arb-verified --locked
