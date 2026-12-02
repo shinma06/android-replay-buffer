@@ -10,8 +10,9 @@ use sha2::{Digest, Sha256};
 use crate::{CliError, RpcClient, auto_start_timeout, rpc, wait_for_daemon};
 
 fn is_retired_early(version: &Version) -> bool {
+    let pre = version.pre.as_str();
     (version.major, version.minor, version.patch) == (2, 0, 0)
-        && version.pre.as_str().starts_with("dev")
+        && (pre == "dev" || pre.starts_with("dev."))
 }
 
 fn should_replace(
@@ -36,6 +37,9 @@ fn should_replace(
     // The early channel used 2.0.0-dev before the first 1.0.0 release.
     if is_retired_early(&old) && local.major >= 1 && !is_retired_early(&local) {
         return true;
+    }
+    if is_retired_early(&local) && old.major >= 1 && !is_retired_early(&old) {
+        return false;
     }
     match local.cmp_precedence(&old) {
         std::cmp::Ordering::Equal => fingerprint.is_some_and(|(_, sha)| !sha.is_empty()),
@@ -165,12 +169,22 @@ mod tests {
             ("2.0.0-dev", "1.0.0", true),
             ("2.0.0-dev.6621fe2", "1.0.0", true),
             ("2.0.0-dev", "1.0.0-rc.1", true),
+            ("2.0.0-dev", "1.0.0-dev.abc1234", true),
             ("2.0.0-dev", "1.1.0-dev", true),
             ("2.0.0-dev", "1.2.0", true),
+            ("2.0.0-dev", "2.0.0-alpha.1", true),
             ("2.0.0-dev", "0.9.0", false),
             ("2.0.0-dev.10", "2.0.0-dev.2", false),
             ("2.0.0", "1.0.0", false),
             ("2.0.0-rc.1", "1.0.0", false),
+            ("2.0.0-devfoo", "1.0.0", false),
+            ("1.0.0", "2.0.0-dev", false),
+            ("1.0.0", "2.0.0-dev.6621fe2", false),
+            ("1.0.0-rc.1", "2.0.0-dev", false),
+            ("1.0.0-dev.abc1234", "2.0.0-dev", false),
+            ("1.2.0", "2.0.0-dev", false),
+            ("2.0.0-alpha.1", "2.0.0-dev", false),
+            ("0.9.0", "2.0.0-dev", true),
             ("2.0.1-dev", "1.0.0", false),
             ("2.1.0-dev", "1.0.0", false),
             ("1.0.0", "1.0.0", true),
