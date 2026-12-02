@@ -7,28 +7,32 @@
       "file": "smoke.rs",
       "find": "{\n    lo + (hi - lo) / 2\n}",
       "replace": "{\n    lo + (hi - lo) / 3\n}",
-      "why": "midpoint の実装だけを変える。事後条件 `mid == lo + (hi - lo) / 2` が空虚でなければ落ちる。"
+      "why": "midpoint の実装だけを変える。事後条件 `mid == lo + (hi - lo) / 2` が空虚でなければ落ちる。",
+      "witness": "midpoint"
     },
     {
       "id": "smoke-midpoint-upper-bound",
       "file": "smoke.rs",
       "find": "{\n    lo + (hi - lo) / 2\n}",
       "replace": "{\n    hi\n}",
-      "why": "区間の上端を返す。`lo <= mid <= hi` は満たすが、正確な中点の事後条件で落ちる必要がある。"
+      "why": "区間の上端を返す。`lo <= mid <= hi` は満たすが、正確な中点の事後条件で落ちる必要がある。",
+      "witness": "midpoint"
     },
     {
       "id": "smoke-triangular-off-by-one",
       "file": "smoke.rs",
       "find": "        i += 1;\n        sum += u64::from(i);",
       "replace": "        i += 1;\n        sum += u64::from(i) + 1;",
-      "why": "ループの累積を 1 ずらす。ループ不変条件 `sum == triangular_spec(i)` が空虚でなければ落ちる。"
+      "why": "ループの累積を 1 ずらす。ループ不変条件 `sum == triangular_spec(i)` が空虚でなければ落ちる。",
+      "witness": "triangular"
     },
     {
       "id": "smoke-triangular-closed-form-spec",
       "file": "smoke.rs",
       "find": "        n + triangular_spec((n - 1) as nat)",
       "replace": "        n + 1 + triangular_spec((n - 1) as nat)",
-      "why": "仕様側の漸化式を変える。閉じた式の補題 `2 * triangular_spec(n) == n * (n + 1)` が実際に仕様を縛っていることを確かめる。"
+      "why": "仕様側の漸化式を変える。閉じた式の補題 `2 * triangular_spec(n) == n * (n + 1)` が実際に仕様を縛っていることを確かめる。",
+      "witness": "lemma_triangular_closed_form"
     }
   ]
 }
