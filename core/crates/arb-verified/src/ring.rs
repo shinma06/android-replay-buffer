@@ -166,12 +166,25 @@ proof fn measure_push(s: Seq<ChunkMeta>, c: ChunkMeta)
     assert(s.push(c).drop_last() =~= s);
 }
 
-// Splitting the ghost ring proves the local ledger equations for edits at *any*
-// index. In particular the same deletion law can be iterated for an eviction.
-pub proof fn ledger_edits(s: Seq<ChunkMeta>, i: int, c: ChunkMeta, pin: bool)
+// A new descriptor may land at *any* position: the tail and the empty ring included.
+pub proof fn ledger_insert_anywhere(s: Seq<ChunkMeta>, i: int, c: ChunkMeta)
+    requires 0 <= i <= s.len(),
+    ensures measure(s.insert(i, c)) == measure(s).plus(amount(c)),
+{
+    let a = s.take(i);
+    let b = s.skip(i);
+    assert(s =~= a + b);
+    assert(s.insert(i, c) =~= a.push(c) + b);
+    measure_push(a, c);
+    measure_join(a, b);
+    measure_join(a.push(c), b);
+}
+
+// Splitting the ghost ring proves the local ledger equations for deleting or re-pinning the
+// member at *any* index. In particular the same deletion law can be iterated for an eviction.
+pub proof fn ledger_edits(s: Seq<ChunkMeta>, i: int, pin: bool)
     requires 0 <= i < s.len(),
     ensures
-        measure(s.insert(i, c)) == measure(s).plus(amount(c)),
         measure(s.remove(i)).plus(amount(s[i])) == measure(s),
         measure(s.update(i, with_pin(s[i], pin))).plus(amount(s[i]))
             == measure(s).plus(amount(with_pin(s[i], pin))),
@@ -181,21 +194,17 @@ pub proof fn ledger_edits(s: Seq<ChunkMeta>, i: int, c: ChunkMeta, pin: bool)
     let new = with_pin(s[i], pin);
     assert(s =~= a.push(s[i]) + b);
     assert(s.remove(i) =~= a + b);
-    assert(s.insert(i, c) =~= a.push(c).push(s[i]) + b);
     assert(s.update(i, new) =~= a.push(new) + b);
     measure_push(a, s[i]);
-    measure_push(a, c);
-    measure_push(a.push(c), s[i]);
     measure_push(a, new);
     measure_join(a.push(s[i]), b);
     measure_join(a, b);
-    measure_join(a.push(c).push(s[i]), b);
     measure_join(a.push(new), b);
 }
 
 // From a consistent ring, every local arithmetic precondition is attainable
-// without saturation. Together with ledger_edits and the transition postconditions
-// these facts preserve consistency after any number of edits.
+// without saturation. Together with ledger_insert_anywhere, ledger_edits and the
+// transition postconditions these facts preserve consistency after any number of edits.
 pub proof fn ledger_insert_fits(s: Seq<ChunkMeta>, t: Totals, c: ChunkMeta)
     requires s.len() < usize::MAX, t.model() == measure(s),
     ensures
@@ -217,7 +226,7 @@ pub proof fn ledger_member_fits(s: Seq<ChunkMeta>, i: int, t: Totals)
         &&& !c.pinned ==> t.pinned_bytes + c.bytes <= u128::MAX && t.pinned_count < usize::MAX
     }),
 {
-    ledger_edits(s, i, s[i], true);
+    ledger_edits(s, i, true);
     measure_bounds(s.remove(i));
     measure_bounds(s.update(i, with_pin(s[i], true)));
     assert(usize::MAX <= u64::MAX);
@@ -317,21 +326,27 @@ pub fn chargeable_pin_bytes(other_job_union: Option<u128>) -> (bytes: u128)
     other_job_union.unwrap_or(0)
 }
 
-/// Integer pin admission, including equality. The capacity is the caller's effective quota.
+/// Quota the pin fraction applies to. A zero byte quota counts as one byte.
+pub open spec fn pin_quota(max_ring_bytes: u64) -> int {
+    if max_ring_bytes == 0 { 1 } else { max_ring_bytes as int }
+}
+
+/// Integer pin admission, including equality, for every input: no ppm or quota is excluded.
 pub fn check_pin_budget_ppm(
     pinned_bytes: u128,
     max_ring_bytes: u64,
     max_pinned_ppm: u32,
 ) -> (allowed: bool)
-    requires max_pinned_ppm <= 1_000_000,
     ensures
-        allowed == (pinned_bytes * 1_000_000 <= max_ring_bytes * max_pinned_ppm),
+        allowed == (pinned_bytes * 1_000_000 <= pin_quota(max_ring_bytes) * max_pinned_ppm),
         pinned_bytes == 0 ==> allowed,
 {
-    assert(0 <= max_ring_bytes * max_pinned_ppm <= u64::MAX * 1_000_000int) by(nonlinear_arith)
-        requires 0 <= max_ring_bytes <= u64::MAX, 0 <= max_pinned_ppm <= 1_000_000;
-    let limit = u128::from(max_ring_bytes) * u128::from(max_pinned_ppm);
-    if pinned_bytes > u128::from(u64::MAX) {
+    let quota = if max_ring_bytes == 0 { 1 } else { max_ring_bytes };
+    assert(0 <= quota * max_pinned_ppm <= u64::MAX * u32::MAX) by(nonlinear_arith)
+        requires 0 <= quota <= u64::MAX, 0 <= max_pinned_ppm <= u32::MAX;
+    let limit = u128::from(quota) * u128::from(max_pinned_ppm);
+    // Scaling would leave u128, so the charge already exceeds every representable limit.
+    if pinned_bytes > u128::MAX / 1_000_000 {
         return false;
     }
     pinned_bytes * 1_000_000 <= limit
@@ -415,6 +430,42 @@ pub proof fn ledger_evict_prefix(s: Seq<ChunkMeta>, k: nat)
     }
 }
 
+// Open or pinned descriptors in ring order: the part no plan may delete (REQ-04).
+pub open spec fn protected(s: Seq<ChunkMeta>) -> Seq<ChunkMeta>
+    decreases s.len(),
+{
+    if s.len() == 0 { Seq::empty() }
+    else if s[0].closed && !s[0].pinned { protected(s.drop_first()) }
+    else { seq![s[0]] + protected(s.drop_first()) }
+}
+
+proof fn protected_survive(s: Seq<ChunkMeta>, k: nat)
+    ensures protected(survivors(s, k)) == protected(s),
+    decreases s.len(),
+{
+    if k != 0 && s.len() != 0 {
+        let tail = s.drop_first();
+        if s[0].closed && !s[0].pinned {
+            protected_survive(tail, (k - 1) as nat);
+        } else {
+            protected_survive(tail, k);
+            assert(survivors(s, k).drop_first() =~= survivors(tail, k));
+        }
+    }
+}
+
+proof fn only_protected_remain(s: Seq<ChunkMeta>)
+    requires eligible(s).len() == 0,
+    ensures protected(s) == s,
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let tail = s.drop_first();
+        only_protected_remain(tail);
+        assert(seq![s[0]] + tail =~= s);
+    }
+}
+
 pub open spec fn fits(t: Totals, x: u64, p: BudgetPolicy, removed: Amounts) -> bool {
     t.bytes - removed.bytes + x <= p.max_bytes && t.duration_ns - removed.duration <= p.max_duration_ns
 }
@@ -435,6 +486,55 @@ pub open spec fn valid_plan(s: Seq<ChunkMeta>, t: Totals, x: u64, f: u64, p: Bud
             &&& k == e.len() || fits(t, x, p, measure(e.take(k as int)))
             &&& k == 0 || !fits(t, x, p, measure(e.take(k - 1)))
         }
+    }
+}
+
+// INTENT-001 restated over the ring that remains after deleting the planned prefix. With an
+// exact ledger every decision of valid_plan implies its intent clause, so weakening the
+// specification itself is a verification error and not only a weaker promise.
+pub proof fn plan_meets_intent(s: Seq<ChunkMeta>, t: Totals, x: u64, f: u64, p: BudgetPolicy, plan: RingPlan)
+    requires t.model() == measure(s), valid_plan(s, t, x, f, p, plan),
+    ensures
+        match plan {
+            RingPlan::Allow { evict_count: k } => {
+                let kept = survivors(s, k as nat);
+                &&& f >= p.min_free_bytes + x
+                &&& k <= eligible(s).len()
+                &&& protected(kept) == protected(s)
+                &&& eligible(kept) == eligible(s).skip(k as int)
+                &&& measure(kept).bytes + x <= p.max_bytes
+                &&& measure(kept).duration <= p.max_duration_ns || eligible(kept).len() == 0
+                &&& k > 0 ==> {
+                    let before = survivors(s, (k - 1) as nat);
+                    measure(before).bytes + x > p.max_bytes || measure(before).duration > p.max_duration_ns
+                }
+            },
+            RingPlan::StopStoragePressure => f < p.min_free_bytes + x,
+            RingPlan::ChunkTooLarge => f >= p.min_free_bytes + x && x > p.max_bytes,
+            RingPlan::StopRingFullPinned { remaining_bytes } => {
+                &&& f >= p.min_free_bytes + x && x <= p.max_bytes
+                &&& remaining_bytes == measure(protected(s)).bytes
+                &&& measure(protected(s)).bytes + x > p.max_bytes
+            },
+        },
+{
+    let e = eligible(s);
+    match plan {
+        RingPlan::Allow { evict_count: k } => {
+            ledger_evict_prefix(s, k as nat);
+            protected_survive(s, k as nat);
+            if k > 0 {
+                ledger_evict_prefix(s, (k - 1) as nat);
+            }
+        },
+        RingPlan::StopRingFullPinned { remaining_bytes } => {
+            let all = e.len();
+            ledger_evict_prefix(s, all);
+            assert(e.take(all as int) =~= e);
+            protected_survive(s, all);
+            only_protected_remain(survivors(s, all));
+        },
+        _ => {},
     }
 }
 

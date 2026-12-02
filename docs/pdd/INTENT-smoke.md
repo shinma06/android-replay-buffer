@@ -27,7 +27,7 @@ Verus による検証、反則封鎖、ミューテーション非空虚、通�
 
 - 証明に含めない部分: なし（IO・時計・浮動小数点を持たない）。
 - `requires`: `midpoint` は `lo <= hi` を呼び出し側に求める。
-- `docs/proofs/tcb-axioms.md` の TCB-26 だけに依存する。追記は不要。
+- `docs/proofs/tcb-axioms.md` の TCB-25 だけに依存する。追記は不要。
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 

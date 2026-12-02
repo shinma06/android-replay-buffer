@@ -120,6 +120,55 @@
       "find": "other_job_union.unwrap_or(0)",
       "replace": "other_job_union.unwrap_or(u128::MAX)",
       "why": "他ジョブの pin がない単独保存に予算を課してしまう。"
+    },
+    {
+      "id": "ring-ledger-insert-pin-count",
+      "file": "ring.rs",
+      "find": "pinned_count: if c.pinned { t.pinned_count + 1 } else { t.pinned_count },",
+      "replace": "pinned_count: t.pinned_count,",
+      "why": "pin 済みの記述子を足しても pin 件数が増えず、回復後の件数と食い違う。"
+    },
+    {
+      "id": "ring-pin-zero-quota",
+      "file": "ring.rs",
+      "find": "let quota = if max_ring_bytes == 0 { 1 } else { max_ring_bytes };",
+      "replace": "let quota = max_ring_bytes;",
+      "why": "リング上限 0 を 1 バイトとして扱わないと、割合 100% でも 1 バイトの pin を拒否する。"
+    },
+    {
+      "id": "ring-pin-scale-overflow",
+      "file": "ring.rs",
+      "find": "if pinned_bytes > u128::MAX / 1_000_000 {\n        return false;",
+      "replace": "if pinned_bytes > u128::MAX / 1_000_000 {\n        return true;",
+      "why": "百万倍が u128 に収まらない pin 和集合を許可すると、どの上限も超えた保存を通す。"
+    },
+    {
+      "id": "ring-spec-drop-minimality",
+      "file": "ring.rs",
+      "find": "            &&& k == 0 || !fits(t, x, p, measure(e.take(k - 1)))",
+      "replace": "            &&& true",
+      "why": "仕様から最少件数の条件を外すと過剰退避を許す。実装は通るので、意図の定理だけが検出する。"
+    },
+    {
+      "id": "ring-spec-drop-duration-target",
+      "file": "ring.rs",
+      "find": "            &&& k == e.len() || fits(t, x, p, measure(e.take(k as int)))",
+      "replace": "            &&& true",
+      "why": "仕様から時間上限の条件を外すと、候補が残るのに時間超過のまま許可できる。"
+    },
+    {
+      "id": "ring-spec-any-remaining-bytes",
+      "file": "ring.rs",
+      "find": "plan matches RingPlan::StopRingFullPinned { remaining_bytes } && remaining_bytes == t.bytes - measure(e).bytes",
+      "replace": "plan matches RingPlan::StopRingFullPinned { .. }",
+      "why": "停止理由の残存バイトが保護チャンクの合計でなくてもよくなる。"
+    },
+    {
+      "id": "ring-spec-protected-forgets-pin",
+      "file": "ring.rs",
+      "find": "else if s[0].closed && !s[0].pinned { protected(s.drop_first()) }",
+      "replace": "else if s[0].closed { protected(s.drop_first()) }",
+      "why": "保護対象の定義から閉じた pin 済みチャンクが抜けると、pin が残るという定理が空になる。"
     }
   ]
 }

@@ -469,6 +469,19 @@ fn post_roll_ns(ms: u64) -> i64 {
     i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX)
 }
 
+/// Nearest integer parts-per-million of the configured pin fraction. The cast saturates, so a
+/// NaN or negative fraction admits no charged pin and an oversized one cannot wrap; the
+/// verified admission check accepts every `u32`.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float-to-integer `as` saturates and maps NaN to zero"
+)]
+fn pin_fraction_ppm(fraction: f64) -> u32 {
+    (fraction * 1_000_000.0).round() as u32
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DrainEvent {
     Progress,
@@ -2604,21 +2617,15 @@ impl CapturePipeline {
     ) -> Result<(), DaemonError> {
         let bytes =
             arb_verified::ring::chargeable_pin_bytes(self.other_job_pin_union(own_job, selected)?);
-        let capacity = self.ring.policy().max_ring_bytes.max(1);
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "validated fraction in [0,1] rounds to a representable integer ppm"
-        )]
-        let ppm = (self.max_pinned_fraction * 1_000_000.0).round() as u32;
-        if !arb_verified::ring::check_pin_budget_ppm(bytes, capacity, ppm) {
+        let max_ring_bytes = self.ring.policy().max_ring_bytes;
+        let ppm = pin_fraction_ppm(self.max_pinned_fraction);
+        if !arb_verified::ring::check_pin_budget_ppm(bytes, max_ring_bytes, ppm) {
             #[expect(
                 clippy::as_conversions,
                 clippy::cast_precision_loss,
                 reason = "diagnostic ratio only; the admission decision uses exact integers"
             )]
-            let fraction = bytes as f64 / capacity as f64;
+            let fraction = bytes as f64 / max_ring_bytes.max(1) as f64;
             return Err(DaemonError::PinBudget {
                 pinned_fraction: fraction,
                 max_fraction: self.max_pinned_fraction,
@@ -6597,6 +6604,52 @@ mod tests {
             .dispatch_guarded("save.logs", json!({"drain_timeout_ms":0}))
             .unwrap();
         assert_eq!(saved["job"]["state"], "completed");
+    }
+
+    #[test]
+    fn pin_fraction_rounds_to_ppm_and_admission_is_total_at_the_edges() {
+        use arb_verified::ring::check_pin_budget_ppm;
+        for (fraction, ppm) in [
+            (0.5, 500_000),
+            (1.0, 1_000_000),
+            (0.0, 0),
+            (-0.25, 0),
+            (f64::NAN, 0),
+            (f64::NEG_INFINITY, 0),
+            (0.000_000_4, 0),
+            (0.000_000_6, 1),
+            (0.333_333_7, 333_334),
+            (2.0, 2_000_000),
+            (f64::INFINITY, u32::MAX),
+        ] {
+            assert_eq!(
+                super::pin_fraction_ppm(fraction),
+                ppm,
+                "fraction {fraction}"
+            );
+        }
+        // No other pin owner charges zero bytes, which every fraction and quota admits.
+        assert!(check_pin_budget_ppm(0, 0, 0));
+        assert!(check_pin_budget_ppm(0, u64::MAX, 0));
+        // A NaN or non-positive fraction admits no charged pin instead of every pin.
+        assert!(!check_pin_budget_ppm(
+            1,
+            u64::MAX,
+            super::pin_fraction_ppm(f64::NAN)
+        ));
+        // Equality is admitted; one byte more is not. A zero quota counts as one byte.
+        assert!(check_pin_budget_ppm(50, 100, 500_000));
+        assert!(!check_pin_budget_ppm(51, 100, 500_000));
+        assert!(check_pin_budget_ppm(1, 0, 1_000_000));
+        assert!(!check_pin_budget_ppm(1, 0, 999_999));
+        assert!(!check_pin_budget_ppm(2, 0, 1_000_000));
+        // Fractions above one and charges beyond the scaling range stay exact.
+        assert!(check_pin_budget_ppm(200, 100, 2_000_000));
+        assert!(!check_pin_budget_ppm(201, 100, 2_000_000));
+        assert!(!check_pin_budget_ppm(u128::MAX, u64::MAX, u32::MAX));
+        let widest = u128::from(u64::MAX) * u128::from(u32::MAX) / 1_000_000;
+        assert!(check_pin_budget_ppm(widest, u64::MAX, u32::MAX));
+        assert!(!check_pin_budget_ppm(widest + 1, u64::MAX, u32::MAX));
     }
 
     #[test]

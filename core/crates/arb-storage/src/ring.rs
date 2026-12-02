@@ -1163,7 +1163,7 @@ impl<D: DiskSpaceProvider> RingStore<D> {
     }
 }
 
-// TCB-25: the next B-tree entry projects to the next element of the mathematical sequence.
+// TCB-26: the next B-tree entry projects to the next element of the mathematical sequence.
 struct ChunkCursor<I>(I);
 
 impl<I: Iterator<Item = ChunkMeta>> OrderedChunks for ChunkCursor<I> {
