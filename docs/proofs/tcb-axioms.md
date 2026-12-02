@@ -87,7 +87,7 @@
 | Verus（`arb-verified` の `smoke`・`ring`・`video_commit`・`select`・`timeline`） | **257 verified / 0 errors / 反則 0**（`pdd-check.py --verify`） |
 | ミューテーション非空虚 | **177 / 177 撃墜**（`smoke` 4、`ring` 24〔`video_commit` の 3 を含む〕、`select` 50、`timeline` 99） |
 | TCB 公理 | TCB-01〜28（§4）。各行の (a) 依存するハーネス、(b) 公理を固定する自動テスト、(c) 未検証の境界で、下位のハーネスへ 1 対 1 に閉じる |
-| Kani 必須集合 | 146 本（`arb-core` 104、`arb-media` 25、`arbd` 10、`arb-os` 5、`arb-adb` 2）。Verus の結果を別ソルバで確かめる軽量な異種交差（X1）を含む |
+| Kani 必須集合 | 165 本（`arb-core` 115、`arb-media` 33、`arbd` 10、`arb-os` 5、`arb-adb` 2。`cargo kani list` の実測）。K1・K2・K4・K10・K13・K15・K24・K25 は Verus の核を別のソルバーで確かめる軽量な異種交差（X1）。`pdd-kani.sh arb-core` は 115 / 115 成功（2026-12-03、macOS arm64、Kani 0.68） |
 | Kani 拡張集合（`kani-extended`） | 18 本（§3.2）。2026-12-03 に、Verus が任意長で置き換えた 13 本（K2 の 5 本、K4 の 8 本）を退役した |
 | 構造ガード | RS-1〜RS-7 違反 0（RS-7 は 7 ファイルを監視、自己試験つき） |
 
