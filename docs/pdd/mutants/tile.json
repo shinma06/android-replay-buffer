@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "kernel": "tile",
+  "mutants": [
+    {
+      "id": "tile-exec-floor",
+      "file": "tile.rs",
+      "find": "short * limit + long / 2",
+      "replace": "short * limit",
+      "why": "T-4。最近接を切り捨てにする。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-ceil",
+      "file": "tile.rs",
+      "find": "short * limit + long / 2",
+      "replace": "short * limit + long",
+      "why": "T-4。余分に 1 画素進める。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-zero-short",
+      "file": "tile.rs",
+      "find": "q.max(1).min(limit)",
+      "replace": "q.min(limit)",
+      "why": "T-1・T-4。細い画像を 0 画素にする。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-one-fits",
+      "file": "tile.rs",
+      "find": "if w <= edge && h <= edge",
+      "replace": "if w <= edge || h <= edge",
+      "why": "T-3。一辺だけ収まれば縮小を省く。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-swap-orientation",
+      "file": "tile.rs",
+      "find": "if w >= h { (edge, scaled) }",
+      "replace": "if w <= h { (edge, scaled) }",
+      "why": "T-5。長辺と短辺を逆に置く。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-zero-width",
+      "file": "tile.rs",
+      "find": "let w = width.max(1);",
+      "replace": "let w = width;",
+      "why": "T-1・T-2。幅 0 の補正を落とす。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-wrong-short",
+      "file": "tile.rs",
+      "find": "u64::from(w.min(h))",
+      "replace": "u64::from(w.max(h))",
+      "why": "T-4。短辺を長辺と取り違える。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-exec-wrong-edge",
+      "file": "tile.rs",
+      "find": "let limit = u64::from(edge);",
+      "replace": "let limit = u64::from(edge - 1);",
+      "why": "T-3・T-4。箱の辺を 1 画素縮める。",
+      "witness": "fit_within"
+    },
+    {
+      "id": "tile-spec-relax-width",
+      "file": "tile.rs",
+      "find": "r.0 == fitted(positive(width)",
+      "replace": "r.0 <= fitted(positive(width)",
+      "why": "T-1・T-3。出力幅の下限を失う。",
+      "witness": "example_tile_result"
+    },
+    {
+      "id": "tile-spec-relax-height",
+      "file": "tile.rs",
+      "find": "r.1 == fitted(positive(height)",
+      "replace": "r.1 >= fitted(positive(height)",
+      "why": "T-1・T-4。出力高さの上限を失う。",
+      "witness": "example_tile_result"
+    },
+    {
+      "id": "tile-spec-floor-model",
+      "file": "tile.rs",
+      "find": "(numerator(short, edge) + long / 2) / long",
+      "replace": "numerator(short, edge) / long",
+      "why": "T-4。同距離なら上を選ぶ契約を失う。",
+      "witness": "example_tile_result"
+    },
+    {
+      "id": "tile-spec-zero-model",
+      "file": "tile.rs",
+      "find": "vstd::math::max(1, (numerator",
+      "replace": "vstd::math::max(0, (numerator",
+      "why": "T-1・T-4。最小の有効な短辺を 0 にする。",
+      "witness": "example_tile_result"
+    },
+    {
+      "id": "tile-spec-fits-model",
+      "file": "tile.rs",
+      "find": "if side <= edge && other <= edge {\n        side",
+      "replace": "if side <= edge && other <= edge {\n        edge",
+      "why": "T-2。収まる画像にも箱の寸法を返す。",
+      "witness": "example_tile_result"
+    },
+    {
+      "id": "tile-spec-partial-domain",
+      "file": "tile.rs",
+      "find": "    ensures\n        r.0 == fitted",
+      "replace": "    requires width > 0,\n    ensures\n        r.0 == fitted",
+      "why": "T-1。正規化が必要な入力を契約から除く。",
+      "witness": "lemma_public_domain"
+    }
+  ]
+}

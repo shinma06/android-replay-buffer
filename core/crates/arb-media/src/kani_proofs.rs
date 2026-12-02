@@ -9,18 +9,14 @@
 //! `std::fmt::format` (run with `-Z stubbing`). Only the message text is replaced: every
 //! `Err`/`Ok` decision and every bound check still runs on production code.
 //!
-//! Harnesses gated by `cfg_attr(feature = "kani-extended", kani::proof, ...)` did not verify
-//! within five minutes locally (Kani 0.68 / CBMC 6.11). They run only with
-//! `cargo kani -p <crate> --features kani-extended` and in the non-blocking `kani-extended`
-//! job of `.github/workflows/pdd-kani.yml`; `docs/proofs/tcb-axioms.md` §3 lists them.
-#![cfg_attr(not(feature = "kani-extended"), allow(dead_code))]
+//! The pure integer projections also have unbounded proofs in arb-verified.
 
 use std::convert::Infallible;
 
 use crate::codec::PixelFormat;
 use crate::mp4::{
-    AvccConfig, ParamSetMode, avcc_sample_to_annexb, checked_entry_count, iter_boxes, parse_stsc,
-    parse_stsz, parse_stts, ticks_to_ns_signed, ticks_to_ns_unsigned,
+    checked_entry_count, for_each_avcc_nal, iter_boxes, parse_stsc, parse_stsz, parse_stts,
+    ticks_to_ns_signed, ticks_to_ns_unsigned,
 };
 use crate::playback::{
     FILMSTRIP_MAGIC, FilmstripCache, FrameWindow, WindowFrame, advance_forward_window,
@@ -261,88 +257,41 @@ fn ticks_exact(ts: u32) {
     }
 }
 
-/// Adjacent-tick monotonicity for one timescale (all pairs follow by induction).
-///
-/// All three timescales stay `kani-extended`: comparing two production results makes CBMC
-/// relate two separate 128-bit products (`a * 10^9` and `(a + 1) * 10^9`), which did not
-/// finish within 10 minutes even for `ts = 1` with the unsigned half alone, or for
-/// unsigned ticks limited to 32 bits.
-fn ticks_monotone(ts: u32) {
-    let a: i64 = kani::any();
-    kani::assume(a < i64::MAX);
-    assert!(ticks_to_ns_signed(a, ts) <= ticks_to_ns_signed(a + 1, ts));
-    let ua: u64 = kani::any();
-    kani::assume(ua < u64::MAX);
-    assert!(ticks_to_ns_unsigned(ua, ts) <= ticks_to_ns_unsigned(ua + 1, ts));
-}
-
 #[kani::proof]
 fn k9_ticks_to_ns_exact_ts_1() {
     ticks_exact(1);
 }
 
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k9_ticks_to_ns_exact_ts_90000() {
-    ticks_exact(90_000);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k9_ticks_to_ns_exact_ts_u32_max() {
-    ticks_exact(u32::MAX);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k9_ticks_to_ns_monotone_ts_1() {
-    ticks_monotone(1);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k9_ticks_to_ns_monotone_ts_90000() {
-    ticks_monotone(90_000);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k9_ticks_to_ns_monotone_ts_u32_max() {
-    ticks_monotone(u32::MAX);
-}
-
-/// Samples up to 10 bytes (up to five NAL units). Kept in `kani-extended`: CBMC exhausts
-/// memory in propositional reduction as soon as a NAL slice returned by `split_avcc_nals` is
-/// read back (`n[0]` in the SPS/PPS scan or the `extend_from_slice` copy). Even a fixed 4-byte
-/// sample with 1-byte NAL lengths and a concrete `ParamSetMode` exceeds 7 GB, while
-/// `split_avcc_nals` alone on the same input verifies in about 7 s.
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(14))]
-fn k9_avcc_sample_to_annexb_bounded() {
+/// Symbolic length prefixes and payload boundaries; the visitor only observes slice lengths.
+#[kani::proof]
+#[kani::unwind(12)]
+fn k9_avcc_nal_walk_in_bounds_and_nonempty() {
     let buf: [u8; 10] = kani::any();
     let len: usize = kani::any();
-    kani::assume(len <= 10);
+    kani::assume(len <= buf.len());
     let sample = &buf[..len];
     let nls = usize::from(kani::any::<u8>() % 6);
-    let cfg = AvccConfig {
-        raw_avcc: Vec::new(),
-        nal_length_size: nls,
-        sps: vec![vec![0x67]],
-        pps: vec![vec![0x68]],
-    };
-    let mode = match kani::any::<u8>() % 3 {
-        0 => ParamSetMode::Omit,
-        1 => ParamSetMode::Prepend,
-        _ => ParamSetMode::PrependIfMissing,
-    };
-    let mut out = Vec::new();
-    avcc_sample_to_annexb(sample, &cfg, mode, &mut out);
-    if nls == 4 && matches!(mode, ParamSetMode::Omit) {
-        assert!(
-            out.len() <= sample.len(),
-            "4-byte prefixes become 4-byte start codes"
-        );
+    let mut count = 0;
+    let mut consumed = 0;
+    let walk = for_each_avcc_nal(sample, nls, |nal| {
+        assert!(!nal.is_empty(), "every visited NAL has a payload");
+        count += 1;
+        consumed += nls + nal.len();
+        Ok(())
+    });
+    assert!(walk.is_ok());
+    assert!(consumed <= sample.len());
+    if !(1..=4).contains(&nls) {
+        assert_eq!(count, 0);
     }
-    if nls == 0 || nls > 4 {
-        assert!(
-            out.len() <= 10,
-            "unsupported NAL length size emits no sample NALs"
-        );
+    kani::cover!(count >= 2, "at least two NALs");
+    // One complete 1-byte NAL, then a length prefix with no payload.
+    let truncated = nls == 1 && len == 3 && buf[0] == 1 && buf[2] > 0;
+    if truncated {
+        assert_eq!(count, 1);
+        assert_eq!(consumed, 2);
     }
+    kani::cover!(truncated && count == 1, "truncated tail stops");
 }
 
 /// K10. A symbolic three-frame table covers both continuous holds and adjacent boundaries.
@@ -1246,32 +1195,6 @@ fn k23_fit_within_bounds_without_overflow() {
     kani::cover!(w > max && w >= h && oh > 1, "landscape scaled");
     kani::cover!(h > max && h > w && ow > 1, "portrait scaled");
     kani::cover!(w > max && oh == 1, "short edge clamped to one pixel");
-}
-
-/// K23 (extended): with the published edge (1024 px) and any frame a baseline JPEG can carry
-/// (edges up to 65,535), the shorter edge is the nearest integer to the exact ratio (1 when that
-/// rounds to 0) and neither neighbouring size is closer. The products make this nonlinear; it did
-/// not finish within five minutes locally, so it runs only in the `kani-extended` job. The
-/// proptest `fit_within_keeps_the_aspect_ratio` samples the same property over all of `u32`.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k23_fit_within_rounds_to_the_nearest_ratio() {
-    let w: u32 = kani::any();
-    let h: u32 = kani::any();
-    kani::assume(w >= 1 && h >= 1 && w <= 65_535 && h <= 65_535);
-    let max = crate::jpeg::DEFAULT_JPEG_MAX_EDGE;
-    let (ow, oh) = crate::jpeg::fit_within(w, h, max);
-    if w > max || h > max {
-        let (long, short, out_short) = if w >= h { (w, h, oh) } else { (h, w, ow) };
-        let (long, short, out_short) = (u64::from(long), u64::from(short), u64::from(out_short));
-        let exact = short * u64::from(max);
-        let err = (out_short * long).abs_diff(exact);
-        assert!(2 * err <= long || (out_short == 1 && 2 * exact < long));
-        assert!(((out_short + 1) * long).abs_diff(exact) >= err);
-        if out_short > 1 {
-            assert!(((out_short - 1) * long).abs_diff(exact) >= err);
-        }
-    }
-    kani::cover!(w > max && oh > 1, "scaled");
 }
 
 /// Induction over arbitrary source, gesture and terminal boundaries: the prefix already

@@ -51,8 +51,11 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-core/src/selection.rs": ("select", ()),
     "arb-core/src/save_window.rs": ("select", ()),
     "arb-core/src/video_commit.rs": ("video_commit", ()),
+    "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
+    "arb-media/src/mp4.rs": ("ticks", (r"\*\s*NANOS_PER_SEC\s*/", r"1_000_000_000u128\s*/")),
     "arb-media/src/timeline.rs": ("timeline", ()),
     "arbd/src/capture.rs": ("ring", ()),
+    "arbd/src/touch_calibration.rs": ("axis", (r"\bspan\s*/\s*2\b",)),
     "arbd/src/trim_range.rs": ("select", ()),
 }
 
@@ -454,6 +457,10 @@ def self_test() -> int:
             problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
 
     snippets = {
+        r"\bspan\s*/\s*2\b": ["span / 2"],
+        r"\blong\s*/\s*2\b": ["long / 2"],
+        r"\*\s*NANOS_PER_SEC\s*/": ["ticks * NANOS_PER_SEC / timescale"],
+        r"1_000_000_000u128\s*/": ["ticks * 1_000_000_000u128 / timescale"],
         RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
                              "t.saturating_add\n    (u128\n    ::from(x))"],
         RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],

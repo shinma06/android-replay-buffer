@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "kernel": "axis",
+  "mutants": [
+    {
+      "id": "axis-exec-dimension-cap",
+      "file": "axis.rs",
+      "find": "Some(value.min(last))",
+      "replace": "Some(value.min(pixels))",
+      "why": "A-2・A-6。寸法を最終添字として返す。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-exec-floor",
+      "file": "axis.rs",
+      "find": "i128::from(last) + span / 2",
+      "replace": "i128::from(last)",
+      "why": "A-5。半画素の入力を下に丸める。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-exec-round-up",
+      "file": "axis.rs",
+      "find": "i128::from(last) + span / 2",
+      "replace": "i128::from(last) + span",
+      "why": "A-3・A-5。一幅分のバイアスを加える。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-exec-skip-driver",
+      "file": "axis.rs",
+      "find": "min == 0 && (max == pixels || max == last)",
+      "replace": "min == 0 && max == pixels && max == last",
+      "why": "A-6。寸法を最大値とするドライバーも線形に変換する。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-exec-exclude-max",
+      "file": "axis.rs",
+      "find": "value > max {",
+      "replace": "value >= max {",
+      "why": "A-1・A-3。最大入力だけを拒否する。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-exec-pixel-count",
+      "file": "axis.rs",
+      "find": "let last = pixels - 1;\n    if",
+      "replace": "let last = pixels;\n    if",
+      "why": "A-2・A-3。画素数を最後の添字にする。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-exec-lose-origin",
+      "file": "axis.rs",
+      "find": "let offset = i128::from(value) - i128::from(min);",
+      "replace": "let offset = i128::from(value);",
+      "why": "A-3・A-5。負の原点を取り落とす。",
+      "witness": "project"
+    },
+    {
+      "id": "axis-spec-partial-domain",
+      "file": "axis.rs",
+      "find": "    ensures\n        r.is_some() <==> calibrated",
+      "replace": "    requires pixels > 0,\n    ensures\n        r.is_some() <==> calibrated",
+      "why": "無効な校正を呼び出せなくする。",
+      "witness": "lemma_public_domain"
+    },
+    {
+      "id": "axis-spec-missing-output",
+      "file": "axis.rs",
+      "find": "r.is_some() <==> calibrated",
+      "replace": "r.is_some() ==> calibrated",
+      "why": "A-1。校正済みの入力にも None を許す。",
+      "witness": "example_projection_result"
+    },
+    {
+      "id": "axis-spec-optional-driver",
+      "file": "axis.rs",
+      "find": "p == vstd::math::min(value as int, pixels - 1)",
+      "replace": "p <= vstd::math::min(value as int, pixels - 1)",
+      "why": "A-6。特例の画素を小さくずらせる。",
+      "witness": "example_projection_result"
+    },
+    {
+      "id": "axis-spec-loose-rounding",
+      "file": "axis.rs",
+      "find": "p == (ideal(min, pixels, value)",
+      "replace": "p <= (ideal(min, pixels, value)",
+      "why": "A-5。同距離の入力を下に丸めることを許す。",
+      "witness": "example_projection_result"
+    },
+    {
+      "id": "axis-spec-invalid-axis",
+      "file": "axis.rs",
+      "find": "min < max && pixels > 0 && min <= v <= max\n}",
+      "replace": "min <= max && pixels > 0 && min <= v <= max\n}",
+      "why": "A-1。幅 0 の校正を有効にする。",
+      "witness": "example_projection_result"
+    }
+  ]
+}

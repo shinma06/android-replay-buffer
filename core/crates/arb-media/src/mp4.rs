@@ -739,13 +739,11 @@ fn parse_sync_samples(
 }
 
 pub(crate) fn ticks_to_ns_signed(ticks: i64, timescale: u32) -> i64 {
-    let scaled = i128::from(ticks) * NANOS_PER_SEC / i128::from(timescale);
-    i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
+    arb_verified::ticks::ticks_to_ns_signed(ticks, timescale)
 }
 
 pub(crate) fn ticks_to_ns_unsigned(ticks: u64, timescale: u32) -> u64 {
-    let scaled = u128::from(ticks) * 1_000_000_000u128 / u128::from(timescale);
-    u64::try_from(scaled).unwrap_or(u64::MAX)
+    arb_verified::ticks::ticks_to_ns_unsigned(ticks, timescale)
 }
 
 fn parse_trak(trak: &[u8], file_len: u64) -> Result<Option<ParsedTrack>, MediaError> {
@@ -2681,6 +2679,12 @@ mod miri_pure_tests {
             for mode in [ParamSetMode::Omit, ParamSetMode::Prepend, ParamSetMode::PrependIfMissing] {
                 let mut out = Vec::new();
                 avcc_sample_to_annexb(&data, &cfg, mode, &mut out);
+                if nls == 4 && mode == ParamSetMode::Omit {
+                    prop_assert!(out.len() <= data.len());
+                }
+                if !(1..=4).contains(&nls) {
+                    prop_assert!(out.len() <= 10);
+                }
             }
         }
     }
