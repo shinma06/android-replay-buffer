@@ -897,6 +897,100 @@ fn post_roll_keeps_the_crash_frame_and_cuts_off_at_disconnect_or_deadline() {
     }
 }
 
+/// Stalls the first free-space probe of the save destination, i.e. the crash admission that
+/// runs under the ingest lock before the post-roll window opens.
+#[derive(Debug)]
+struct StallingAdmissionDisk {
+    stall: Duration,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl DiskSpaceProvider for StallingAdmissionDisk {
+    fn disk_space(&self, path: &Path) -> Result<DiskSpaceInfo, OsError> {
+        // The catalog may hold a canonical spelling of `<data_dir>/bundles`.
+        if path.ends_with("bundles") && self.armed.swap(false, Ordering::AcqRel) {
+            thread::sleep(self.stall);
+        }
+        Ok(DiskSpaceInfo {
+            available_bytes: 1 << 40,
+            total_bytes: 1 << 41,
+        })
+    }
+}
+
+/// Windows CI flake (PR #623): the host-time fallback of a post-roll window was anchored at
+/// crash detection, before the durable admission (free-space probe, pin journal, catalog row).
+/// When that admission stalled past `post_roll_ms + drain_timeout_ms`, the very next device
+/// event closed the window as timed out, before the events already in the stream were observed,
+/// so the bundle ended at the trigger instead of the deadline. The fallback now starts when the
+/// window opens. The stall is injected, so this fails deterministically on the old anchor.
+#[test]
+fn post_roll_host_deadline_starts_after_durable_admission() {
+    const BOOT: &str = "boot-stall";
+    const POST_ROLL_MS: u64 = 1_000;
+    let tmp = TempDir::new().unwrap();
+    let paths = isolated_paths(&tmp);
+    let disk = Arc::new(StallingAdmissionDisk {
+        // Longer than the old fallback (`post_roll_ms + drain_timeout_ms` = 1.5 s).
+        stall: Duration::from_millis(2_500),
+        armed: std::sync::atomic::AtomicBool::new(false),
+    });
+    let provider: Arc<dyn DiskSpaceProvider> = Arc::<StallingAdmissionDisk>::clone(&disk);
+    let server = DaemonServer::start(
+        DaemonConfig::new(paths.clone()).with_disk_provider(SharedDiskSpaceProvider::new(provider)),
+    )
+    .unwrap();
+    let mut client = RpcClient::connect(server.endpoint());
+    client.call(
+        "config.update",
+        &json!({"crash_autosave_post_roll_ms": POST_ROLL_MS}),
+    );
+    let trigger = 11 * SEC_NS;
+    let deadline = trigger + i64::try_from(POST_ROLL_MS).unwrap() * 1_000_000;
+    let mut events = hello_and_heartbeat_events(BOOT, 10 * SEC_NS, 10 * SEC_NS);
+    events.push(binary_am_crash_event(
+        BOOT,
+        trigger,
+        trigger,
+        42,
+        "example",
+        "Exception",
+        "stall",
+    ));
+    for t in [trigger + SEC_NS / 2, deadline + SEC_NS / 2] {
+        events.push(text_log_event(BOOT, t, t, 42, "example", "after the crash"));
+        events.push(heartbeat_event(BOOT, t, t));
+    }
+    disk.armed.store(true, Ordering::Release);
+    server
+        .ingest_device_source_with_mode(
+            &mut VecEventSource::new("emu", events),
+            arb_core::config::CaptureMode::LogsOnly,
+        )
+        .unwrap();
+    assert!(
+        !disk.armed.load(Ordering::Acquire),
+        "the admission must have probed the destination"
+    );
+    let bundle = wait_for_crash_bundle(&mut client);
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(
+            paths
+                .data_dir
+                .join("bundles")
+                .join(bundle)
+                .join("manifest.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let window = &manifest["requested_window"];
+    assert_eq!(window["post_roll_truncated"], false, "{window}");
+    assert_eq!(window["actual_post_roll_ms"], POST_ROLL_MS, "{window}");
+    drop(client);
+    server.shutdown();
+}
+
 #[test]
 fn post_roll_pins_each_closed_chunk_until_the_pin_budget_closes_the_window() {
     let tmp = TempDir::new().unwrap();

@@ -1,0 +1,39 @@
+[
+  {"name": "video-eof-watchdog-gap-then-stale-reader-ignored", "init": 1, "steps": [
+    {"action":"StartCapture","expect":{"generation":1,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":false}},
+    {"action":"VideoEof","expect":{"generation":1,"video":"eof","audio":"active","pressureLatched":false,"gapRecorded":false}},
+    {"action":"WatchdogTick","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":true}},
+    {"action":"StartCapture","expect":{"generation":2,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":true}},
+    {"action":"StaleWorkerEvent","expect":{"generation":2,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":true}},
+    {"action":"AudioEof","expect":{"generation":2,"video":"live","audio":"eof","pressureLatched":false,"gapRecorded":true}}
+  ]},
+  {"name": "stale-reader-after-pressure-and-rearm", "init": 1, "steps": [
+    {"action":"StartCapture","expect":{"generation":1,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":false}},
+    {"action":"StoragePressure","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":true,"gapRecorded":false}},
+    {"action":"DiskRecovered","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":true,"gapRecorded":false}},
+    {"action":"UserRearm","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":false}},
+    {"action":"StartCapture","expect":{"generation":2,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":true}},
+    {"action":"StaleWorkerEvent","expect":{"generation":2,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":true}}
+  ]},
+  {"name": "api30-audio-unavailable-and-shutdown", "init": 0, "steps": [
+    {"action":"StartCapture","expect":{"generation":1,"video":"live","audio":"unavailable","pressureLatched":false,"gapRecorded":false}},
+    {"action":"VideoEof","expect":{"generation":1,"video":"eof","audio":"unavailable","pressureLatched":false,"gapRecorded":false}},
+    {"action":"Shutdown","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":false}},
+    {"action":"StaleWorkerEvent","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":false}}
+  ]},
+  {"name": "shutdown-stops-live-session", "init": 1, "steps": [
+    {"action":"StartCapture","expect":{"generation":1,"video":"live","audio":"active","pressureLatched":false,"gapRecorded":false}},
+    {"action":"AudioEof","expect":{"generation":1,"video":"live","audio":"eof","pressureLatched":false,"gapRecorded":true}},
+    {"action":"Shutdown","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":true}}
+  ]},
+  {"name": "pressure-latch-held-until-rearm", "init": 0, "steps": [
+    {"action":"StartCapture","expect":{"generation":1,"video":"live","audio":"unavailable","pressureLatched":false,"gapRecorded":false}},
+    {"action":"StoragePressure","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":true,"gapRecorded":false}},
+    {"action":"StaleWorkerEvent","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":true,"gapRecorded":false}},
+    {"action":"DiskRecovered","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":true,"gapRecorded":false}},
+    {"action":"UserRearm","expect":{"generation":1,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":false}},
+    {"action":"StartCapture","expect":{"generation":2,"video":"live","audio":"unavailable","pressureLatched":false,"gapRecorded":true}},
+    {"action":"VideoEof","expect":{"generation":2,"video":"eof","audio":"unavailable","pressureLatched":false,"gapRecorded":true}},
+    {"action":"WatchdogTick","expect":{"generation":2,"video":"down","audio":"none","pressureLatched":false,"gapRecorded":true}}
+  ]}
+]
