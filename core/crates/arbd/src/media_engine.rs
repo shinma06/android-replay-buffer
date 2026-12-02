@@ -22,7 +22,7 @@ use arb_media::playback::{
     FilmstripCache, FilmstripConfig, FilmstripOrigin, GopLruCache, ScrubController,
 };
 use arb_media::timeline::{end_ns, viewport_timestamps};
-use arb_media::trim::{PngExportMetadata, export_frame_png_with_metadata};
+use arb_media::trim::{PngExportMetadata, PreparedFramePng};
 use arb_os::display::public_path;
 use arb_os::shm::{FrameDescriptor, PixelFormat as ShmPixelFormat, ShmFrameRingWriter};
 use arb_storage::bundle_io::{
@@ -38,6 +38,7 @@ use crate::protocol::{
     MAX_VIEWPORTS, MediaFilmstripParams, MediaFilmstripResponse, MediaFrameRequestParams,
     MediaOpenViewportResponse, MediaScrubResponse, MediaSeekFrameResponse,
 };
+use crate::save_policy::{ExportDirs, output_parent};
 use crate::time_util::{next_id, utc_now_iso8601};
 
 pub(super) fn required_video_path(
@@ -551,18 +552,16 @@ pub fn export_png(
             } => Some(*min_boottime_ns),
             _ => None,
         });
-    if let Some(parent) = output_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
     let meta = PngExportMetadata {
         boottime_ns,
         source_bundle_id: Some(summary.bundle_id.clone()),
     };
-    let report =
-        export_frame_png_with_metadata(&video_path, frame_index, output_path, &meta, ctx.backend)?;
+    let png = PreparedFramePng::decode(&video_path, frame_index, ctx.backend)?;
+    let mut dirs = ExportDirs::default();
+    dirs.prepare(output_parent(output_path)?)?;
+    let report = png.write(output_path, &meta)?;
     Ok(ExportPngResponse {
+        info_codes: dirs.finish(),
         output_path: output_path.to_owned(),
         report,
     })
@@ -849,6 +848,11 @@ pub fn export_trim(
         logcat.carried_inputs = carried_inputs;
         logcat.initial_screen = initial_screen;
     }
+    let mut dirs = ExportDirs::default();
+    dirs.prepare(dest_parent)?;
+    if let Some(output) = &params.share_output_path {
+        dirs.prepare(output_parent(output)?)?;
+    }
     let (app_logs_count, commit_warning) = commit_trimmed_bundle(
         ctx,
         &trim_job_id,
@@ -865,9 +869,6 @@ pub fn export_trim(
 
     let mut share_mp4_path = share_sidecar_name.map(|name| dest_bundle_dir.join(name));
     if let (Some(source), Some(output)) = (&share_mp4_path, &params.share_output_path) {
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)?;
-        }
         if let Err(err) = arb_media::copy_new(source, output) {
             let _ = catalog.trash_bundle(&new_bundle_id, &utc_now_iso8601());
             return Err(err.into());
@@ -883,6 +884,7 @@ pub fn export_trim(
     );
 
     Ok(ExportTrimResponse {
+        info_codes: dirs.finish(),
         durations,
         encoding: crate::protocol::ExportVideoEncoding::from_counts(
             burn_taps_applied.into(),

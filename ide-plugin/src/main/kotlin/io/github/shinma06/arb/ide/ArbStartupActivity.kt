@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
  *   daemon stops when Studio exits ([ArbdDaemonService]). Idempotent across projects.
  * - Then launches the bundled `arb-tray --exit-on-stdin-eof` when opted in via Settings
  *   ([ArbLocalSettingsState.trayEnabled], default `false`).
- * - Runs the isolated one-time legacy v1 settings migration ([LegacyV1SettingsMigrator]).
  */
 class ArbStartupActivity : ProjectActivity {
     override suspend fun execute(project: Project) {
@@ -20,7 +19,6 @@ class ArbStartupActivity : ProjectActivity {
             ArbdDaemonService.getInstance().startParentBoundLifecycle {
                 ArbLocalSettingsState.getInstanceOrNull()?.trayEnabled == true
             }
-            LegacyV1SettingsMigrator.migrateOnceIfNeeded(project)
         }
     }
 }

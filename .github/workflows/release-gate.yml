@@ -3,11 +3,24 @@ name: Release Gate
 # 1. 本番（release.yml）と同じ経路で 3 OS の ZIP と IDE プラグイン ZIP を組み立てる。
 # 2. JetBrains Plugin Verifier（Android Studio 2026.2.2.8）を実行する。
 # 3. 組み立て済み ZIP をクリーンな場所へ展開し、各 OS で verify_release_bundle.py を完走させる
-#    （IPC / MCP 17 ツール / 旧形式の読取専用 / Suite B 17/17 / 焼き込み実画素 / arb-tray / 旧リリースからのアップグレード）。
+#    （IPC / MCP 10 ツール / 旧形式の読取専用 / Suite B 17/17 / 焼き込み実画素 / arb-tray / 旧リリースからのアップグレード）。
 # 4. Windows では実 GUI（arb-tray、Edge、VLC）の画面と録画を証跡として保存する。
 # main 昇格前も、登録済みの CI の手動入力から同じワークフローを呼び出せる。
 on:
   workflow_call:
+    inputs:
+      version_label:
+        type: string
+        required: false
+        default: ''
+      previous_release_tag:
+        type: string
+        required: false
+        default: 'early'
+      allow_missing_previous:
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       ref:
@@ -194,30 +207,24 @@ jobs:
         run: |
           set -euo pipefail
           classify() { python3 core/scripts/package_distribution.py --classify-tag "$1" --github-output "$2"; }
-          classify v2.0.0 "$RUNNER_TEMP/stable.out" >/dev/null
+          classify v1.0.0 "$RUNNER_TEMP/stable.out" >/dev/null
           grep -qx 'prerelease=false' "$RUNNER_TEMP/stable.out"
           grep -qx 'gh_release_flags=--latest' "$RUNNER_TEMP/stable.out"
-          classify v2.0.0-rc.1 "$RUNNER_TEMP/rc.out" >/dev/null
+          classify v1.0.0-rc.1 "$RUNNER_TEMP/rc.out" >/dev/null
           grep -qx 'prerelease=true' "$RUNNER_TEMP/rc.out"
           grep -qx 'gh_release_flags=--prerelease --latest=false' "$RUNNER_TEMP/rc.out"
-          for bad in v2.0 2.0.0 v2.0.0-dev.1 v2.0.0+build v02.0.0 early; do
+          for bad in v1.0 1.0.0 v1.0.0-dev.1 v1.0.0+build v01.0.0 early; do
             if classify "$bad" "$RUNNER_TEMP/bad.out" >/dev/null 2>&1; then
               echo "::error::tag '$bad' must be rejected"; exit 1
             fi
           done
-          core_version="$(python3 - <<'PY'
-          import sys
-          sys.path.insert(0, "core/scripts")
-          import package_distribution as p
-          from pathlib import Path
-          print(p.read_workspace_version(Path("core/Cargo.toml")))
-          PY
-          )"
-          python3 core/scripts/package_distribution.py --check-core-version "$core_version"
+          if [[ "$VERSION" != *-dev.* ]]; then
+            python3 core/scripts/package_distribution.py --check-core-version "$VERSION"
+          fi
           if python3 core/scripts/package_distribution.py --check-core-version "0.0.0-mismatch" >/dev/null 2>&1; then
             echo "::error::a mismatching core version must be rejected"; exit 1
           fi
-          echo "tag classification and core version dry runs passed (core ${core_version})"
+          echo "tag classification and core version checks passed for ${VERSION}"
       - name: Assemble the 4 production ZIPs (universal plugin + 3 OS bundles)
         run: |
           set -euo pipefail

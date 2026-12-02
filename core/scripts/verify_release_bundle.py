@@ -1490,7 +1490,7 @@ def section_tray(report: Report, ctx: dict[str, Any], iso: Isolated) -> None:
 
 
 # --------------------------------------------------------------------------------------------
-# section 9: G-M9 upgrade (v2-old -> v2-new)
+# section 9: G-M9 upgrade from the previous release
 # --------------------------------------------------------------------------------------------
 
 TAPS_COLUMNS_BEFORE_T6H = (
@@ -1633,7 +1633,7 @@ def status_hello(iso: Isolated) -> dict[str, Any]:
 
 
 def section_upgrade(report: Report, ctx: dict[str, Any], fixtures: Path, args: argparse.Namespace) -> None:
-    with report.section("upgrade", "G-M9: v2-old -> v2-new 稼働中 arbd のインプレースアップグレード") as sec:
+    with report.section("upgrade", "G-M9: 稼働中の旧版 arbd を新候補版へアップグレード") as sec:
         host_os = ctx["bundle_os"]
         new_root: Path = ctx["root"]
         work = ctx["work_dir"] / "upgrade"

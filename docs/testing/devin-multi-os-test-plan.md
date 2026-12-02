@@ -97,11 +97,11 @@ CI の `gate-windows` が自動で行い、アーティファクト `release-gat
 - `ffmpeg -f gdigrab` の画面録画（`win-playback.mp4`）。ウィンドウを前面に出し、画面と録画フレームが黒でないことを確認済み
 - ide-plugin の全 Gradle テストが Windows で走り、`WindowsPipeSecurityTest.win32CurrentUserSidIsAValidSidOnWindows` が skip されず成功
 
-## Suite F: v2 → v2 アップグレード（G-M9 の U3〜U5）
+## Suite F: 旧配布版からのアップグレード（G-M9 の U3〜U5）
 
 | ID | 内容 | 手順 |
 | --- | --- | --- |
-| U3 | v2-old → v2-new（稼働中 `arbd`、状態保持） | `verify_release_bundle.py --upgrade-from-zip <前リリースの ZIP>` の `upgrade` セクションが PASS。下記「前 `early` → 新候補プラグイン」で IDE 側も確認 |
+| U3 | 旧配布版 → 新候補版（稼働中 `arbd`、状態保持） | `verify_release_bundle.py --upgrade-from-zip <前リリースの ZIP>` の `upgrade` セクションが PASS。下記「前 `early` → 新候補プラグイン」で IDE 側も確認 |
 | U4 | `arb-tray` の再起動跨ぎ | `--check-tray --upgrade-from-zip ...` の `upgrade` セクション。トレイの標準エラーに「arbd に再接続しました」が出る |
 | U5 | 公開済み `early` からの実アップグレード | `gh release download early --pattern arb-<os>-<arch>.zip` で取得し、`--upgrade-from-zip` に渡す。CI は `release-gate.yml` が 3 OS で実施 |
 

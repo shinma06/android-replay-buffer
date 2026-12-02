@@ -13,6 +13,11 @@ on:
         description: '指定したブランチの 3 OS 配布ゲートを実行する'
         type: boolean
         default: false
+      release_gate_version_label:
+        description: '配布ゲートの版ラベル（空なら開発ビルド、正式版の例は 1.0.0）'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -26,6 +31,8 @@ jobs:
   release-gate:
     if: github.event_name == 'workflow_dispatch' && inputs.release_gate
     uses: ./.github/workflows/release-gate.yml
+    with:
+      version_label: ${{ inputs.release_gate_version_label }}
   test:
     if: ${{ !inputs.release_gate }}
     name: test

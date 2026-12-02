@@ -210,31 +210,28 @@ pub fn export_share_mp4(
         times,
     )?;
 
-    prepare_share_output(share_mp4_path)?;
+    // Refuse the copy before committing a kept bundle. Publication also checks
+    // no-replace atomically in case another export wins the path later.
+    if share_mp4_path.symlink_metadata().is_ok() {
+        return Err(DaemonError::Conflict(format!(
+            "share.mp4 output already exists: {}",
+            share_mp4_path.display()
+        )));
+    }
 
+    let info_codes;
     let (av_mux_report, encoding, burned, mut warnings, trimmed_bundle) = if params.keep_bundle {
         let trim = export_trim(
             ctx,
             source_bundle_dir,
             source_catalog_id,
             dest_parent,
-            &ExportTrimParams {
-                bundle_id_or_path: params.bundle_id.clone(),
-                in_frame_index: Some(range.first),
-                out_frame_index: Some(range.last),
-                in_time_ns: params.in_time_ns,
-                out_time_ns: params.out_time_ns,
-                dest_dir: params.dest_dir.clone(),
-                holder_pid: params.holder_pid,
-                burn_taps: params.burn_taps,
-                include_share_mp4: true,
-                share_output_path: Some(share_mp4_path.to_owned()),
-                trash_original: false,
-            },
+            &kept_bundle_params(params, range, share_mp4_path),
         )?;
         let report = trim
             .av_mux_report
             .ok_or_else(|| DaemonError::Internal("共有動画の検証結果がありません".into()))?;
+        info_codes = trim.info_codes;
         (
             report,
             trim.encoding,
@@ -247,6 +244,7 @@ pub fn export_share_mp4(
             (Some(trim.bundle_id), Some(trim.bundle_path), trim.warning),
         )
     } else {
+        let mut dirs = crate::save_policy::ExportDirs::default();
         let (report, burned, warnings) = mux_selected_media(
             ctx,
             reader.as_ref(),
@@ -254,12 +252,14 @@ pub fn export_share_mp4(
             range,
             params,
             share_mp4_path,
+            &mut dirs,
         )?;
         let encoding = crate::protocol::ExportVideoEncoding::from_counts(
             burned.reencoded.into(),
             range.last - range.first + 1,
             report.video_frame_count,
         );
+        info_codes = dirs.finish();
         (report, encoding, burned, warnings, (None, None, None))
     };
     let (trimmed_bundle_id, trimmed_bundle_path, commit_warning) = trimmed_bundle;
@@ -275,6 +275,7 @@ pub fn export_share_mp4(
 
     warnings.extend(range.frame_warning(params.in_frame_index, params.out_frame_index));
     Ok(ExportShareMp4Response {
+        info_codes,
         durations: ExportDurations::from_mux(range.end - range.start, &av_mux_report),
         encoding,
         burned_tap_count: burned.total,
@@ -297,24 +298,24 @@ pub fn export_share_mp4(
     })
 }
 
-fn prepare_share_output(share_mp4_path: &Path) -> Result<(), DaemonError> {
-    // Refuse an existing output before any trimmed WORM bundle is committed, so a doomed
-    // export never leaves an orphan trimmed bundle in the catalog.
-    if share_mp4_path.symlink_metadata().is_ok() {
-        return Err(DaemonError::Conflict(format!(
-            "share.mp4 output already exists: {}",
-            share_mp4_path.display()
-        )));
+fn kept_bundle_params(
+    params: &ExportShareMp4Params,
+    range: crate::trim_range::TrimRange,
+    share_mp4_path: &Path,
+) -> ExportTrimParams {
+    ExportTrimParams {
+        bundle_id_or_path: params.bundle_id.clone(),
+        in_frame_index: Some(range.first),
+        out_frame_index: Some(range.last),
+        in_time_ns: params.in_time_ns,
+        out_time_ns: params.out_time_ns,
+        dest_dir: params.dest_dir.clone(),
+        holder_pid: params.holder_pid,
+        burn_taps: params.burn_taps,
+        include_share_mp4: true,
+        share_output_path: Some(share_mp4_path.to_owned()),
+        trash_original: false,
     }
-
-    // Ensure destination parent exists only after validation passes.
-    if let Some(parent) = share_mp4_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    Ok(())
 }
 
 use crate::capture::TempFileGuard as TempFileCleanup;
@@ -400,6 +401,7 @@ fn mux_selected_media(
     range: crate::trim_range::TrimRange,
     params: &ExportShareMp4Params,
     output: &Path,
+    dirs: &mut crate::save_policy::ExportDirs,
 ) -> Result<(arb_media::AvMuxReport, DrawnGestures, Vec<WarningDetail>), DaemonError> {
     let source = track.path();
     let trimmed = range.realtime || range.first != 0 || range.last + 1 != track.frame_count();
@@ -473,6 +475,7 @@ fn mux_selected_media(
         ),
     };
     let warnings = burn_warnings(reader, params.burn_taps.then_some(burned.total))?;
+    dirs.prepare(crate::save_policy::output_parent(output)?)?;
     Ok((
         mux_share_mp4_for_span(
             selected,

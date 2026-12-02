@@ -140,7 +140,7 @@ def read_workspace_version(cargo_toml: Path) -> str | None:
 
 
 def detect_version(repo_root: Path) -> str:
-    return read_workspace_version(repo_root / "core" / "Cargo.toml") or "2.0.0-dev"
+    return read_workspace_version(repo_root / "core" / "Cargo.toml") or "1.0.0"
 
 
 def check_core_version(repo_root: Path, expected: str) -> str | None:
