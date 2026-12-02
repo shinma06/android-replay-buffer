@@ -108,11 +108,21 @@ Miri の隔離環境ではファイルシステムと mmap を使えないため
 | KON-4 | OS 検出は `HostOs.kt` のみ、`HostOs.*` 分岐は `HostOs`/`ArbPaths`/`LocalIpcTransport`/`Win32NamedPipes` のみ | 同上 |
 | KON-5 | `client-core` は IntelliJ/Jewel/Compose/Swing を import しない。プラグインと client-core の本番・テストコードで、旧設定移行器・旧設定ストアを参照するファイルは 0 件 | 同上 |
 | KON-6 | 音声の「非対応」表示（`音声キャプチャ非対応` / `音声: 非対応`）を書けるのは `AudioPolicyTable` だけ。`AudioPolicyTable.classOf` は `else` のない網羅 `when`（PDD G8-7） | 同上 |
-| RS-1 | `arb-core` の通常依存 ⊆ {serde, serde_json, thiserror}、`arb-cli`/`arb-tray` はエンジン crate に依存しない、`arb-storage`/`arb-media`/`arb-adb` 間の横依存なし、`arb-core` 本番コードに FS・ネット・プロセス・スレッド・時計・OS cfg なし | `core/scripts/check-architecture.py` |
+| RS-1 | `arb-core` の通常依存 ⊆ {arb-verified, serde, serde_json, thiserror}、`arb-verified` の通常依存 ⊆ {vstd}（`arb-cli`/`arb-tray` などの上位から参照しない）、`arb-cli`/`arb-tray` はエンジン crate に依存しない、`arb-storage`/`arb-media`/`arb-adb` 間の横依存なし、`arb-core`・`arb-verified` の本番コードに FS・ネット・プロセス・スレッド・時計・OS cfg なし | `core/scripts/check-architecture.py` |
 | RS-2 | OS `cfg` は `arb-os`、`arb-media/src/codec/`、`arb-tray/src/native_tray.rs` のみ | 同上 |
-| RS-3 | `forbid(unsafe_code)`: `arb-core`/`arb-storage`/`arb-adb`/`arb-cli`/`arbd`。`deny(unsafe_code)`: `arb-media`/`arb-tray`（許可は `videotoolbox_backend.rs` と `native_tray.rs` のみ） | 同上 |
+| RS-3 | `forbid(unsafe_code)`: `arb-core`/`arb-verified`/`arb-storage`/`arb-adb`/`arb-cli`/`arbd`。`deny(unsafe_code)`: `arb-media`/`arb-tray`（許可は `videotoolbox_backend.rs` と `native_tray.rs` のみ） | 同上 |
 | RS-4 | 本番コードの直接 `fs::rename` は `arb-os/src/fs.rs` のみ | 同上 |
-| RS-5 | ライブラリ 5 crate の非テストコードで `unwrap`/`expect` を clippy で禁止、`arbd` の全 RPC が GUI（`ArbdRpcClient`）/CLI/MCP から呼ばれ、クライアントが未実装 RPC を呼ばない。`bundle.gc`・`bundle.forget` は GUI と CLI に必須で、人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの操作）は MCP の実装に現れない | 同上 |
+| RS-5 | ライブラリ 6 crate（`arb-verified` を含む）の非テストコードで `unwrap`/`expect` を clippy で禁止、`arbd` の全 RPC が GUI（`ArbdRpcClient`）/CLI/MCP から呼ばれ、クライアントが未実装 RPC を呼ばない。`bundle.gc`・`bundle.forget` は GUI と CLI に必須で、人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの操作）は MCP の実装に現れない | 同上 |
+
+### 2.5 Verus カーネル（PDD Kit）
+
+Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-verified` で Verus により無制限の入力長・全整数域で証明する。ここは第六の層ではなく、既存の五層の隣に置く。依存は `vstd` だけで、通常の `cargo build` / `cargo test` は Verus を必要としない。手順・反則封鎖・ミューテーション非空虚は [PDD Kit](../pdd/README.md)。
+
+| 項目 | 内容 |
+|---|---|
+| 検証 | `python3 core/scripts/pdd-check.py --verify`（`verus --edition=2024 --crate-type=lib --no-cheating --output-json`）。`--no-cheating` が止めない抜け道は同じスクリプトの静的ゲートが禁じる |
+| 非空虚 | `python3 core/scripts/pdd-check.py --verify --mutations`。`docs/pdd/mutants/*.json` の全ミュータントが検証エラーで落ちること |
+| 頻度 | `core/scripts/verify.sh` が自己試験と静的ゲートを毎回、`.github/workflows/pdd-verus.yml` が検証・ミューテーション・レシートを実行 |
 
 ## 3. 実測結果
 
@@ -215,7 +225,7 @@ K10 追加時の macOS 実測は `arb-media` 15/15 成功、正規化 0.42 秒�
 | 構造ガード | `check-architecture.py` は RS-1〜RS-5 違反 0、RPC 41 件がクライアントと一致 |
 | ライセンス | `check-licenses.py` は 351 パッケージで GPL/AGPL 違反 0 |
 
-## 4. TCB 公理（TCB-01〜TCB-24）
+## 4. TCB 公理（TCB-01〜TCB-25）
 
 各公理について、(a) 依存する形式層、(b) 公理を実環境で固定する自動テスト、(c) 未検証の境界を記す。
 
@@ -245,6 +255,7 @@ K10 追加時の macOS 実測は `arb-media` 15/15 成功、正規化 0.42 秒�
 | TCB-22 | adbd の service requested 行を logd が付けた UID 0・2000 とタグで認証できる | 注入要求の時刻・件数 | API 37 AVD で確認。K17 の UID・座標境界と共有コマンド表 | API 28〜36 と OEM 端末の書式・出力は未検証。対話シェル内・非 ADB 注入は観測範囲外 |
 | TCB-23 | API 37 の実測では `am_crash` の先頭は `[pid,user]`、従来形式は `[user,pid]`。両方が正なら同一 boot・プロセスの ±2 秒の FATAL 行で照合する。既存の保存物も読取時に照合し、根拠がなければ保存値を保持する。根拠は `crash-detail-table.json` の CD-API37。logd が付ける UID と、プロセス終了を書くシステムの書式の意味。`ActivityManager`（system_server、UID 1000）の `Force stopping <pkg> appid=… user=…: <理由>`・`Killing <pid>:<proc>/<uid> (adj N): <理由>`（新しい API は `stop <pkg> due to …`、古い API は `stop <pkg>`）・`Process <proc> (pid N) has died: <状態>`・`ANR in <proc>`（`PID:`・`Reason:` は同じレコードか直後の行）、lmkd（API 29 以降の UID 1069、タグ `lowmemorykiller`）の `Kill '<proc>' (pid), uid …, oom_score_adj …; reason: …`、events の `am_kill`（30023、`[User,PID,Process,OomAdj,Reason]`、API により末尾に数値の Rss）・`am_proc_died`（30011、API 28 は 3 項目、以降は OomAdj・ProcState が続く）・`am_anr`（30008、`[User,pid,Package,Flags,reason]`） | G9、共有表 `crash-detail-table.json` | `core/crates/arb-core/tests/crash_detail.rs` が表の全行（偽装 UID 10xxx の拒否、force-stop 2 行の統合、クラッシュ直後の has died の抑止、UID 未報告の events の採用を含む）を検査 | 合成ログで検証。実機の API 28〜37・OEM での書式差、API 28 のカーネル lowmemorykiller（kmsg のみで logcat に出ない）、UID を報告しない端末でのテキスト行（採用しない）は未検証 |
 | TCB-24 | 端末の `CLOCK_BOOTTIME` とホストの連続時計の相対ドリフトは 200 ppm 以内、端末の triple（boottime・monotonic・realtime）とホストの時計標本（連続・壁時計）はそれぞれ 1 ms 以内のずれで読まれ。旧形式では窓終端からトリガー壁時計の記録までの遅延に上限を置けず、`trigger_estimate` の半幅にはこの遅延を含めない（`trigger_delay_unbounded: true`） | K22（包含の前提） | `core/crates/arb-core/src/time.rs` の `clock_offset_tests`、`core/crates/arbd/src/clock_offset.rs` の試験、`t2b_mcp_share_audio_e2e` の `trigger_estimate`、`storage_integration` の `host_clock_anchor_is_written_to_the_manifest_only` | 実機・AVD でのホストとのずれ（#591 の約 1.7 秒）の照合、NTP の段階的な補正中の値、ホストの壁時計が保存とプローブの間に跳んだ場合の扱いは未検証 |
+| TCB-25 | Verus（`rust_verify`）と同梱 Z3 4.16.0、固定した rustc 1.100.0、`vstd` の公理は健全である。`core/crates/arb-verified` の `verus!` 内の本体と仕様だけが検証対象で、`--no-cheating` が止めない抜け道（`verifier::external`、`exec_allows_no_decreases_clause`、`verus!` の外のコード、`verus_keep_ghost`／`verus_only` による Cargo と Verus の分岐、`external_*_specification`、`inline_air_stmt`、`unsafe`）は `pdd-check.py` が構文で禁じる | PDD Kit（`pdd-check.py`、`.github/workflows/pdd-verus.yml`）、ミューテーション非空虚 | `python3 core/scripts/pdd-check.py --self-test`（抜け道ごとの検出と、コメント・文字列の誤検出なし）、`--verify --mutations`（`docs/pdd/mutants/*.json` の全ミュータントが検証エラーで落ちる） | Verus と Z3 の健全性そのもの。`verus --version` と `vstd` の版は `core/scripts/verus-toolchain.json` で固定し、`pdd-check.py` が一致を検査する。`verus!` の外の `#[cfg(test)]` 試験は証明の対象外。Cargo が消去した後の機械語と検証した抽象の一致は rustc を信頼する |
 
 ### S7 の Studio トリム状態機械
 

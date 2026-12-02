@@ -14,25 +14,31 @@ else
     exit 1
 fi
 
-echo "==> [1/7] cargo fmt --check"
+echo "==> [1/9] cargo fmt --check"
 cargo fmt --manifest-path "${CORE_DIR}/Cargo.toml" --all --check
 
-echo "==> [2/7] cargo clippy --all-targets -- -D warnings"
+echo "==> [2/9] cargo clippy --all-targets -- -D warnings"
 cargo clippy --manifest-path "${CORE_DIR}/Cargo.toml" --workspace --all-targets -- -D warnings
 
-echo "==> [3/7] cargo test"
+echo "==> [3/9] cargo test"
 cargo test --manifest-path "${CORE_DIR}/Cargo.toml" --workspace
 
-echo "==> [4/7] license check (GPL/AGPL-free guard)"
+echo "==> [4/9] license check (GPL/AGPL-free guard)"
 python3 "${CORE_DIR}/scripts/check-licenses.py" --manifest-path "${CORE_DIR}/Cargo.toml"
 
-echo "==> [5/7] architecture structural guards (RS-1..RS-6)"
+echo "==> [5/9] architecture structural guards (RS-1..RS-6)"
 python3 "${CORE_DIR}/scripts/check-architecture.py"
 
-echo "==> [6/7] sara check --strict"
+echo "==> [6/9] PDD Kit anti-cheat self-test (every rule catches its bypass)"
+python3 "${CORE_DIR}/scripts/pdd-check.py" --self-test
+
+echo "==> [7/9] PDD Kit static gates (manifest lockstep + arb-verified anti-cheat; no Verus needed)"
+python3 "${CORE_DIR}/scripts/pdd-check.py" --static-only
+
+echo "==> [8/9] sara check --strict"
 (cd "${REPO_ROOT}" && "${SARA_BIN}" check --strict -c docs/sara.toml)
 
-echo "==> [7/7] REQ -> downstream SPEC coverage check"
+echo "==> [9/9] REQ -> downstream SPEC coverage check"
 (cd "${REPO_ROOT}" && "${SARA_BIN}" report matrix --format json -c docs/sara.toml) | python3 -c '
 import json, sys
 data = json.load(sys.stdin)

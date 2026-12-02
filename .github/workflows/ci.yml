@@ -70,6 +70,10 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --manifest-path core/Cargo.toml --workspace --no-deps
+      - name: PDD Kit static gates (anti-cheat self-test, manifest lockstep, arb-verified scan)
+        run: |
+          python3 core/scripts/pdd-check.py --self-test
+          python3 core/scripts/pdd-check.py --static-only
       - name: Helper script self-tests
         run: |
           python3 core/scripts/devin_verify_player_matrix.py --self-test

@@ -1,0 +1,16 @@
+[package]
+name = "arb-verified"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure, Verus-verified kernels for Android Replay Buffer (ARB). Zero IO, zero clock, zero OS code; only vstd."
+
+# `vstd` is the only dependency: the Verus `verus!` macro erases ghost code, so a stock
+# `cargo build`/`cargo test` needs no Verus binary. Verification runs through the standalone
+# `verus` CLI pinned in `core/scripts/verus-toolchain.json` (see `core/scripts/pdd-check.py`).
+# The `=` pin must stay in lockstep with that manifest (checked by `pdd-check.py`).
+[dependencies]
+vstd = "=0.0.0-2026-11-29-0413"
+
+[lints]
+workspace = true
