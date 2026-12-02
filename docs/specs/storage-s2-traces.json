@@ -26,15 +26,19 @@
     {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":"completed","staging":false,"bundle":"active","leases":0,"legacyKept":true,"foreignStagingKept":true}},
     {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":"completed","staging":false,"bundle":"active","leases":0,"legacyKept":true,"foreignStagingKept":true}}
   ]},
-  {"name": "crash-before-commit-drops-the-provisional-pin", "init": 0, "steps": [
+  {"name": "crash-before-commit-keeps-the-provisional-save-retryable", "init": 0, "steps": [
     {"action":{"AcquireDataLock":0},"expect":{"writers":1,"chunks":[],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
     {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false]],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
     {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
     {"action":{"Phase1PinAndParams":{"usable":true}},"expect":{"writers":1,"chunks":[[0,true],[0,true]],"job":"provisional","staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
-    {"action":"DaemonCrashAndRecover","expect":{"writers":0,"chunks":[[0,false],[0,false]],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
-    {"action":{"AcquireDataLock":1},"expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
-    {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
-    {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}}
+    {"action":"DaemonCrashAndRecover","expect":{"writers":0,"chunks":[[0,true],[0,true]],"job":"failed_retryable","staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":{"AcquireDataLock":1},"expect":{"writers":1,"chunks":[[0,true],[0,true]],"job":"failed_retryable","staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":"Retry","expect":{"writers":1,"chunks":[[0,true],[0,true]],"job":"active","staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":"Phase2StageWrite","expect":{"writers":1,"chunks":[[0,true],[0,true]],"job":"active","staging":true,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":{"Phase2AtomicRename":{"parent_sync_ok":true}},"expect":{"writers":1,"chunks":[[0,true],[0,true]],"job":"active","staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":"Phase2CatalogRegister","expect":{"writers":1,"chunks":[[0,true],[0,true]],"job":"active","staging":false,"bundle":"active","leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":"Phase2CompleteJob","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":"completed","staging":false,"bundle":"active","leases":0,"legacyKept":true,"foreignStagingKept":true}},
+    {"action":"WriteChunk","expect":{"writers":1,"chunks":[[0,false],[0,false]],"job":"completed","staging":false,"bundle":"active","leases":0,"legacyKept":true,"foreignStagingKept":true}}
   ]},
   {"name": "crash-while-staged-recovers-retryable-and-retries", "init": 0, "steps": [
     {"action":{"AcquireDataLock":0},"expect":{"writers":1,"chunks":[],"job":null,"staging":false,"bundle":null,"leases":0,"legacyKept":true,"foreignStagingKept":true}},

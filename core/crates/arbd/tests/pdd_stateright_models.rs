@@ -667,7 +667,9 @@ struct Chunk {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum JobPhase {
-    /// Pins + params held in memory only (not yet durable).
+    /// Phase 1 wrote the materialization params and then the pin journal (both durable), but
+    /// the catalog row is not committed yet. Startup recovery admits a journal with params as
+    /// a job (`recover_provisional_jobs`), so the save survives a crash as `FailedRetryable`.
     Pinned,
     /// Phase-1 SQL commit done: pins and params are durable.
     Committed,
@@ -700,8 +702,10 @@ impl Job {
     const fn terminal(&self) -> bool {
         matches!(self.phase, JobPhase::Completed | JobPhase::Discarded)
     }
+    /// A provisional save is durable once it pinned at least one chunk: without a pin journal
+    /// there is nothing for startup recovery to admit.
     const fn durable(&self) -> bool {
-        !matches!(self.phase, JobPhase::Pinned)
+        !matches!(self.phase, JobPhase::Pinned) || self.pins != 0
     }
 }
 
@@ -860,13 +864,12 @@ impl S2State {
         if let Some(mut j) = self.job {
             j.staging = None;
             match j.phase {
-                JobPhase::Pinned => {
-                    self.release_pins(j.pins);
+                JobPhase::Pinned if j.pins == 0 => {
                     self.job = None;
                     self.just_recovered = true;
                     return;
                 }
-                JobPhase::Committed | JobPhase::Staged | JobPhase::Renamed => {
+                JobPhase::Pinned | JobPhase::Committed | JobPhase::Staged | JobPhase::Renamed => {
                     j.phase = JobPhase::FailedRetryable;
                 }
                 JobPhase::Registered => j.phase = JobPhase::Completed,

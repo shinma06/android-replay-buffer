@@ -2988,6 +2988,34 @@ fn stream_gap(start: i64, end: i64, detail: String) -> DiscontinuityEvent {
     }
 }
 
+/// Startup recovery of saves, in the order `DaemonServer::start` runs it (S2 / S13).
+///
+/// A save that crashed after Phase 1 pinned its window (pin journal and materialization
+/// parameters are both durable) but before its catalog row was committed is first admitted as
+/// a `Pinned` job; [`Catalog::recover_on_startup_with_pins`] then turns every interrupted job
+/// into `FailedRetryable`, releases the journals of finished jobs and re-creates journals
+/// missing for active ones.
+///
+/// # Errors
+///
+/// Returns [`DaemonError`] if the pin journal, a parameter file or the catalog cannot be read
+/// or written.
+pub fn recover_saves_on_startup(
+    data_dir: &Path,
+    catalog: &Catalog,
+    pins: &PinJournal,
+    now_utc: &str,
+) -> Result<
+    (
+        arb_storage::catalog::RecoveryReport,
+        arb_storage::catalog::PinReconcileReport,
+    ),
+    DaemonError,
+> {
+    recover_provisional_jobs(data_dir, catalog, pins)?;
+    Ok(catalog.recover_on_startup_with_pins(now_utc, pins)?)
+}
+
 pub(super) fn recover_provisional_jobs(
     data_dir: &Path,
     catalog: &Catalog,

@@ -2447,9 +2447,12 @@ impl DaemonServer {
         // discarded / unknown jobs are released and journals missing for active jobs are
         // re-created, so a crash between `complete_job` and `unpin_job` cannot leak pins.
         let pin_journal = PinJournal::open(&config.paths.data_dir)?;
-        capture::recover_provisional_jobs(&config.paths.data_dir, &catalog, &pin_journal)?;
-        let (recovery, pin_reconcile) =
-            catalog.recover_on_startup_with_pins(&utc_now_iso8601(), &pin_journal)?;
+        let (recovery, pin_reconcile) = capture::recover_saves_on_startup(
+            &config.paths.data_dir,
+            &catalog,
+            &pin_journal,
+            &utc_now_iso8601(),
+        )?;
 
         let (crash_tx, crash_rx) = mpsc::channel();
         let mut capture = CapturePipeline::open(

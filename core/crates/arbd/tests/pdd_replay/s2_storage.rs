@@ -3,9 +3,13 @@
 //! and the `data_dir` `SingleInstanceLock`, all on a temporary directory.
 //!
 //! The harness only composes public storage calls in the order `arbd` uses them; it keeps no
-//! state machine of its own. A daemon crash drops every handle without running destructors
-//! that would clean up (a staging directory is leaked as on process death) and reopens through
-//! `Catalog::recover_on_startup_with_pins`, as `DaemonServer::start` does.
+//! state machine of its own. Phase 1 writes the materialization params that a real
+//! `CapturePipeline::phase1_pin` produced and then pins, as `pin_window` does. A daemon crash
+//! drops every handle without running destructors that would clean up (a staging directory is
+//! leaked as on process death) and reopens through `arbd::capture::recover_saves_on_startup`,
+//! the function `DaemonServer::start` runs. A parent-directory `fsync` failure after the rename
+//! goes through `StorageError::committed_bundle_path_on_parent_sync_error`, which decides that
+//! the bundle is already published (arbd's warning path is covered by `e2e_scenarios`).
 //!
 //! Projection limits (the traces avoid these model transitions): a host reboot (the production
 //! restore also purges unpinned chunks of the earlier boot), discarding a job that is already
@@ -15,8 +19,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use arb_adb::mock::CaptureEvent;
+use arb_adb::wire::HeartbeatPayload;
+use arb_core::selection::SelectionPolicy;
+use arb_storage::StorageError;
+use arbd::capture::{CapturePipeline, SharedDiskSpaceProvider, recover_saves_on_startup};
 
 use arb_core::state::{BundleLifecycleState, RingBudgetPolicy, SaveJobState};
 use arb_os::OsError;
@@ -109,7 +119,7 @@ pub(crate) enum Drift {
     UnpinOnCommit,
     /// Purges with the decision of the earlier GC preview instead of re-checking.
     PurgeFromStaleMark,
-    /// Reopens the storage without `recover_on_startup_with_pins`.
+    /// Reopens the storage without `recover_saves_on_startup`.
     SkipStartupRecovery,
 }
 
@@ -180,6 +190,66 @@ fn manifest(dir: &Path, id: &str, created: &str) -> Result<(), String> {
     });
     fs::write(dir.join("video.mp4"), []).map_err(|e| e.to_string())?;
     fs::write(dir.join("manifest.json"), manifest.to_string()).map_err(|e| e.to_string())
+}
+
+/// Phase-1 params exactly as production writes them: a real `CapturePipeline` pins a window and
+/// its process "dies" (the `PendingSave` is leaked) before the SQL commit. Returns the file's
+/// directory relative to `data_dir` and its bytes; startup recovery keys it by job id.
+fn provisional_params() -> &'static (PathBuf, Vec<u8>) {
+    static PARAMS: OnceLock<(PathBuf, Vec<u8>)> = OnceLock::new();
+    PARAMS.get_or_init(|| {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let disk = FakeDisk(Arc::new(AtomicU64::new(1 << 40)));
+        let mut cap = CapturePipeline::open(
+            tmp.path(),
+            RingBudgetPolicy::default(),
+            SharedDiskSpaceProvider::new(Arc::new(disk)),
+        )
+        .expect("capture pipeline");
+        cap.begin_session("emulator-5554");
+        for t in [100_000_000_000, 101_000_000_000] {
+            cap.ingest_event(CaptureEvent::Heartbeat {
+                pc_cont_ns: t,
+                boot_id: "boot-0".into(),
+                payload: HeartbeatPayload {
+                    boottime_ns: t,
+                    monotonic_ns: t,
+                    realtime_ns: t,
+                    streams: vec![],
+                },
+            })
+            .expect("heartbeat");
+        }
+        let pending = cap
+            .phase1_pin(10, &tmp.path().join("bundles"), SelectionPolicy::default())
+            .expect("phase 1 pin");
+        let id = pending.job_id().to_owned();
+        std::mem::forget(pending);
+        let name = format!("{id}.params.json");
+        let file = walk(tmp.path())
+            .into_iter()
+            .find(|p| p.file_name().is_some_and(|n| n == name.as_str()))
+            .expect("Phase 1 wrote the params before pinning");
+        let dir = file
+            .parent()
+            .and_then(|d| d.strip_prefix(tmp.path()).ok())
+            .expect("params under data_dir")
+            .to_path_buf();
+        (dir, fs::read(&file).expect("params"))
+    })
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).expect("read_dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -287,14 +357,28 @@ impl Prod {
         Ok(())
     }
 
-    fn rename(&mut self) -> Result<(), String> {
+    fn rename(&mut self, parent_sync_ok: bool) -> Result<(), String> {
         let now = self.now();
         let job = self.job()?;
         let staging = job.staging.take().ok_or("not staged")?;
         let bundle = Self::bundle_id(job);
         manifest(staging.staging_path(), &bundle, &now)?;
         fs::remove_file(staging.staging_path().join(STAGING_OWNER)).map_err(err)?;
-        staging.commit().map_err(err)?;
+        let published = staging.commit().map_err(err)?;
+        if !parent_sync_ok {
+            // The rename is durable and only the parent `fsync` failed: storage must classify
+            // the error as an already-published bundle, which is then registered as usual.
+            let failure = StorageError::Os(OsError::CommittedParentSyncFailed {
+                path: published.clone(),
+                source: std::io::Error::other("parent directory fsync failure"),
+            });
+            let kept = failure
+                .committed_bundle_path_on_parent_sync_error()
+                .ok_or_else(|| format!("not classified as published: {failure}"))?;
+            if kept != published || !kept.join("manifest.json").exists() {
+                return Err(format!("published bundle not kept at {}", kept.display()));
+            }
+        }
         Ok(())
     }
 
@@ -305,21 +389,21 @@ impl Prod {
         }
         self.locks = [None, None];
         self.marked = false;
-        // The in-memory admission of an uncommitted job dies with the process.
-        if let Some(job) = &self.job
-            && self.catalog.save_job(&job.id).map_err(err)?.is_none()
-        {
-            self.job = None;
-        }
         let (ring, catalog) = Self::open(&self.data, &self.disk)?;
-        // `DaemonServer::start` order: catalog recovery and pin reconciliation, then the ring.
+        // `DaemonServer::start` order: provisional admission, catalog recovery and pin
+        // reconciliation, then the ring.
         drop(std::mem::replace(&mut self.ring, ring));
         self.catalog = catalog;
         if self.drift != Drift::SkipStartupRecovery {
             let journal = PinJournal::open(&self.data).map_err(err)?;
-            self.catalog
-                .recover_on_startup_with_pins(&self.now(), &journal)
+            recover_saves_on_startup(&self.data, &self.catalog, &journal, &self.now())
                 .map_err(err)?;
+        }
+        // A job that startup recovery did not admit died with the process.
+        if let Some(job) = &self.job
+            && self.catalog.save_job(&job.id).map_err(err)?.is_none()
+        {
+            self.job = None;
         }
         self.ring = RingStore::open_with_disk_provider(
             &self.data,
@@ -371,6 +455,11 @@ impl Production<S2Action, Obs> for Prod {
                 let chunks: Vec<String> =
                     self.ring.chunks().into_iter().map(|c| c.chunk_id).collect();
                 if !chunks.is_empty() {
+                    // `pin_window`: the params are durable before the first pin.
+                    let (dir, bytes) = provisional_params();
+                    let dir = self.data.join(dir);
+                    fs::create_dir_all(&dir).map_err(err)?;
+                    fs::write(dir.join(format!("{id}.params.json")), bytes).map_err(err)?;
                     self.ring
                         .pin_chunks(&id, &final_dir, chunks, &now)
                         .map_err(err)?;
@@ -400,7 +489,7 @@ impl Production<S2Action, Obs> for Prod {
                 }
             }
             S2Action::Phase2StageWrite => self.stage()?,
-            S2Action::Phase2AtomicRename { .. } => self.rename()?,
+            S2Action::Phase2AtomicRename { parent_sync_ok } => self.rename(parent_sync_ok)?,
             S2Action::Phase2CatalogRegister => {
                 let job = self.job.as_ref().ok_or("no job")?;
                 self.catalog
