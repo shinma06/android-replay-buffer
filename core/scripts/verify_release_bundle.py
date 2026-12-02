@@ -2,7 +2,7 @@
 """Cold-install verification of the *shipped* Android Replay Buffer (ARB) release ZIPs (G-M3 / G-M4).
 
 Pure Python 3 stdlib (Linux / macOS / Windows, UTF-8 safe). The harness never uses the repository's
-build output: it extracts `arb-<os>-<arch>.zip` (and optionally the universal `arb-ide-plugin-*.zip`)
+build output: it extracts `arb-<os>-<arch>-<version>.zip` (and optionally the universal `arb-ide-plugin-*.zip`)
 into an isolated temporary directory outside the repository and drives only the extracted
 `bin/arbd`, `bin/arb-cli` and `bin/arb-tray` with `ARB_DATA_DIR` / `ARB_CACHE_DIR` /
 `ARB_RUNTIME_DIR` pointing into that directory.
@@ -72,6 +72,15 @@ LICENSE_FILES = ("LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md")
 PLUGIN_LICENSE_DIR = "licenses"
 UNIVERSAL_NATIVE_SLUGS = ("linux-x86_64", "macos-arm64", "windows-x86_64")
 BUNDLE_RE = re.compile(r"^arb-(linux|macos|windows)-([a-z0-9_]+)$")
+# Release asset names are `arb-<os>-<arch>-<version>.zip`; the unversioned legacy `arb-<os>-<arch>.zip`
+# (older `early` releases) is still accepted. The folder inside the ZIP is always `arb-<os>-<arch>/`.
+BUNDLE_ZIP_NAME_RE = re.compile(r"^(arb-(linux|macos|windows)-([a-z0-9_]+))(?:-([0-9A-Za-z][0-9A-Za-z._+-]*))?\.zip$")
+
+
+def parse_bundle_zip_name(name: str) -> tuple[str, str, str, str | None] | None:
+    """Returns (inner folder stem, os, arch, version or None for a legacy name) or None."""
+    match = BUNDLE_ZIP_NAME_RE.fullmatch(name)
+    return (match.group(1), match.group(2), match.group(3), match.group(4)) if match else None
 EXPECTED_MCP_TOOLS = (
     "arb_status",
     "arb_list_bundles",
@@ -670,10 +679,10 @@ def verify_plugin_zip(
 def section_bundle_integrity(report: Report, ctx: dict[str, Any]) -> None:
     with report.section("bundle-integrity", "配布 ZIP のクリーン展開と整合") as sec:
         zip_path: Path = ctx["bundle_zip"]
-        match = re.match(r"^(arb-(?:linux|macos|windows)-[a-z0-9_]+)\.zip$", zip_path.name)
-        if not sec.check("bundle ZIP is named arb-<os>-<arch>.zip", bool(match), zip_path.name):
+        parsed = parse_bundle_zip_name(zip_path.name)
+        if not sec.check("bundle ZIP is named arb-<os>-<arch>-<version>.zip (legacy arb-<os>-<arch>.zip accepted)", parsed is not None, zip_path.name):
             return
-        stem = match.group(1)  # type: ignore[union-attr]
+        stem = parsed[0]  # type: ignore[index]
         bundle_os = BUNDLE_RE.match(stem).group(1)  # type: ignore[union-attr]
         ctx["bundle_os"] = bundle_os
         ctx["bundle_stem"] = stem
@@ -2109,17 +2118,27 @@ def self_test() -> int:
         require("bundle-integrity flags a binary that needs GLIBC_2.43", any(not c["pass"] and "GLIBC_2.43" in str(c["detail"]) for c in glibc_checks), glibc_checks)
         require("bundle-integrity passes the baseline for stub Linux bundles", all(c["pass"] for c in [c for s in run_static(tmp, bundle, universal_plugin, "universal", "x86_64").sections for c in s.checks if "Ubuntu 22.04" in c["name"]]))
         # previous release identical to the candidate: strict by default, opt-in keeps a real hot-swap
-        probe = tmp / "arb-linux-x86_64.zip"
-        for version, tag, matches in (
-            ("2.0.0-dev.abcdef0", "early", True),
-            ("2.0.0-dev.abcdef1", "early", False),
-            ("2.0.0", "v2.0.0", True),
-            ("2.0.1", "v2.0.0", False),
+        for probe_name in ("arb-linux-x86_64.zip", "arb-linux-x86_64-9.9.9-dev.1234567.zip"):
+            probe = tmp / probe_name
+            for version, tag, matches in (
+                ("2.0.0-dev.abcdef0", "early", True),
+                ("2.0.0-dev.abcdef1", "early", False),
+                ("2.0.0", "v2.0.0", True),
+                ("2.0.1", "v2.0.0", False),
+            ):
+                with zipfile.ZipFile(probe, "w") as archive:
+                    archive.writestr(f"arb-linux-x86_64/arb-ide-plugin-{version}.zip", b"")
+                require(f"release provenance {version} / {tag} ({probe_name})",
+                        bundle_matches_release(probe, tag, "abcdef0" + "0" * 33) == matches)
+        for name, expected in (
+            ("arb-linux-x86_64-1.0.0.zip", ("arb-linux-x86_64", "linux", "x86_64", "1.0.0")),
+            ("arb-macos-arm64-1.1.0-dev.d2750e3.zip", ("arb-macos-arm64", "macos", "arm64", "1.1.0-dev.d2750e3")),
+            ("arb-windows-x86_64.zip", ("arb-windows-x86_64", "windows", "x86_64", None)),
+            ("arb-ide-plugin-1.0.0.zip", None),
+            ("arb-linux-x86_64-.zip", None),
+            ("SHA256SUMS.txt", None),
         ):
-            with zipfile.ZipFile(probe, "w") as archive:
-                archive.writestr(f"{probe.stem}/arb-ide-plugin-{version}.zip", b"")
-            require(f"release provenance {version} / {tag}",
-                    bundle_matches_release(probe, tag, "abcdef0" + "0" * 33) == matches)
+            require(f"bundle ZIP name {name}", parse_bundle_zip_name(name) == expected, parse_bundle_zip_name(name))
         cand_zip = build_stub_bundle(tmp, "linux", "x86_64", universal_plugin)
         prev_dir = tmp / "prev-same"
         prev_dir.mkdir()
@@ -2191,7 +2210,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--same-core-previous-bundle", nargs=3, metavar=("ZIP", "TAG", "CANDIDATE"),
                     help="print whether a downloaded release bundle matches the tag and candidate core tree")
     ap.add_argument("--check-elf-compat", nargs="+", type=Path, metavar="BINARY", help="print the highest GLIBC / GLIBCXX each Linux binary requires and exit non-zero above the Ubuntu 22.04 baseline (glibc 2.35, GLIBCXX 3.4.30)")
-    ap.add_argument("--bundle-zip", type=Path, help="arb-<os>-<arch>.zip to verify")
+    ap.add_argument("--bundle-zip", type=Path, help="arb-<os>-<arch>-<version>.zip to verify (legacy arb-<os>-<arch>.zip accepted)")
     ap.add_argument("--plugin-zip", type=Path, help="universal arb-ide-plugin-*.zip (also checked against the bundle-embedded copy)")
     ap.add_argument("--plugin-scope", choices=("universal", "host-only"), default="universal", help="require 3 OS native dirs (default) or only the bundle's OS")
     ap.add_argument("--out-dir", type=Path, default=Path("release-bundle-out"))
@@ -2200,7 +2219,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--fixtures-dir", type=Path, help="directory holding gate-gop1s / gate-gop5s bundles produced by the arb_gate_bundle example")
     ap.add_argument("--generator", type=Path, help="path to the compiled arb_gate_bundle example (default: core/target/release/examples, else cargo run)")
     ap.add_argument("--legacy-fixtures", type=Path, default=REPO_ROOT / "fixtures" / "legacy-schema4", help="read-only schema 4 fixture tree")
-    ap.add_argument("--upgrade-from-zip", type=Path, help="a previous arb-<os>-<arch>.zip: its arbd is started first and the new launcher must upgrade it in place (omit to self-verify with pseudo-old state)")
+    ap.add_argument("--upgrade-from-zip", type=Path, help="a previous arb-<os>-<arch>-<version>.zip (or legacy arb-<os>-<arch>.zip): its arbd is started first and the new launcher must upgrade it in place (omit to self-verify with pseudo-old state)")
     ap.add_argument("--allow-same-previous-arbd", action="store_true", help="accept a --upgrade-from-zip whose arbd is byte-identical to the candidate (reproducible build, core/ unchanged since that release); the upgrade is then run against a copy of it with a distinct build_id. Default: an identical previous release fails")
     ap.add_argument("--check-tray", action="store_true", help="also verify arb-tray cold start, single instance and clean exit (needs a GUI session or Xvfb)")
     ap.add_argument("--static-only", action="store_true", help="only verify ZIP contents (use when the bundle OS differs from the host)")
@@ -2214,14 +2233,14 @@ def prepare_old_release(report: Report, ctx: dict[str, Any], args: argparse.Name
         return
     with report.section("upgrade-source", "旧リリース ZIP の展開") as sec:
         zip_path = args.upgrade_from_zip.resolve()
-        match = re.match(r"^(arb-(linux|macos|windows)-[a-z0-9_]+)\.zip$", zip_path.name)
-        if not sec.check("previous release ZIP is named arb-<os>-<arch>.zip", zip_path.is_file() and bool(match), zip_path.name):
+        parsed = parse_bundle_zip_name(zip_path.name)
+        if not sec.check("previous release ZIP is named arb-<os>-<arch>-<version>.zip (legacy arb-<os>-<arch>.zip accepted)", zip_path.is_file() and parsed is not None, zip_path.name):
             return
-        if not sec.check("previous release is for this OS", match.group(2) == ctx["bundle_os"], match.group(2)):  # type: ignore[union-attr]
+        if not sec.check("previous release is for this OS", parsed[1] == ctx["bundle_os"], parsed[1]):  # type: ignore[index]
             return
         old_extract = ctx["work_dir"] / "old-extract"
         safe_extract(zip_path, old_extract)
-        old_root = old_extract / match.group(1)  # type: ignore[union-attr]
+        old_root = old_extract / parsed[0]  # type: ignore[index]
         ok = all((old_root / "bin" / exe(b, ctx["bundle_os"])).is_file() for b in BINARIES)
         sec.check("previous release carries arbd / arb-cli / arb-tray", ok, str(old_root))
         old_sha = sha256_file(old_root / "bin" / exe("arbd", ctx["bundle_os"])) if ok else ""
@@ -2279,7 +2298,10 @@ def distinct_old_release(sec: Section, old_root: Path, work_dir: Path, bundle_os
 def bundle_matches_release(bundle: Path, tag: str, commit: str) -> bool:
     # early uploads assets before moving its tag. Check the version inside the actual
     # OS archive so a concurrent refresh cannot supply a different previous build.
-    prefix = f"{bundle.stem}/arb-ide-plugin-"
+    parsed = parse_bundle_zip_name(bundle.name)
+    if parsed is None:
+        return False
+    prefix = f"{parsed[0]}/arb-ide-plugin-"
     with zipfile.ZipFile(bundle) as archive:
         versions = [name[len(prefix):-4] for name in archive.namelist()
                     if name.startswith(prefix) and name.endswith(".zip") and "/" not in name[len(prefix):]]
@@ -2341,11 +2363,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.bundle_zip.is_file():
         print(f"ERROR: bundle ZIP not found: {args.bundle_zip}", file=sys.stderr)
         return 2
-    match = re.match(r"^arb-(linux|macos|windows)-([a-z0-9_]+)\.zip$", args.bundle_zip.name)
-    if not match:
-        print(f"ERROR: unexpected bundle name {args.bundle_zip.name}", file=sys.stderr)
+    parsed_name = parse_bundle_zip_name(args.bundle_zip.name)
+    if not parsed_name:
+        print(f"ERROR: unexpected bundle name {args.bundle_zip.name} (expected arb-<os>-<arch>-<version>.zip)", file=sys.stderr)
         return 2
-    bundle_os, bundle_arch = match.group(1), match.group(2)
+    bundle_os, bundle_arch = parsed_name[1], parsed_name[2]
     host_os = normalize_os()
     if bundle_os != host_os and not args.static_only:
         print(f"ERROR: bundle is for {bundle_os} but this host is {host_os}; pass --static-only to verify only the ZIP contents", file=sys.stderr)
