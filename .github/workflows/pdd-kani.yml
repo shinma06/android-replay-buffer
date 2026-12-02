@@ -25,6 +25,8 @@ on:
       - 'core/crates/arb-adb/src/wire.rs'
       - 'core/crates/arbd/src/touch_calibration.rs'
       - 'core/crates/arb-core/src/**'
+      - 'core/crates/arb-verified/src/**'
+      - 'core/crates/arb-verified/Cargo.toml'
 
 concurrency:
   group: pdd-kani-${{ github.ref }}

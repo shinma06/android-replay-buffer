@@ -6,6 +6,7 @@ license.workspace = true
 description = "Single-writer local daemon for Android Replay Buffer (ARB)."
 
 [dependencies]
+arb-verified = { path = "../arb-verified" }
 arb-adb.workspace = true
 arb-core.workspace = true
 arb-media.workspace = true
