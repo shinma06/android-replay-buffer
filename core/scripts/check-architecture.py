@@ -44,7 +44,7 @@ HUMAN_MANAGED_RPC = {
 # accounting arithmetic to the Verus-verified `arb-verified` kernel. Each must still call its kernel
 # (a comment does not count) and must not grow a hand-rolled copy of the delegated arithmetic.
 # rel path -> (kernel module, forbidden production patterns)
-RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\(\s*u128::from\b", r"\bhost_free_bytes\s*\.\s*saturating_sub\(")
+RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\s*\(\s*u128\s*::\s*from\b", r"\bhost_free_bytes\s*\.\s*saturating_sub\s*\(")
 S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-storage/src/ring.rs": ("ring", RING_ARITHMETIC),
     "arb-core/src/state.rs": ("ring", (RING_ARITHMETIC[1],)),
@@ -149,17 +149,76 @@ def grep(src: str, pattern: re.Pattern[str]):
             yield n, line.strip()
 
 
+def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
+    """Names through which `src` reaches `arb_verified::<kernel>`.
+
+    Returns (module bindings, imported function names). A function is an imported name that starts
+    with a lowercase letter; `Type`s and `CONST`s are not calls.
+    """
+    modules: set[str] = set()
+    functions: set[str] = set()
+    stmt = re.compile(r"\buse\s+arb_verified\s*::\s*([^;]*);")
+    for m in stmt.finditer(src):
+        rest = m.group(1).strip()
+        if rest.startswith("{"):  # use arb_verified::{ring, select as s};
+            for item in re.split(r"\s*,\s*", rest.strip("{} \n")):
+                parts = re.fullmatch(r"(\w+)(?:\s+as\s+(\w+))?", item.strip())
+                if parts and parts.group(1) == kernel:
+                    modules.add(parts.group(2) or kernel)
+            continue
+        head = re.match(rf"{kernel}\b\s*(.*)", rest, re.S)
+        if not head:
+            continue
+        tail = head.group(1).strip()
+        alias = re.fullmatch(r"as\s+(\w+)", tail)
+        if not tail or alias:
+            modules.add(alias.group(1) if alias else kernel)
+            continue
+        if not tail.startswith("::"):
+            continue
+        tail = tail[2:].strip().strip("{} \n")
+        for item in filter(None, re.split(r"\s*,\s*", tail)):
+            parts = re.fullmatch(r"(\w+)(?:\s+as\s+(\w+))?", item.strip())
+            if not parts:
+                continue
+            name, alias_name = parts.group(1), parts.group(2)
+            if name == "self":
+                modules.add(alias_name or kernel)
+            elif name[:1].islower():
+                functions.add(alias_name or name)
+    return modules, functions
+
+
+def delegates_to_kernel(src: str, kernel: str) -> bool:
+    """True when production code calls a function of `arb_verified::<kernel>`.
+
+    An import, a re-export, a type or a string alone does not count: the decision must actually
+    run in the kernel.
+    """
+    code = LITERAL.sub(lambda m: "\n" * m.group().count("\n"), src)
+    call = r"\s*(?:::\s*<[^>]*>\s*)?\("
+    if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
+        return True
+    modules, functions = kernel_bindings(code, kernel)
+    if any(re.search(rf"(?<![\w:]){m}\s*::\s*[a-z_]\w*{call}", code) for m in modules):
+        return True
+    return any(re.search(rf"(?<![\w:.]){f}{call}", code) for f in functions)
+
+
 def rs7_violations(rel: str, src: str) -> list[str]:
     """RS-7 for one delegated wrapper; `src` is its production view (`production_text`)."""
     kernel, forbidden = S2C_WRAPPERS[rel]
     out: list[str] = []
-    call = re.compile(rf"\barb_verified\s*::\s*(?:{kernel}\b|\{{[^}}]*\b{kernel}\b)")
-    if not call.search(src):
-        out.append(f"{rel} no longer calls `arb_verified::{kernel}` in production code; "
+    if not delegates_to_kernel(src, kernel):
+        out.append(f"{rel} no longer calls a function of `arb_verified::{kernel}` in production code; "
                    "the verified kernel must make this decision (S2C=0)")
+    # Whole-source match (strings blanked), so line breaks inside the expression do not hide it.
+    code = LITERAL.sub(lambda m: "\n" * m.group().count("\n"), src)
     for pattern in forbidden:
-        for n, line in grep(src, re.compile(pattern)):
-            out.append(f"{rel}:{n}: hand-rolled arithmetic duplicates `arb_verified::{kernel}`: {line}")
+        for m in re.finditer(pattern, code):
+            n = code.count("\n", 0, m.start()) + 1
+            out.append(f"{rel}:{n}: hand-rolled arithmetic duplicates `arb_verified::{kernel}`: "
+                       f"{' '.join(m.group().split())}")
     return out
 
 
@@ -182,37 +241,67 @@ def self_test() -> int:
         if bool(got) != violations:
             problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
 
-    for rel, (kernel, forbidden) in S2C_WRAPPERS.items():
-        ok = "use arb_verified::ring::{self, Meta};\nfn f() { ring::plan(); }\n" if kernel == "ring" else \
-            f"use arb_verified::{kernel} as kernel;\nfn f() {{ kernel::go(); }}\n"
-        expect(f"{rel}: delegating wrapper is clean", rel, ok, False)
-        expect(f"{rel}: grouped import counts as a call", rel,
-               f"use arb_verified::{{{kernel}, other}};\n", False)
-        expect(f"{rel}: kernel never called", rel, "fn f() { local_copy(); }\n", True)
-        expect(f"{rel}: kernel named only in a comment", rel, f"// arb_verified::{kernel}\nfn f() {{}}\n", True)
-        expect(f"{rel}: kernel called only under cfg(test)", rel,
-               f"#[cfg(test)]\nmod tests {{ use arb_verified::{kernel}; }}\n", True)
+    snippets = {
+        RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
+                             "t.saturating_add\n    (u128\n    ::from(x))"],
+        RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],
+    }
+    for rel, (k, forbidden) in S2C_WRAPPERS.items():
+        clean = {
+            "module alias": f"use arb_verified::{k}::{{self as kernel, Type}};\nfn f() {{ kernel::go(); }}\n",
+            "self import": f"use arb_verified::{k}::{{self, Type}};\nfn f() {{ {k}::go::<u8>(1); }}\n",
+            "plain alias": f"use arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "grouped crate import": f"use arb_verified::{{{k}, other}};\nfn f() {{ {k}::go(); }}\n",
+            "function import": f"use arb_verified::{k}::{{Type, go}};\nfn f() {{ go(1); }}\n",
+            "full path": f"fn f() {{ arb_verified::{k}::go(1); }}\n",
+        }
+        for label, raw in clean.items():
+            expect(f"{rel}: delegating wrapper ({label}) is clean", rel, raw, False)
+        base = clean["module alias"]
+        bad = {
+            "kernel never mentioned": "fn f() { local_copy(); }\n",
+            "kernel only imported": f"use arb_verified::{k}::{{self as kernel, Type}};\nfn f() {{ local_copy(); }}\n",
+            "kernel type used, never called": f"use arb_verified::{k}::{{self as kernel, Type}};\n"
+                                              "fn f() { let _ = kernel::Type::A; local_copy(); }\n",
+            "kernel function imported, never called": f"use arb_verified::{k}::{{go}};\nfn f() {{ local_copy(); }}\n",
+            "call only in a comment": f"// arb_verified::{k}::go(1)\nfn f() {{ local_copy(); }}\n",
+            "call only in a string": f'const S: &str = "arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
+            "call only under cfg(test)": f"#[cfg(test)]\nmod tests {{ fn t() {{ arb_verified::{k}::go(1); }} }}\n",
+            "kernel function only re-exported": f"pub use arb_verified::{k}::{{Type, go}};\nfn f() {{ local_copy(); }}\n",
+            "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
+        }
+        for label, raw in bad.items():
+            expect(f"{rel}: {label}", rel, raw, True)
         for pattern in forbidden:
-            literal = {RING_ARITHMETIC[0]: "total.saturating_add(u128::from(x))",
-                       RING_ARITHMETIC[1]: "host_free_bytes.saturating_sub(incoming)"}[pattern]
-            expect(f"{rel}: `{literal}` in production", rel, f"{ok}fn g() {{ let _ = {literal}; }}\n", True)
-            expect(f"{rel}: `{literal}` in cfg(test)", rel,
-                   f"{ok}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
-            expect(f"{rel}: `{literal}` in a comment", rel, f"{ok}// {literal}\n", False)
-            expect(f"{rel}: `{literal}` in a string", rel, f'{ok}const S: &str = "{literal}";\n', False)
-    # The real wrappers pass today and fail once the delegated arithmetic comes back.
-    for rel, (_, forbidden) in S2C_WRAPPERS.items():
+            for literal in snippets[pattern]:
+                tag = literal.replace("\n", "⏎")
+                expect(f"{rel}: `{tag}` in production", rel, f"{base}fn g() {{ let _ = {literal}; }}\n", True)
+                expect(f"{rel}: `{tag}` in cfg(test)", rel,
+                       f"{base}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
+                expect(f"{rel}: `{tag}` in a comment", rel, f"{base}/* {literal} */\n", False)
+                expect(f"{rel}: `{tag}` in a string", rel, f'{base}const S: &str = "{literal}";\n', False)
+    # The real wrappers pass today, fail once the delegated arithmetic comes back, and fail once
+    # every kernel call is replaced by a local stand-in.
+    for rel, (k, forbidden) in S2C_WRAPPERS.items():
         path = CRATES / rel
         if not path.is_file():
             problems.append(f"{rel}: wrapper file is missing")
             continue
         raw = path.read_text(encoding="utf-8")
         expect(f"{rel}: real wrapper", rel, raw, False)
-        for literal in ("host_free_bytes.saturating_sub(x)", "t.saturating_add(u128::from(x))",
-                        "t.saturating_sub(u128::from(x))"):
-            if any(re.search(p, literal) for p in forbidden):
-                expect(f"{rel}: real wrapper + injected `{literal}`", rel,
+        for pattern in forbidden:
+            for literal in snippets[pattern]:
+                expect(f"{rel}: real wrapper + injected `{literal.replace(chr(10), '⏎')}`", rel,
                        raw + f"\nfn injected() {{ let _ = {literal}; }}\n", True)
+        prod = production_text(raw)
+        modules, functions = kernel_bindings(LITERAL.sub("_", prod), k)
+        names = sorted(modules | functions)
+        stripped = prod
+        for name in names:
+            stripped = re.sub(rf"(?<![\w:.]){name}(\s*::\s*[a-z_]\w*)?(\s*(?:::\s*<[^>]*>\s*)?\()", r"local_copy\2", stripped)
+        stripped = re.sub(rf"\barb_verified\s*::\s*{k}\s*::\s*[a-z_]\w*", "local_copy", stripped)
+        if not rs7_violations(rel, stripped):
+            problems.append(f"{rel}: real wrapper with every kernel call replaced still passes RS-7")
     for p in problems:
         print(f"check-architecture self-test: {p}", file=sys.stderr)
     if problems:
