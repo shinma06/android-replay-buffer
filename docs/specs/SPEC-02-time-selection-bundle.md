@@ -42,10 +42,12 @@ satisfies:
 | 同じ boot の `Anchored` | 共通分類器では中心 ± 誤差半幅が窓と交差すれば `InRange`。ライブ保存の確定ログ・映像にはさらに中心時刻が窓内という制限がある | 半幅だけが交差する窓外の確定ログや映像を出力に足さない |
 | 同じ boot の `Bounded` | 区間全体が窓内なら採用、完全に外なら除外 | 部分交差は `UncertainTime` |
 | `Unanchored` または boot 不一致 | 確定時刻として採用しない | 共通分類は不確実。受信時刻による近傍条件に従い、上限付きサイドカーに隔離する |
-| 実時間トリム | バンドル先頭からの整数 ns の半開区間 `[IN, OUT)`。表示中の先頭・末尾フレームから同一 boot のデバイス時刻へ写し、閉区間の選別器には最後の対象 ns（OUT − 1）を渡す | 境界をまたぐ同期済みスワイプは端点を補間。主ログ・入力の `relative_time_ns` は選択先頭基準とし、元の時計情報と親の選択区間も保存する |
+| 実時間トリム | バンドル先頭からの整数 ns の半開区間 `[IN, OUT)`。表示中の先頭・末尾フレームから同一 boot のデバイス時刻へ写し、閉区間の選別器には最後の対象 ns（OUT − 1）を渡す。写した端点が `i64` に収まらない場合は飽和させず、`-32602` で拒否する | 境界をまたぐ同期済みスワイプは端点を補間。主ログ・入力の `relative_time_ns` は選択先頭基準とし、元の時計情報と親の選択区間も保存する |
 | フレーム指定トリム | IN・OUT とも含む。対応する映像フレームの採否はインデックスで決める | 既存の隔離記録を優先して引き継ぎ、上限超過を計上する |
 
 隔離の既定は PC 受信窓の前後 2 秒、50,000 件、16 MiB。境界ドレインは有効なストリームの水位到達または既定 500 ms まで。`drain_timeout_ms` は整数 0〜5000 ms（両端を含む）。範囲外は RPC・MCP とも `-32602`。末尾の到達を裏付けられない場合は `tail_may_be_incomplete` を立てる。窓より前の時刻は表示しない。窓外の時計アンカーや IDR は時刻変換・復号だけに使う。例外は次節の引き継ぎフレームで、窓先頭 `W0` から表示が始まるので、この原則を守る。[選別・ドレイン](../../core/crates/arb-core/src/selection.rs)・[保存経路](../../core/crates/arbd/src/capture.rs)
+
+分類・分割・保存窓・ドレイン・実時間トリムの閉区間の判定は、Verus で証明した [`arb-verified::select`](../../core/crates/arb-verified/src/select.rs) が行う。`arb-core` と `arbd` は値を受け渡すだけで、判定の写しを持たない。守る条件・エッジケース・証明に含めない境界は [INTENT-002](../pdd/INTENT-002-time-selection-and-window-identity.md) にある。
 
 管理域（データディレクトリ配下の bundles）外への保存（dest_dir、output_dir_override）は unmanaged で、GC（IDE の整理、`arb-cli bundles gc`）の物理削除対象外です。保存結果は `storage_scope: "unmanaged"` と `info_codes` の `not_gc_managed` でこれを示します。実体を手動で移動・削除し、元の保存先が missing になったら IDE または `arb-cli bundles forget <id>` で登録を解除します。バンドルの退避・復元・GC・forget は人間が管理し、MCP からは行いません。
 

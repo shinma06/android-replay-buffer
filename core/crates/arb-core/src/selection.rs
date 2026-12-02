@@ -9,7 +9,15 @@
 //!   count and byte budget.
 //! - Trim reuses the identical classifier and carries forward existing
 //!   unanchored sidecar records transparently without silently dropping them.
+//!
+//! Every decision is made by the Verus-verified kernel `arb_verified::select`
+//! (`docs/pdd/INTENT-002-time-selection-and-window-identity.md`). This module reduces each
+//! record to the plain values the kernel reads (`boot_id` equality becomes one `bool`), calls
+//! the kernel and maps its result back to the serde types; it holds no decision logic itself.
 
+use arb_verified::select::{
+    self as kernel, AlignMeta, Decision, Mem, Policy, RecMeta, WinKind, WinMeta,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -431,6 +439,77 @@ impl AlignedRecord for TapRecord {
     }
 }
 
+/// Reduces an alignment to what the kernel reads: its `boot_id` becomes "is it the window's
+/// boot epoch".
+fn align_meta(alignment: &TimeAlignment, window_boot_id: &str) -> AlignMeta {
+    match alignment {
+        TimeAlignment::Anchored {
+            boot_id,
+            boottime_ns,
+            half_width_ns,
+            ..
+        } => AlignMeta::Anchored {
+            same_boot: boot_id == window_boot_id,
+            boottime_ns: *boottime_ns,
+            half_width_ns: *half_width_ns,
+        },
+        TimeAlignment::Bounded {
+            boot_id,
+            min_boottime_ns,
+            max_boottime_ns,
+            ..
+        } => AlignMeta::Bounded {
+            same_boot: boot_id == window_boot_id,
+            lo_ns: *min_boottime_ns,
+            hi_ns: *max_boottime_ns,
+        },
+        TimeAlignment::Unanchored { .. } => AlignMeta::Unanchored,
+    }
+}
+
+/// The window without its `boot_id`, as the kernel reads it.
+const fn win_meta(window: &WindowSpec) -> WinMeta {
+    let kind = match window {
+        WindowSpec::RealElapsed { .. } => WinKind::RealElapsed,
+        WindowSpec::FrameRange {
+            in_frame_index,
+            out_frame_index,
+            ..
+        } => WinKind::FrameRange {
+            in_idx: *in_frame_index,
+            out_idx: *out_frame_index,
+        },
+    };
+    WinMeta {
+        kind,
+        start_ns: window.start_boottime_ns(),
+        end_ns: window.end_boottime_ns(),
+        ingest_start_ns: window.ingest_start_cont_ns(),
+        ingest_end_ns: window.ingest_end_cont_ns(),
+    }
+}
+
+/// Everything the kernel reads from one record selected against `window`.
+fn rec_meta<T: AlignedRecord>(record: &T, window: &WindowSpec) -> RecMeta {
+    RecMeta {
+        align: align_meta(record.time_alignment(), window.boot_id()),
+        ingest_ns: record.pc_ingest_cont_ns(),
+        bytes: record.estimated_bytes(),
+        frame_index: record.frame_index(),
+    }
+}
+
+const fn membership(mem: Mem) -> Membership {
+    match mem {
+        Mem::InRange => Membership::InRange,
+        Mem::OutOfRange => Membership::OutOfRange,
+        Mem::UncertainPartial => Membership::UncertainTime(UncertainPlacement::PartialOverlap),
+        Mem::UncertainProximity => {
+            Membership::UncertainTime(UncertainPlacement::UnanchoredProximity)
+        }
+    }
+}
+
 /// Pure three-valued classifier shared by save and trim.
 ///
 /// - `Anchored` (same `boot_id`): overlaps `[W_start, W_end]` with `±half_width_ns`
@@ -441,53 +520,10 @@ impl AlignedRecord for TapRecord {
 /// - `Unanchored` or cross-boot ->
 ///   [`Membership::UncertainTime`]`(`[`UncertainPlacement::UnanchoredProximity`]`)`.
 pub fn classify_alignment(alignment: &TimeAlignment, window: &WindowSpec) -> Membership {
-    let w_start = i128::from(window.start_boottime_ns()).min(i128::from(window.end_boottime_ns()));
-    let w_end = i128::from(window.start_boottime_ns()).max(i128::from(window.end_boottime_ns()));
-    let w_boot = window.boot_id();
-
-    match alignment {
-        TimeAlignment::Anchored {
-            boot_id,
-            boottime_ns,
-            half_width_ns,
-            ..
-        } => {
-            if boot_id != w_boot {
-                return Membership::UncertainTime(UncertainPlacement::UnanchoredProximity);
-            }
-            let center = i128::from(*boottime_ns);
-            let hw = i128::from(*half_width_ns);
-            let lo = center - hw;
-            let hi = center + hw;
-            if lo <= w_end && hi >= w_start {
-                Membership::InRange
-            } else {
-                Membership::OutOfRange
-            }
-        }
-        TimeAlignment::Bounded {
-            boot_id,
-            min_boottime_ns,
-            max_boottime_ns,
-            ..
-        } => {
-            if boot_id != w_boot {
-                return Membership::UncertainTime(UncertainPlacement::UnanchoredProximity);
-            }
-            let lo = i128::from(*min_boottime_ns).min(i128::from(*max_boottime_ns));
-            let hi = i128::from(*min_boottime_ns).max(i128::from(*max_boottime_ns));
-            if lo >= w_start && hi <= w_end {
-                Membership::InRange
-            } else if hi < w_start || lo > w_end {
-                Membership::OutOfRange
-            } else {
-                Membership::UncertainTime(UncertainPlacement::PartialOverlap)
-            }
-        }
-        TimeAlignment::Unanchored { .. } => {
-            Membership::UncertainTime(UncertainPlacement::UnanchoredProximity)
-        }
-    }
+    membership(kernel::classify_alignment(
+        align_meta(alignment, window.boot_id()),
+        win_meta(window),
+    ))
 }
 
 /// Classifies a single [`AlignedRecord`] against `window`.
@@ -495,55 +531,14 @@ pub fn classify_alignment(alignment: &TimeAlignment, window: &WindowSpec) -> Mem
 /// For video frame records (`record.frame_index().is_some()`) evaluated against
 /// [`WindowSpec::FrameRange`], same-boot frames are selected strictly by
 /// `frame_index ∈ [in_frame_index, out_frame_index]` so timestamp half-width
-/// overlap never leaks neighbor `in - 1` or `out + 1` frames into a trim. All
-/// other streams and window kinds use [`classify_alignment`].
+/// overlap never leaks neighbor `in - 1` or `out + 1` frames into a trim. Against
+/// [`WindowSpec::RealElapsed`], a same-boot `Anchored` record must have its centre inside the
+/// window. All other streams and window kinds use [`classify_alignment`].
 pub fn classify_record<T: AlignedRecord>(record: &T, window: &WindowSpec) -> Membership {
-    // The uncertainty interval is useful for classification, but a save may not
-    // publish an anchored timestamp outside its requested real-time interval.
-    if let (
-        WindowSpec::RealElapsed {
-            start_boottime_ns,
-            end_boottime_ns,
-            ..
-        },
-        TimeAlignment::Anchored {
-            boottime_ns,
-            boot_id,
-            ..
-        },
-    ) = (window, record.time_alignment())
-        && boot_id == window.boot_id()
-        && !(*start_boottime_ns.min(end_boottime_ns)..=*start_boottime_ns.max(end_boottime_ns))
-            .contains(boottime_ns)
-    {
-        return Membership::OutOfRange;
-    }
-    if let (
-        WindowSpec::FrameRange {
-            boot_id: w_boot,
-            in_frame_index,
-            out_frame_index,
-            ..
-        },
-        Some(frame_index),
-    ) = (window, record.frame_index())
-    {
-        match record.time_alignment() {
-            TimeAlignment::Anchored { boot_id, .. } | TimeAlignment::Bounded { boot_id, .. } => {
-                if boot_id != w_boot {
-                    return Membership::UncertainTime(UncertainPlacement::UnanchoredProximity);
-                }
-                if frame_index >= *in_frame_index && frame_index <= *out_frame_index {
-                    return Membership::InRange;
-                }
-                return Membership::OutOfRange;
-            }
-            TimeAlignment::Unanchored { .. } => {
-                return Membership::UncertainTime(UncertainPlacement::UnanchoredProximity);
-            }
-        }
-    }
-    classify_alignment(record.time_alignment(), window)
+    membership(kernel::classify_record(
+        rec_meta(record, window),
+        win_meta(window),
+    ))
 }
 
 /// Destination lane of a record admitted by [`partition_with`].
@@ -568,75 +563,62 @@ pub(crate) struct PartitionTally {
     pub(crate) excluded_count: usize,
 }
 
-fn try_quarantine<T: AlignedRecord>(
-    record: T,
-    tally: &mut PartitionTally,
-    policy: &SelectionPolicy,
-    emit: &mut impl FnMut(Lane, T),
-) {
-    let rec_bytes = record.estimated_bytes();
-    let next_bytes = tally.unanchored_bytes.saturating_add(rec_bytes);
-    if tally.unanchored_records < policy.max_unanchored_records
-        && next_bytes <= policy.max_unanchored_bytes
-    {
-        tally.unanchored_bytes = next_bytes;
-        tally.unanchored_records += 1;
-        emit(Lane::Unanchored, record);
-    } else {
-        tally.unanchored_truncated_count = tally.unanchored_truncated_count.saturating_add(1);
-    }
-}
-
-/// Partition core of [`select_for_trim_with_truncated`]: routes every record to `emit`
-/// (in input order, `source_unanchored` first) or counts it, with `classify` deciding
-/// membership and `ingest_window_ns` the window's `(ingest_start, ingest_end)`.
+/// Partition core of [`select_for_trim_with_truncated`]: hands every record to the kernel's
+/// `partition` and routes the admitted ones to `emit` in input order, `source_unanchored`
+/// first.
+///
+/// `meta_of` reduces a `source_main` record to what the kernel reads. It is never called on a
+/// `source_unanchored` record: only the size of a prior sidecar record reaches the kernel, so
+/// such a record is never classified.
 pub(crate) fn partition_with<T: AlignedRecord>(
     source_main: impl IntoIterator<Item = T>,
     source_unanchored: impl IntoIterator<Item = T>,
     source_unanchored_truncated_count: usize,
-    ingest_window_ns: (i64, i64),
+    window: WinMeta,
     policy: &SelectionPolicy,
-    mut classify: impl FnMut(&T) -> Membership,
+    meta_of: impl FnMut(&T) -> RecMeta,
     mut emit: impl FnMut(Lane, T),
 ) -> PartitionTally {
-    let ingest_min = i128::from(ingest_window_ns.0).min(i128::from(ingest_window_ns.1));
-    let ingest_max = i128::from(ingest_window_ns.0).max(i128::from(ingest_window_ns.1));
-    let margin = i128::from(policy.unanchored_ingest_margin_ns);
-    let prox_lo = ingest_min - margin;
-    let prox_hi = ingest_max + margin;
+    let prior: Vec<T> = source_unanchored.into_iter().collect();
+    let main: Vec<T> = source_main.into_iter().collect();
+    let prior_meta: Vec<RecMeta> = prior
+        .iter()
+        .map(|record| RecMeta {
+            align: AlignMeta::Unanchored,
+            ingest_ns: 0,
+            bytes: record.estimated_bytes(),
+            frame_index: None,
+        })
+        .collect();
+    let main_meta: Vec<RecMeta> = main.iter().map(meta_of).collect();
 
-    let mut tally = PartitionTally {
-        unanchored_records: 0,
-        unanchored_bytes: 0,
-        unanchored_truncated_count: source_unanchored_truncated_count,
-        excluded_count: 0,
-    };
+    let out = kernel::partition(
+        &prior_meta,
+        &main_meta,
+        source_unanchored_truncated_count,
+        window,
+        Policy {
+            margin_ns: policy.unanchored_ingest_margin_ns,
+            max_records: policy.max_unanchored_records,
+            max_bytes: policy.max_unanchored_bytes,
+        },
+    );
 
-    // 1. Carry forward existing source unanchored sidecar records FIRST so
-    //    newly-uncertain records cannot evict them under quarantine caps.
-    for record in source_unanchored {
-        try_quarantine(record, &mut tally, policy, &mut emit);
-    }
-
-    // 2. Partition `source_main` using the exact same classifier as save.
-    for record in source_main {
-        match classify(&record) {
-            Membership::InRange => emit(Lane::Main, record),
-            Membership::OutOfRange => {
-                tally.excluded_count = tally.excluded_count.saturating_add(1);
-            }
-            Membership::UncertainTime(_) => {
-                let ingest = i128::from(record.pc_ingest_cont_ns());
-                if ingest >= prox_lo && ingest <= prox_hi {
-                    try_quarantine(record, &mut tally, policy, &mut emit);
-                } else {
-                    tally.excluded_count = tally.excluded_count.saturating_add(1);
-                }
-            }
+    // One decision per record, `prior` first: the kernel's output order is the input order.
+    for (record, decision) in prior.into_iter().chain(main).zip(out.decisions) {
+        match decision {
+            Decision::Main => emit(Lane::Main, record),
+            Decision::Quarantine => emit(Lane::Unanchored, record),
+            Decision::Excluded | Decision::Truncated => {}
         }
     }
 
-    tally
+    PartitionTally {
+        unanchored_records: out.tally.quarantine_kept,
+        unanchored_bytes: out.tally.quarantine_bytes,
+        unanchored_truncated_count: out.tally.truncated,
+        excluded_count: out.tally.excluded,
+    }
 }
 
 /// Partitions a stream of records into `main`, `unanchored`, and exclusion/truncation counts.
@@ -681,12 +663,9 @@ pub fn select_for_trim_with_truncated<T: AlignedRecord>(
         source_main,
         source_unanchored,
         source_unanchored_truncated_count,
-        (
-            frame_window.ingest_start_cont_ns(),
-            frame_window.ingest_end_cont_ns(),
-        ),
+        win_meta(frame_window),
         policy,
-        |record| classify_record(record, frame_window),
+        |record| rec_meta(record, frame_window),
         |lane, record| match lane {
             Lane::Main => main.push(record),
             Lane::Unanchored => unanchored.push(record),
@@ -721,15 +700,15 @@ pub const fn evaluate_stream_drain(
     elapsed_drain_ms: u64,
     policy: &SelectionPolicy,
 ) -> DrainOutcome {
-    if let Some(hb) = latest_stream_heartbeat_ns
-        && hb >= trigger_boottime_ns
-    {
-        return DrainOutcome::DrainedComplete;
-    }
-    if elapsed_drain_ms >= policy.drain_timeout_ms {
-        DrainOutcome::TimedOutTailIncomplete
-    } else {
-        DrainOutcome::Waiting
+    match kernel::evaluate_stream_drain(
+        trigger_boottime_ns,
+        latest_stream_heartbeat_ns,
+        elapsed_drain_ms,
+        policy.drain_timeout_ms,
+    ) {
+        kernel::DrainOutcome::DrainedComplete => DrainOutcome::DrainedComplete,
+        kernel::DrainOutcome::Waiting => DrainOutcome::Waiting,
+        kernel::DrainOutcome::TimedOutTailIncomplete => DrainOutcome::TimedOutTailIncomplete,
     }
 }
 

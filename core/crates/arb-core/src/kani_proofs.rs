@@ -38,6 +38,7 @@ use crate::time::{
     ClockTimeline, ClockTimelineConfig, DeviceClockTriple, PcSyncProbe, TimeAlignment,
     TimestampSemantics, UncertaintyReason,
 };
+use arb_verified::select::{AlignMeta, RecMeta, WinKind, WinMeta};
 
 fn any_boot() -> String {
     if kani::any() {
@@ -410,10 +411,13 @@ fn k2_prior_sidecar_two_consumes_budget_first() {
 }
 
 // K2 slice level: the real `partition_with` core that `select_records` /
-// `select_for_trim_with_truncated` call, run on fixed stack arrays of `Copy` records whose
-// membership is symbolic (the composed classifier `classify_record` is K1's job). No `String`,
-// `TimeAlignment` or output `Vec` is built, which is what ran the full-`Vec` harnesses above
-// out of memory.
+// `select_for_trim_with_truncated` call, which hands every record to the Verus-verified
+// `arb_verified::select::partition`. It runs on fixed stack arrays of `Copy` records whose
+// membership is symbolic: `k2_meta` gives each record the kernel alignment that has exactly that
+// membership in `K2_WINDOW_NS` (classification over the full domain is K1's job). No `String`
+// or `TimeAlignment` is built, which is what ran the full-`Vec` harnesses above out of memory.
+// The result is checked against an independent record-by-record reference walk, so these
+// harnesses are a differential cross-check of the verified kernel and of the glue around it.
 #[derive(Debug, Clone, Copy)]
 struct K2Rec {
     tag: u8,
@@ -422,7 +426,7 @@ struct K2Rec {
     bytes: usize,
 }
 
-/// Never read: `partition_with` takes membership from its `classify` argument.
+/// Never read: `partition_with` takes the kernel's view of a record from its `meta_of` argument.
 static K2_ALIGNMENT: TimeAlignment = TimeAlignment::Unanchored {
     pc_ingest_cont_ns: 0,
     reason: UncertaintyReason::NoClockAnchor,
@@ -443,6 +447,36 @@ impl AlignedRecord for K2Rec {
 /// Prior sidecar records carry tags `>= K2_PRIOR`.
 const K2_PRIOR: u8 = 100;
 const K2_MAX: usize = 4;
+/// Time interval of the slice window; `k2_meta` places every record relative to it.
+const K2_WINDOW_NS: (i64, i64) = (0, 10);
+
+/// The kernel's view of `r`: an alignment whose membership in `K2_WINDOW_NS` is `r.membership`.
+fn k2_meta(r: &K2Rec) -> RecMeta {
+    let align = match r.membership {
+        Membership::InRange => AlignMeta::Anchored {
+            same_boot: true,
+            boottime_ns: 5,
+            half_width_ns: 0,
+        },
+        Membership::OutOfRange => AlignMeta::Anchored {
+            same_boot: true,
+            boottime_ns: 20,
+            half_width_ns: 0,
+        },
+        Membership::UncertainTime(UncertainPlacement::PartialOverlap) => AlignMeta::Bounded {
+            same_boot: true,
+            lo_ns: 5,
+            hi_ns: 20,
+        },
+        Membership::UncertainTime(UncertainPlacement::UnanchoredProximity) => AlignMeta::Unanchored,
+    };
+    RecMeta {
+        align,
+        ingest_ns: r.ingest,
+        bytes: r.bytes,
+        frame_index: None,
+    }
+}
 
 fn any_k2_rec(tag: u8) -> K2Rec {
     K2Rec {
@@ -497,14 +531,20 @@ fn k2_slice_case<const P: usize, const M: usize>(prior_truncated: usize) -> K2Ou
         main,
         prior,
         prior_truncated,
-        ingest_window,
+        WinMeta {
+            kind: WinKind::RealElapsed,
+            start_ns: K2_WINDOW_NS.0,
+            end_ns: K2_WINDOW_NS.1,
+            ingest_start_ns: ingest_window.0,
+            ingest_end_ns: ingest_window.1,
+        },
         &policy,
         |r| {
             assert!(
                 r.tag < K2_PRIOR,
                 "prior sidecar records are never classified"
             );
-            r.membership
+            k2_meta(r)
         },
         |lane, r| {
             out[out_len] = (lane, r.tag);
