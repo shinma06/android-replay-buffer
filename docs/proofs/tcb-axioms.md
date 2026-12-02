@@ -15,7 +15,7 @@
 | **A** 純粋ドメイン判定核 | `arb-verified`（依存は `vstd` のみ、`forbid(unsafe_code)`、`f32`/`f64`・I/O・時計・OS 分岐なし）。リング退避・pin 予算、時刻選別・保存窓、映像先頭の復号性、タイムライン・トリム・量子化・焼き込み境界 | **Verus 無界証明（AL-4）**: 任意長・全整数域・停止性 | 意図書 `docs/pdd/INTENT-*.md` の人間承認、`pdd-check.py` の反則封鎖、ミュータント 100% 撃墜、軽量 Kani による異種ソルバ交差（Z3 の TCB-25 への保険）、Miri |
 | **B** コアドメイン・ポリシー・契約 | `arb-core`（DTO・`serde` 互換・`f64` 座標・時計写像・音声方針・クラッシュ解析・状態遷移表） | Kani の `f64`・有限状態表（AL-3）。整数判定は A へ委譲（S2C = 0） | `RS-7`、Proptest（G5・G9）、Miri（M2）、構造ガード RS-1・RS-3・RS-5。次段の Verus 昇格候補は K14・K3・K22 |
 | **C** エンジン／OS・IO・デバイス境界 | `arb-os`・`arb-storage`・`arb-media`・`arb-adb`・`device-agent` | Kani のバイト／ビット境界（K8・K9・K21）、Miri（M1・M2）、Proptest の障害注入（G1〜G3・G6〜G8）（AL-3 / AL-2） | `RS-7`（`ring.rs`・`timeline.rs` の委譲維持）、RS-1〜RS-4、`device-agent` の `ProtocolTest`・`Aos9CompatTest`、スケール試験 A05 |
-| **D** デーモン統合・マルチクライアント制御 | `arbd` | **Stateright S1〜S5 の全インターリーブ（AL-3）** | `RS-7`（`trim_range.rs`）、Proptest（G4・G5）、実プロセス・実 IPC 結合、スケール試験 A06、RS-3・RS-5 |
+| **D** デーモン統合・マルチクライアント制御 | `arbd` | **Stateright S1〜S5 の全インターリーブ（AL-3）** | `RS-7`（`capture.rs`・`trim_range.rs`）、Proptest（G4・G5）、実プロセス・実 IPC 結合、スケール試験 A06、RS-3・RS-5 |
 | **E** UX（IDE・Tray）／AX（CLI・MCP） | `ide-plugin`・`client-core`・`arb-tray`・`arb-cli`・MCP 10 ツール | Stateright S6・S7 と共有トレースの本番 Kotlin 再生（AL-3 / AL-2） | Konsist KON-1〜7・`ArbBrandingGuardTest`、共有 JSON 契約表、実プロセス・stdio 結合、実 IDE・実トレイ、外側ブラックボックス AX |
 | **F** 配布・パッケージング・実運用環境 | 3-OS ZIP・IDE プラグイン ZIP・`ci.yml`・`release-gate.yml`・`release.yml` | 3-OS 実配布ゲート G-M1〜G-M9（AL-1） | 3-OS 継続 CI、素 OS・隔離 Android Studio の実動（G-M5・G-M6）、公開物の独立再検証 |
 
@@ -89,7 +89,7 @@
 | TCB 公理 | TCB-01〜28（§4）。各行の (a) 依存するハーネス、(b) 公理を固定する自動テスト、(c) 未検証の境界で、下位のハーネスへ 1 対 1 に閉じる |
 | Kani 必須集合 | 165 本（`arb-core` 115、`arb-media` 33、`arbd` 10、`arb-os` 5、`arb-adb` 2。`cargo kani list` の実測）。K1・K2・K4・K10・K13・K15・K24・K25 は Verus の核を別のソルバーで確かめる軽量な異種交差（X1）。`pdd-kani.sh arb-core` は 115 / 115 成功（2026-12-03、macOS arm64、Kani 0.68） |
 | Kani 拡張集合（`kani-extended`） | 18 本（§3.2）。2026-12-03 に、Verus が任意長で置き換えた 13 本（K2 の 5 本、K4 の 8 本）を退役した |
-| 構造ガード | RS-1〜RS-7 違反 0（RS-7 は 7 ファイルを監視、自己試験つき） |
+| 構造ガード | RS-1〜RS-7 違反 0（RS-7 は 8 ファイルを監視、自己試験つき） |
 
 ### 1.8 ハーネス軸の実行コマンド
 
@@ -204,7 +204,7 @@ Miri の隔離環境ではファイルシステムと mmap を使えないため
 | RS-4 | 本番コードの直接 `fs::rename` は `arb-os/src/fs.rs` のみ | 同上 |
 | RS-5 | ライブラリ 6 crate（`arb-verified` を含む）の非テストコードで `unwrap`/`expect` を clippy で禁止、`arbd` の全 RPC が GUI（`ArbdRpcClient`）/CLI/MCP から呼ばれ、クライアントが未実装 RPC を呼ばない。`bundle.gc`・`bundle.forget` は GUI と CLI に必須で、人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの操作）は MCP の実装に現れない | 同上 |
 | RS-6 | 欠落した実体は型付きの `DaemonError::NotFound` で分類し、メッセージ文字列では判別しない（`arbd` を含む本番コードで `DaemonError::NotFound(` の直接構築を禁止） | 同上 |
-| RS-7 | **S2C ラッパ純粋性（X1 シーム）**。判定・集計を `arb-verified` へ委譲した 7 つの本番ラッパが、非テストコードで検証済みカーネルの関数を実際に呼び（import・再エクスポート・型参照・コメント・文字列だけでは足りない）、委譲済みの算術を手書きで再実装しない（改行を挟んだ式も検出する）。`arb-storage/src/ring.rs` は `arb_verified::ring` を呼び、`saturating_add(u128::from` / `saturating_sub(u128::from` / `host_free_bytes.saturating_sub(` を含まない。`arb-core/src/state.rs` は `arb_verified::ring` を呼び、 `host_free_bytes.saturating_sub(` を含まない。`arb-core/src/selection.rs`・`save_window.rs`・`arbd/src/trim_range.rs` は `arb_verified::select`、`arb-core/src/video_commit.rs` は `arb_verified::video_commit`、`arb-media/src/timeline.rs` は `arb_verified::timeline` を呼ぶ。`#[cfg(test)]`・コメント・文字列（複数行の raw string を含む）は対象外。検査はファイル単位で、1 ファイルが複数の操作を委譲する場合に個々の呼び出しの消失は RS-7 だけでは検出しない（操作ごとの委譲は X1 の Kani・Proptest が実ラッパ経由で照合する）。`python3 core/scripts/check-architecture.py --self-test` が全ラッパの欠落・再実装・テスト内の誤検出なしを合成ソースで、実ラッパへの回帰注入で確かめる | 同上 |
+| RS-7 | **S2C ラッパ純粋性（X1 シーム）**。判定・集計を `arb-verified` へ委譲した 8 つの本番ラッパが、非テストコードで検証済みカーネルの関数を実際に呼び（import・再エクスポート・型参照・コメント・文字列だけでは足りない）、委譲済みの算術を手書きで再実装しない（改行を挟んだ式も検出する）。`arb-storage/src/ring.rs` は `arb_verified::ring` を呼び、`saturating_add(u128::from` / `saturating_sub(u128::from` / `host_free_bytes.saturating_sub(` を含まない。`arb-core/src/state.rs` は `arb_verified::ring` を呼び、`host_free_bytes.saturating_sub(` を含まない。`arbd/src/capture.rs` は `arb_verified::ring`（pin 予算）、`arb-core/src/selection.rs`・`save_window.rs`・`arbd/src/trim_range.rs` は `arb_verified::select`、`arb-core/src/video_commit.rs` は `arb_verified::video_commit`、`arb-media/src/timeline.rs` は `arb_verified::timeline` を呼ぶ。`#[cfg(test)]`・コメント・文字列（複数行の raw string を含む）は対象外。検査はファイル単位で、1 ファイルが複数の操作を委譲する場合に個々の呼び出しの消失は RS-7 だけでは検出しない（操作ごとの委譲は X1 の Kani・Proptest が実ラッパ経由で照合する）。`python3 core/scripts/check-architecture.py --self-test` が全ラッパの欠落・再実装・テスト内の誤検出なしを合成ソースで、実ラッパへの回帰注入で確かめる | 同上 |
 
 ### 2.5 Verus カーネル（層 A の主保証、PDD Kit）
 
@@ -220,7 +220,7 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | カーネル | 証明する性質（意図書） | ミュータント | 本番の委譲先（RS-7 の監視対象） | 置き換えた Kani |
 |---|---|---|---|---|
 | `smoke` | 証明基盤の動作確認（PDD Kit の足場） | 4 | なし | なし |
-| `ring` | 退避・台帳・pin 予算を任意長・`u64`/`u128` 全域で証明（[INTENT-001](../pdd/INTENT-001-ring-budget-and-eviction.md)） | 21 | `arb-storage/src/ring.rs`、`arb-core/src/state.rs` | K4 の拡張集合 8 本を退役 |
+| `ring` | 退避・台帳・pin 予算を任意長・`u64`/`u128` 全域で証明（[INTENT-001](../pdd/INTENT-001-ring-budget-and-eviction.md)） | 21 | `arb-storage/src/ring.rs`、`arb-core/src/state.rs`、`arbd/src/capture.rs` | K4 の拡張集合 8 本を退役 |
 | `video_commit` | 映像先頭の復号性と確定前検査の整合 | 3（`ring.json` 内） | `arb-core/src/video_commit.rs` | なし（K15 は必須集合に残す） |
 | `select` | 時刻 3 値選別・保存窓・保存とトリムの分割・実時間の閉区間導出を任意長で証明（[INTENT-002](../pdd/INTENT-002-time-selection-and-window-identity.md)） | 50 | `arb-core/src/selection.rs`、`save_window.rs`、`arbd/src/trim_range.rs` | K2 の拡張集合 5 本を退役 |
 | `timeline` | 正規化・床検索・トリム交差・量子化・焼き込み境界列を任意長・`u64`/`i64` 全域で証明（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)） | 99 | `arb-media/src/timeline.rs` | なし（K10・K13・K25 は異種交差として必須集合に残す） |

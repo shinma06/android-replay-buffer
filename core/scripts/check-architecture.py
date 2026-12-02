@@ -52,6 +52,7 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-core/src/save_window.rs": ("select", ()),
     "arb-core/src/video_commit.rs": ("video_commit", ()),
     "arb-media/src/timeline.rs": ("timeline", ()),
+    "arbd/src/capture.rs": ("ring", ()),
     "arbd/src/trim_range.rs": ("select", ()),
 }
 
@@ -169,13 +170,23 @@ def blank_comments_and_literals(src: str) -> str:
                         break
                 else:
                     j += 1
-            out.append("\n" * src.count("\n", i, j))
+            nl = src.count("\n", i, j)
+            out.append("\n" * nl if nl else " ")
             i = j
         else:
-            raw_prefix = c != "r" or i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_") or src[i - 1] == "b"
+            raw_prefix = (
+                c != "r"
+                or i == 0
+                or not (src[i - 1].isalnum() or src[i - 1] == "_")
+                or (
+                    src[i - 1] in "bc"
+                    and (i == 1 or not (src[i - 2].isalnum() or src[i - 2] == "_"))
+                )
+            )
             m = LITERAL_AT.match(src, i) if c in "\"'r" and raw_prefix else None
             if m:
-                out.append("\n" * m.group().count("\n"))
+                nl = m.group().count("\n")
+                out.append("\n" * nl if nl else " ")
                 i = m.end()
             else:
                 out.append(c)
@@ -183,21 +194,118 @@ def blank_comments_and_literals(src: str) -> str:
     return "".join(out)
 
 
+def _split_cfg_args(text: str) -> list[str]:
+    parts, depth, start = [], 0, 0
+    for k, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:k])
+            start = k + 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _is_test_only_cfg(pred: str) -> bool:
+    """True when a `#[cfg(...)]` predicate holds only under `test` or `kani` (never production)."""
+    p = pred.strip()
+    if p in {"test", "kani"}:
+        return True
+    m = re.fullmatch(r"(all|any)\s*\((.*)\)", p, re.S)
+    if not m:
+        return False
+    args = _split_cfg_args(m.group(2))
+    if not args:
+        return False
+    if m.group(1) == "all":
+        return any(_is_test_only_cfg(a) for a in args)
+    return all(_is_test_only_cfg(a) for a in args)
+
+
+def _skip_ws_and_attrs(src: str, pos: int) -> int:
+    n = len(src)
+    while pos < n:
+        while pos < n and src[pos].isspace():
+            pos += 1
+        if src.startswith("#[", pos):
+            depth, pos = 0, pos + 1
+            while pos < n:
+                if src[pos] == "[":
+                    depth += 1
+                elif src[pos] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        pos += 1
+                        break
+                pos += 1
+            continue
+        break
+    return pos
+
+
+def _is_semicolon_item(src: str, pos: int) -> bool:
+    """True for `use`, `static`, `type`, or `const` (not `const fn`) items that end at `;`."""
+    pos = _skip_ws_and_attrs(src, pos)
+    m = re.match(r"pub\b", src[pos:])
+    if m:
+        pos += m.end()
+        while pos < len(src) and src[pos].isspace():
+            pos += 1
+        if pos < len(src) and src[pos] == "(":
+            depth = 0
+            while pos < len(src):
+                if src[pos] == "(":
+                    depth += 1
+                elif src[pos] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        pos += 1
+                        break
+                pos += 1
+        while pos < len(src) and src[pos].isspace():
+            pos += 1
+    m = re.match(r"(use|static|type|const)\b", src[pos:])
+    if not m:
+        return False
+    if m.group(1) == "const":
+        rest = src[pos + m.end():].lstrip()
+        if re.match(r"(?:unsafe\s+|extern\s+)*fn\b", rest):
+            return False
+    return True
+
+
 def strip_cfg_test_items(src: str) -> str:
-    """Blanks every `#[cfg(test)]`/`#[cfg(kani)]` item, including `use`, `const` and `static` items
-    that end at a `;` (which `strip_test_items` leaves alone). Run after comments and literals are gone."""
+    """Blanks every test/kani-only `#[cfg(...)]` item, including `use`, `const` and `static` items
+    that end at a `;` (even with `{ ... }` blocks inside their initializer). Run after comments
+    and literals are gone."""
     out = list(src)
-    for m in re.finditer(r"#\[cfg\((?:test|kani|all\(test[^\]]*)\)\]", src):
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(", src):
         if out[m.start()] == " ":
             continue  # inside an item that is already blanked
-        depth, j = 0, m.end()
+        depth, p = 1, m.end()
+        while p < len(src) and depth > 0:
+            if src[p] == "(":
+                depth += 1
+            elif src[p] == ")":
+                depth -= 1
+            p += 1
+        pred = src[m.end():p - 1]
+        q = p
+        while q < len(src) and src[q].isspace():
+            q += 1
+        if q >= len(src) or src[q] != "]" or not _is_test_only_cfg(pred):
+            continue
+        semi_only = _is_semicolon_item(src, q + 1)
+        depth, j = 0, q + 1
         while j < len(src):
             ch = src[j]
             if ch in "{[(":
                 depth += 1
             elif ch in "}])":
                 depth -= 1
-                if depth == 0 and ch == "}":
+                if not semi_only and depth == 0 and ch == "}":
                     k = j + 1
                     while k < len(src) and src[k].isspace():
                         k += 1
@@ -263,7 +371,7 @@ def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
     """
     modules: set[str] = set()
     functions: set[str] = set()
-    for m in re.finditer(r"\buse\s+(arb_verified\s*::[^;]*);", src):
+    for m in re.finditer(r"\buse\s+(?:::\s*)?(arb_verified\s*::[^;]*);", src):
         for path, bound in flatten_use(m.group(1)):
             if path[:2] != ("arb_verified", kernel):
                 continue
@@ -274,6 +382,25 @@ def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
     return modules, functions
 
 
+def _preceded_by_sep(src: str, pos: int, check_dot: bool) -> bool:
+    """True when the nearest non-whitespace token before `pos` is `::` (or `.` if `check_dot`)."""
+    i = pos - 1
+    while i >= 0 and src[i].isspace():
+        i -= 1
+    if i < 0:
+        return False
+    if check_dot and src[i] == ".":
+        return True
+    return i >= 1 and src[i - 1:i + 1] == "::"
+
+
+def _has_unqualified_call(code: str, pattern: str, check_dot: bool) -> bool:
+    return any(
+        not _preceded_by_sep(code, m.start(), check_dot)
+        for m in re.finditer(pattern, code)
+    )
+
+
 def delegates_to_kernel(src: str, kernel: str) -> bool:
     """True when production code calls a function of `arb_verified::<kernel>`.
 
@@ -281,13 +408,13 @@ def delegates_to_kernel(src: str, kernel: str) -> bool:
     run in the kernel.
     """
     code = re.sub(r"\bfn\s+\w+", "fn", src)  # a declaration is not a call
-    call = r"\s*(?:::\s*<[^>]*>\s*)?\("
+    call = r"\s*(?:::\s*<(?:[^<>]|<[^>]*>)*>\s*)?\("
     if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
         return True
     modules, functions = kernel_bindings(code, kernel)
-    if any(re.search(rf"(?<![\w:]){m}\s*::\s*[a-z_]\w*{call}", code) for m in modules):
+    if any(_has_unqualified_call(code, rf"(?<!\w){m}\s*::\s*[a-z_]\w*{call}", False) for m in modules):
         return True
-    return any(re.search(rf"(?<![\w:.]){f}{call}", code) for f in functions)
+    return any(_has_unqualified_call(code, rf"(?<!\w){f}{call}", True) for f in functions)
 
 
 def rs7_violations(rel: str, src: str) -> list[str]:
@@ -343,6 +470,11 @@ def self_test() -> int:
             "nested use group": f"use arb_verified::{{{k}::{{self as kernel, Type}}, other}};\nfn f() {{ kernel::go(); }}\n",
             "nested block comment around code": f"/* a /* b */ c */\nuse arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
             "call after a URL literal": f'use arb_verified::{k} as kernel;\nconst U: &str = "https://example.test";\nfn f() {{ kernel::go(); }}\nconst V: &str = "x";\n',
+            "leading :: crate path in use": f"use ::arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "nested turbofish call": f"use arb_verified::{k} as kernel;\nfn f() {{ kernel::go::<Option<u64>>(1); }}\n",
+            "struct field initializer call": f"use arb_verified::{k} as kernel;\nfn f() {{ let _ = S {{ a:kernel::go() }}; }}\n",
+            "inline block comment between tokens": f"use/*c*/arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "cfg(any(windows, test)) stays production": f"#[cfg(any(windows, test))]\nfn f() {{ arb_verified::{k}::go(1); }}\n",
         }
         for label, raw in clean.items():
             expect(f"{rel}: delegating wrapper ({label}) is clean", rel, raw, False)
@@ -358,10 +490,18 @@ def self_test() -> int:
             "call only under cfg(test)": f"#[cfg(test)]\nmod tests {{ fn t() {{ arb_verified::{k}::go(1); }} }}\n",
             "kernel function only re-exported": f"pub use arb_verified::{k}::{{Type, go}};\nfn f() {{ local_copy(); }}\n",
             "call only in a multi-line raw string": f'const S: &str = r#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
+            "call only in a multi-line raw C-string": f'const S: &CStr = cr#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
             "call only between URL literals": f'const U: &str = "https://example.test";\nconst S: &str = "a // b arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
             "call only in a nested block comment": f"/* a /* b */ arb_verified::{k}::go(1) */\nfn f() {{ local_copy(); }}\n",
             "function imported, same-named fn declared": f"pub use arb_verified::{k}::go;\nimpl Local {{ pub fn go() {{}} }}\n",
+            "function imported, multi-line method call": f"use arb_verified::{k}::go;\nfn f(x: Foo) {{ x.\n    go(); }}\n",
+            "function imported, multi-line qualified call": f"use arb_verified::{k}::go;\nfn f() {{ other::\n    go(); }}\n",
+            "module imported, multi-line qualified call": f"use arb_verified::{k} as kernel;\nfn f() {{ other::\n    kernel::go(); }}\n",
             "call only in a cfg(test) const": f"#[cfg(test)]\nconst _: (i64, i64) = arb_verified::{k}::go(0);\nfn f() {{ local_copy(); }}\n",
+            "call only in a cfg(test) const after block": f"#[cfg(test)]\nconst _: u128 = {{ 1 }} + arb_verified::{k}::go(0);\nfn f() {{ local_copy(); }}\n",
+            "call only under cfg(any(test, kani))": f"#[cfg(any(test, kani))]\nfn t() {{ arb_verified::{k}::go(1); }}\nfn f() {{ local_copy(); }}\n",
+            "call only under cfg(all(feature, test))": f'#[cfg(all(feature = "x", test))]\nfn t() {{ arb_verified::{k}::go(1); }}\nfn f() {{ local_copy(); }}\n',
+            "call only under cfg( test ) with spaces": f"#[cfg( test )]\nfn t() {{ arb_verified::{k}::go(1); }}\nfn f() {{ local_copy(); }}\n",
             "import only under cfg(test)": f"#[cfg(test)]\nuse arb_verified::{k}::{{self as kernel}};\nfn f() {{ kernel::go(); }}\n",
             "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
         }
