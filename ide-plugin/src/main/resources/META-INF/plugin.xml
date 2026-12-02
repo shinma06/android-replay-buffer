@@ -1,0 +1,97 @@
+<idea-plugin>
+    <id>io.github.shinma06.android-replay-buffer</id>
+    <name>Android Replay Buffer</name>
+    <vendor url="https://github.com/shinma06/android-replay-buffer">shinma06</vendor>
+    <description><![CDATA[
+        Android Replay Buffer records the last moments of an Android device (screen, logcat, taps and timing)
+        through the local arbd daemon and saves them on demand.<br/><br/>
+        Android Replay Buffer は、ローカル常駐デーモン arbd と IPC / 共有メモリ（SHM）で連携する
+        薄い Android Studio / IntelliJ IDEA プラグインです。
+        直前の画面録画・logcat・タッチ入力の保存、失敗保存のリカバリ（再試行・保存先変更・破棄）、
+        記録バンドルおよび旧形式（Legacy RO）フォルダの閲覧、フレーム単位トリム・共有用 MP4・PNG 出力を提供します。
+    ]]></description>
+    <change-notes><![CDATA[
+        <p>1.0.0</p>
+        <ul>
+            <li>Android Studio Rabbit（2026.2）向けの Compose / Jewel UI。Studio では実時間でトリム範囲を選び、映像・音声・ログ・入力をまとめて切り出せます。</li>
+            <li>Running Devices と ARB ツールウィンドウから直前の記録やログ、スクリーンショットを保存できます。タップとスワイプを焼き込んだ共有 MP4 も書き出せます。</li>
+            <li>MCP サーバーの 10 ツールで保存・調査・書き出しができます。録画の開始・停止や設定変更は引き続き利用者が管理します。</li>
+            <li>Linux・macOS・Windows のネイティブバイナリと端末側 DEX を同梱した自己完結 ZIP。ライセンスは MIT OR Apache-2.0 です。</li>
+        </ul>
+    ]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.compose</depends>
+    <!-- Optional: Android Studio's Running Devices toolbar group (arb-android.xml) and Java PSI source
+         jumps (arb-java.xml). The IDE loads each file only when its dependency is present. -->
+    <depends optional="true" config-file="arb-android.xml">org.jetbrains.android</depends>
+    <depends optional="true" config-file="arb-java.xml">com.intellij.modules.java</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <notificationGroup id="Android Replay Buffer" displayType="BALLOON" isLogByDefault="true"/>
+        <applicationService serviceImplementation="io.github.shinma06.arb.ide.ArbLocalSettingsState"/>
+        <applicationService serviceImplementation="io.github.shinma06.arb.ide.ArbdDaemonService"/>
+        <toolWindow id="ARB"
+                    anchor="right"
+                    doNotActivateOnStart="true"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.PanelIcon"
+                    factoryClass="io.github.shinma06.arb.ide.ArbToolWindowFactory"/>
+        <projectConfigurable parentId="tools"
+                             nonDefaultProject="true"
+                             id="io.github.shinma06.arb.settings"
+                             displayName="Android Replay Buffer"
+                             instance="io.github.shinma06.arb.ide.ArbSettingsConfigurable"/>
+        <fileType name="ArbBundleManifest"
+                  implementationClass="io.github.shinma06.arb.ide.ArbBundleFileType"
+                  fieldName="INSTANCE"/>
+        <fileTypeDetector implementation="io.github.shinma06.arb.ide.ArbBundleFileTypeDetector"/>
+        <fileEditorProvider implementation="io.github.shinma06.arb.ide.ArbBundleFileEditorProvider"/>
+        <virtualFilePreCloseCheck implementation="io.github.shinma06.arb.ide.ArbBundlePreCloseCheck"/>
+        <postStartupActivity implementation="io.github.shinma06.arb.ide.ArbStartupActivity"/>
+    </extensions>
+
+    <actions>
+        <group id="io.github.shinma06.arb.Actions" text="Android Replay Buffer" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action id="io.github.shinma06.arb.QuickSave"
+                    class="io.github.shinma06.arb.ide.ArbQuickSaveAction"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.SaveIcon"
+                    text="ARB: 直前の記録を保存"
+                    description="arbd 経由で設定秒数分の画面・ログ・入力を保存します"/>
+            <action id="io.github.shinma06.arb.ToggleCapture"
+                    class="io.github.shinma06.arb.ide.ArbToggleCaptureAction"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.StartCaptureIcon"
+                    text="ARB: キャプチャ開始 / 停止"
+                    description="arbd のライブキャプチャを開始または停止します"/>
+            <action id="io.github.shinma06.arb.Screenshot"
+                    class="io.github.shinma06.arb.ide.ArbScreenshotAction"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.ScreenshotIcon"
+                    text="ARB: スクリーンショットを保存"
+                    description="対象端末の現在画面を PNG として即時保存します"/>
+            <action id="io.github.shinma06.arb.SaveLogs"
+                    class="io.github.shinma06.arb.ide.ArbLogcatSaveLogsAction"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.SaveLogsIcon"
+                    text="ARB: 直前のログのみ保存"
+                    description="映像キャプチャを中断せず直前のログのみを保存します"/>
+            <separator/>
+            <action id="io.github.shinma06.arb.LaunchTray"
+                    class="io.github.shinma06.arb.ide.ArbLaunchTrayAction"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.LaunchTrayIcon"
+                    text="ARB: メニューバー (arb-tray) を起動"
+                    description="同梱の arb-tray をターミナル不要で起動します"/>
+            <action id="io.github.shinma06.arb.OpenBundleDir"
+                    class="io.github.shinma06.arb.ide.ArbOpenBundleAction"
+                    icon="io.github.shinma06.arb.ui.ArbIcons.OpenFolderIcon"
+                    text="ARB: バンドルフォルダを開く..."
+                    description="ARB バンドルまたは旧形式フォルダを統合スタジオで開きます"/>
+        </group>
+
+        <action id="io.github.shinma06.arb.About"
+                class="io.github.shinma06.arb.ide.ArbAboutAction"
+                icon="io.github.shinma06.arb.ui.ArbIcons.AboutIcon"
+                text="Android Replay Buffer について"
+                description="バージョン情報、arbd 接続状態、OSS ライセンス情報を表示します">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

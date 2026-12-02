@@ -1,0 +1,1893 @@
+{
+  "$comment": "PDD SSOT: Rust (arb-core/arbd/arb-cli の pdd_contract_tables テスト) と Kotlin (client-core PddContractTablesTest / ide-plugin PddUiFeedbackContractTest) が全行を検証する。",
+  "schema_version": 1,
+  "semantics": {
+    "severity": "info = IDE の通常通知、warning = 警告通知（保護・スキップ・失敗で要求どおりにならなかった項目が残る）、error = 操作失敗通知（RPC が失敗）。0 でないバケットは必ず summary に件数付きで出す。",
+    "gc_bucket_labels": "BundleGcResponse の各フィールドと IDE summary の表示ラベル。",
+    "save": "cli_exit_code は arb-cli の終了コード、mcp_is_error は MCP tools/call の isError、ide_feedback は IDE の保存結果（success = 保存通知・エディタを開く、warning = ジョブ状態の警告。どちらも RPC 成功なので接続状態は変えない）。",
+    "capture_evidence": "warning_details が正本。warning_codes と warnings は同じ長さ・同じ順序で warning_details の code と message を射影する。log_shortfall は log_coverage_ms（窓のうち logcat ストリームが動作していた時間）で判定し、actual_log_duration_ms（行の最小〜最大時刻の差）はそのまま返す。video_static_hold は情報コードで警告ではない。",
+    "errors": "is_transport は arb-os RpcClientError::is_transport。ide_daemon_connected は IDE が操作失敗後も接続中と表示するか。"
+  },
+  "gc_bucket_labels": {
+    "purged_bundle_ids": "削除=",
+    "skipped_leased_bundle_ids": "使用中(Lease)保護=",
+    "skipped_in_grace_bundle_ids": "猶予中=",
+    "skipped_unmanaged_or_legacy_bundle_ids": "外部保存先/旧形式保護=",
+    "skipped_active_job_bundle_ids": "保存ジョブ保護=",
+    "failed": "失敗=",
+    "reaped_lease_ids": "期限切れLease解放="
+  },
+  "save_destination_info": {"code":"created_dest_dir","message":"保存先ディレクトリを新規作成しました。"},
+  "unmanaged_gc_actions": ["arb-cli bundles forget <id>"],
+  "silent_success_rows": [
+    {"id": "mp4_extension", "tool": "arb_export_trim", "arguments": {"output_path": "wrong.mov", "full_range": true}, "error": "INVALID_PARAMS", "details": {"field": "output_path", "allowed_extensions": [".mp4"], "got": ".mov"}},
+    {"id": "single_conflict", "warning": "frame_selection_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [0, 1], "frame_index": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
+    {"id": "crop_conflict", "warning": "frame_selection_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "tap_crop", "frame_indices": [0], "frame_index": 1, "tap_x": 1, "tap_y": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
+    {"id": "empty_conflict", "warning": "frame_selection_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [], "frame_index": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["frame_index", "frame_indices"]}},
+    {"id": "single_multiple", "warning": "frame_selection_conflict", "tool": "arb_inspect_frames", "arguments": {"mode": "single", "frame_indices": [0, 1]}, "error": "INVALID_PARAMS", "details": {"field": "frame_indices", "maxItems": 1, "got": 2}},
+    {"id": "single", "tool": "arb_inspect_frames", "arguments": {"mode": "single"}, "error": "INVALID_PARAMS", "details": {"field": "frame_index", "one_of_required": ["frame_index", "frame_indices"]}, "warning": "frame_index_defaulted"},
+    {"id": "tap_crop", "tool": "arb_inspect_frames", "arguments": {"mode": "tap_crop", "tap_x": 1, "tap_y": 1}, "error": "INVALID_PARAMS", "details": {"field": "frame_index", "one_of_required": ["frame_index"]}, "warning": "frame_index_defaulted"},
+    {"id": "sample", "tool": "arb_inspect_frames", "arguments": {"mode": "contact_sheet", "start_frame": 0, "end_frame": 4, "max_tiles": 2}, "warning": "contact_sheet_sampled"},
+    {"id": "start", "tool": "arb_query_logs", "arguments": {"start_ns": 0, "start_frame": 0}, "error": "INVALID_PARAMS", "details": {"conflicts": ["start_ns", "start_frame"]}, "warning": "range_intersected"},
+    {"id": "end", "tool": "arb_query_logs", "arguments": {"end_ns": 0, "end_frame": 0}, "error": "INVALID_PARAMS", "details": {"conflicts": ["end_ns", "end_frame"]}, "warning": "range_intersected"},
+    {"id": "implicit_trim", "tool": "arb_export_trim", "arguments": {}, "error": "INVALID_PARAMS", "details": {"one_of_required": ["frame_range", "time_range", "full_range"]}},
+    {"id": "full_range_with_range", "tool": "arb_export_trim", "arguments": {"full_range": true, "in_frame_index": 0, "out_frame_index": 1}, "error": "INVALID_PARAMS", "details": {"conflicts": ["full_range", "in_frame_index", "out_frame_index"]}},
+    {"id": "mixed_trim_bounds", "tool": "arb_export_trim", "arguments": {"in_frame_index": 180, "out_frame_index": 185, "in_time_ns": 0, "out_time_ns": 1000000000}, "error": "INVALID_PARAMS", "details": {"conflicts": ["in_frame_index", "out_frame_index", "in_time_ns", "out_time_ns"]}, "rpc_warning": "trim_frame_range_ignored"},
+    {"id": "trim_dest_conflict", "tool": "arb_export_trim", "arguments": {"full_range": true, "output_path": "crash-clip.mp4", "dest_dir": "evidence"}, "error": "INVALID_PARAMS", "details": {"conflicts": ["output_path", "dest_dir"]}},
+    {"id": "relative_trim_output", "tool": "arb_export_trim", "arguments": {"full_range": true, "output_path": "crash-clip.mp4"}, "error": "INVALID_PARAMS", "details": {"field": "output_path"}},
+    {"id": "relative_frame_output", "tool": "arb_export_frame_png", "arguments": {"frame_index": 0, "output_path": "frame.png"}, "error": "INVALID_PARAMS", "details": {"field": "output_path"}},
+    {"id": "relative_screen_output", "tool": "arb_screenshot", "arguments": {"output_path": "current.png"}, "error": "INVALID_PARAMS", "details": {"field": "output_path"}},
+    {"id": "default_dir", "tool": "arb_export_trim", "arguments": {"full_range": true}, "info": "default_export_dir"},
+    {"id": "arb_export_frame_png", "tool": "arb_export_frame_png", "arguments": {"output_path": "image.webp", "frame_index": 0}, "error": "INVALID_PARAMS", "details": {"field": "output_path", "allowed_extensions": [".png"], "got": ".webp"}},
+    {"id": "arb_screenshot", "tool": "arb_screenshot", "arguments": {"output_path": "image.jpg"}, "error": "INVALID_PARAMS", "details": {"field": "output_path", "allowed_extensions": [".png"], "got": ".jpg"}},
+    {"id": "zero_taps_share_mp4", "tool": "arb_export_trim", "arguments": {"format": "share_mp4", "in_time_ns": 5000001, "out_time_ns": 20000007, "burn_taps": true}, "warning": "no_taps_to_burn"},
+    {"id": "zero_taps_bundle", "tool": "arb_export_trim", "arguments": {"format": "bundle", "in_time_ns": 5000001, "out_time_ns": 20000007, "burn_taps": true}, "warning": "no_taps_to_burn"}
+  ],
+  "gc_rows": [
+    {
+      "id": "GC-01",
+      "description": "対象なし",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "info",
+        "summary_tokens": [],
+        "hint_tokens": [],
+        "summary_equals": "ゴミ箱に削除対象はありませんでした"
+      }
+    },
+    {
+      "id": "GC-02",
+      "description": "削除のみ",
+      "response": {
+        "purged_bundle_ids": [
+          "b1",
+          "b2"
+        ],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "info",
+        "summary_tokens": [
+          "削除=2"
+        ],
+        "hint_tokens": [],
+        "summary_equals": "ゴミ箱整理完了: 削除=2"
+      }
+    },
+    {
+      "id": "GC-03",
+      "description": "猶予中のみ",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [
+          "b1"
+        ],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "猶予中=1"
+        ],
+        "hint_tokens": [
+          "猶予期間内の項目が残っています"
+        ]
+      }
+    },
+    {
+      "id": "GC-04",
+      "description": "Lease保護のみ",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [
+          "b1"
+        ],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "使用中(Lease)保護=1"
+        ],
+        "hint_tokens": [
+          "タブを閉じてから削除"
+        ]
+      }
+    },
+    {
+      "id": "GC-05",
+      "description": "保存ジョブ保護のみ",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [
+          "b1"
+        ],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "保存ジョブ保護=1"
+        ],
+        "hint_tokens": [
+          "保存処理中の項目は保護されています"
+        ]
+      }
+    },
+    {
+      "id": "GC-06",
+      "description": "外部保存先/旧形式のみ",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [
+          "b1",
+          "b2",
+          "b3"
+        ],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "外部保存先/旧形式保護=3"
+        ],
+        "hint_tokens": [
+          "安全のため自動削除していません"
+        ]
+      }
+    },
+    {
+      "id": "GC-07",
+      "description": "削除失敗のみ",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [
+          {
+            "bundle_id": "b1",
+            "error": "sharing violation"
+          }
+        ],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "失敗=1"
+        ],
+        "hint_tokens": [
+          "削除失敗: sharing violation"
+        ]
+      }
+    },
+    {
+      "id": "GC-08",
+      "description": "削除＋猶予中",
+      "response": {
+        "purged_bundle_ids": [
+          "b1"
+        ],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [
+          "b2"
+        ],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "削除=1",
+          "猶予中=1"
+        ],
+        "hint_tokens": [
+          "猶予期間内"
+        ]
+      }
+    },
+    {
+      "id": "GC-09",
+      "description": "削除＋失敗",
+      "response": {
+        "purged_bundle_ids": [
+          "b1"
+        ],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [
+          {
+            "bundle_id": "b2",
+            "error": "EACCES"
+          }
+        ],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "削除=1",
+          "失敗=1"
+        ],
+        "hint_tokens": [
+          "削除失敗: EACCES"
+        ]
+      }
+    },
+    {
+      "id": "GC-10",
+      "description": "全バケット",
+      "response": {
+        "purged_bundle_ids": [
+          "a"
+        ],
+        "skipped_leased_bundle_ids": [
+          "b"
+        ],
+        "skipped_active_job_bundle_ids": [
+          "c"
+        ],
+        "skipped_unmanaged_or_legacy_bundle_ids": [
+          "d"
+        ],
+        "skipped_in_grace_bundle_ids": [
+          "e"
+        ],
+        "failed": [
+          {
+            "bundle_id": "f",
+            "error": "busy"
+          }
+        ],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "削除=1",
+          "使用中(Lease)保護=1",
+          "保存ジョブ保護=1",
+          "外部保存先/旧形式保護=1",
+          "猶予中=1",
+          "失敗=1"
+        ],
+        "hint_tokens": [
+          "タブを閉じてから削除",
+          "安全のため自動削除していません",
+          "猶予期間内",
+          "保存処理中",
+          "削除失敗: busy"
+        ]
+      }
+    },
+    {
+      "id": "GC-11",
+      "description": "複数失敗は先頭エラーを表示し件数は全件",
+      "response": {
+        "purged_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [
+          {
+            "bundle_id": "b1",
+            "error": "first error"
+          },
+          {
+            "bundle_id": "b2",
+            "error": "second error"
+          }
+        ],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "失敗=2"
+        ],
+        "hint_tokens": [
+          "削除失敗: first error"
+        ]
+      }
+    },
+    {
+      "id": "GC-12",
+      "description": "削除と期限切れ Lease の解放をそれぞれ表示する",
+      "response": {
+        "purged_bundle_ids": [
+          "b1"
+        ],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": [
+          "l1"
+        ]
+      },
+      "expected": {
+        "severity": "info",
+        "summary_tokens": [
+          "削除=1",
+          "期限切れLease解放=1"
+        ],
+        "hint_tokens": [],
+        "summary_equals": "ゴミ箱整理完了: 削除=1, 期限切れLease解放=1"
+      }
+    },
+    {
+      "id": "GC-13",
+      "description": "Lease＋外部保存先（実機で見た組合せ）",
+      "response": {
+        "purged_bundle_ids": [
+          "m"
+        ],
+        "skipped_leased_bundle_ids": [
+          "l"
+        ],
+        "skipped_active_job_bundle_ids": [],
+        "skipped_unmanaged_or_legacy_bundle_ids": [
+          "x"
+        ],
+        "skipped_in_grace_bundle_ids": [],
+        "failed": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "削除=1",
+          "使用中(Lease)保護=1",
+          "外部保存先/旧形式保護=1"
+        ],
+        "hint_tokens": [
+          "タブを閉じてから削除",
+          "安全のため自動削除していません"
+        ]
+      }
+    }
+  ],
+  "forget_bucket_labels": {
+    "forgotten_bundle_ids": "一覧から削除=",
+    "skipped_present_bundle_ids": "実在のためスキップ=",
+    "skipped_storage_unavailable_bundle_ids": "保存先未接続のため保護=",
+    "skipped_leased_bundle_ids": "使用中(Lease)保護=",
+    "skipped_active_job_bundle_ids": "保存ジョブ保護=",
+    "reaped_lease_ids": "期限切れLease解放="
+  },
+  "forget_rows": [
+    {
+      "id": "FG-01",
+      "description": "missing を一覧から削除",
+      "mode": "single",
+      "response": {
+        "forgotten_bundle_ids": [
+          "b1"
+        ],
+        "skipped_present_bundle_ids": [],
+        "skipped_storage_unavailable_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "info",
+        "summary_tokens": [
+          "一覧から削除=1"
+        ],
+        "summary_equals": "一覧整理完了: 一覧から削除=1"
+      }
+    },
+    {
+      "id": "FG-02",
+      "description": "実在のためスキップ（一覧から削除されなかったので警告）",
+      "mode": "single",
+      "response": {
+        "forgotten_bundle_ids": [],
+        "skipped_present_bundle_ids": [
+          "b1"
+        ],
+        "skipped_storage_unavailable_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "実在のためスキップ=1"
+        ]
+      }
+    },
+    {
+      "id": "FG-03",
+      "description": "保存先未接続は保護（自動で忘れない）",
+      "mode": "single",
+      "response": {
+        "forgotten_bundle_ids": [],
+        "skipped_present_bundle_ids": [],
+        "skipped_storage_unavailable_bundle_ids": [
+          "b1"
+        ],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "保存先未接続のため保護=1"
+        ]
+      }
+    },
+    {
+      "id": "FG-04",
+      "description": "Lease 保護",
+      "mode": "single",
+      "response": {
+        "forgotten_bundle_ids": [],
+        "skipped_present_bundle_ids": [],
+        "skipped_storage_unavailable_bundle_ids": [],
+        "skipped_leased_bundle_ids": [
+          "b1"
+        ],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "使用中(Lease)保護=1"
+        ]
+      }
+    },
+    {
+      "id": "FG-05",
+      "description": "保存ジョブ保護",
+      "mode": "single",
+      "response": {
+        "forgotten_bundle_ids": [],
+        "skipped_present_bundle_ids": [],
+        "skipped_storage_unavailable_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [
+          "b1"
+        ],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "保存ジョブ保護=1"
+        ]
+      }
+    },
+    {
+      "id": "FG-06",
+      "description": "一括: 対象なし",
+      "mode": "all_missing",
+      "response": {
+        "forgotten_bundle_ids": [],
+        "skipped_present_bundle_ids": [],
+        "skipped_storage_unavailable_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "info",
+        "summary_tokens": [],
+        "summary_equals": "一覧から整理する対象はありませんでした"
+      }
+    },
+    {
+      "id": "FG-07",
+      "description": "一括: missing 削除＋保存先未接続は保護",
+      "mode": "all_missing",
+      "response": {
+        "forgotten_bundle_ids": [
+          "b1",
+          "b2"
+        ],
+        "skipped_present_bundle_ids": [],
+        "skipped_storage_unavailable_bundle_ids": [
+          "b3"
+        ],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "一覧から削除=2",
+          "保存先未接続のため保護=1"
+        ]
+      }
+    },
+    {
+      "id": "FG-08",
+      "description": "一括: 全バケット",
+      "mode": "all_missing",
+      "response": {
+        "forgotten_bundle_ids": [
+          "a"
+        ],
+        "skipped_present_bundle_ids": [
+          "b"
+        ],
+        "skipped_storage_unavailable_bundle_ids": [
+          "c"
+        ],
+        "skipped_leased_bundle_ids": [
+          "d"
+        ],
+        "skipped_active_job_bundle_ids": [
+          "e"
+        ],
+        "reaped_lease_ids": [
+          "l"
+        ]
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "一覧から削除=1",
+          "実在のためスキップ=1",
+          "保存先未接続のため保護=1",
+          "使用中(Lease)保護=1",
+          "保存ジョブ保護=1",
+          "期限切れLease解放=1"
+        ]
+      }
+    },
+    {
+      "id": "FG-09",
+      "description": "一括: 実在のためスキップのみでも警告（単体 forget と同じ規則）",
+      "mode": "all_missing",
+      "response": {
+        "forgotten_bundle_ids": [],
+        "skipped_present_bundle_ids": [
+          "b1"
+        ],
+        "skipped_storage_unavailable_bundle_ids": [],
+        "skipped_leased_bundle_ids": [],
+        "skipped_active_job_bundle_ids": [],
+        "reaped_lease_ids": []
+      },
+      "expected": {
+        "severity": "warning",
+        "summary_tokens": [
+          "実在のためスキップ=1"
+        ]
+      }
+    }
+  ],
+  "save_rows": [
+    {
+      "id": "SV-01",
+      "description": "completed＋bundle_id → 成功",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "completed",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": null,
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": null,
+          "recommended_action": null,
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": false
+        },
+        "bundle_id": "b-42",
+        "bundle_path": "/data/bundles/b-42",
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": {
+          "included_count": 0,
+          "truncated_count": 0
+        }
+      },
+      "expected": {
+        "cli_exit_code": 0,
+        "mcp_is_error": false,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "success",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": false,
+        "mcp_error_code": null
+      }
+    },
+    {
+      "id": "SV-02",
+      "description": "failed_retryable（bundle_id なし）→ 再試行可能な警告（切断扱いしない）",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "failed_retryable",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": "ENOSPC: no space left on device",
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": "transient",
+          "recommended_action": "retry",
+          "rescue_eligible_at_utc": "2026-11-25T00:15:05Z",
+          "rescue_attempted": false
+        },
+        "bundle_id": null,
+        "bundle_path": null,
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null
+      },
+      "expected": {
+        "cli_exit_code": 3,
+        "mcp_is_error": true,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "warning",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": true,
+        "mcp_error_code": "FAILED_RETRYABLE"
+      }
+    },
+    {
+      "id": "SV-03",
+      "description": "failed_retryable なのに bundle_id あり → 失敗として扱う（成功扱いしない）",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "failed_retryable",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": "parent fsync failed",
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": "transient",
+          "recommended_action": "retry",
+          "rescue_eligible_at_utc": "2026-11-25T00:15:05Z",
+          "rescue_attempted": false
+        },
+        "bundle_id": "b-42",
+        "bundle_path": "/data/bundles/b-42",
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null
+      },
+      "expected": {
+        "cli_exit_code": 3,
+        "mcp_is_error": true,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "warning",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": true,
+        "mcp_error_code": "FAILED_RETRYABLE"
+      }
+    },
+    {
+      "id": "SV-04",
+      "description": "completed だが bundle_id なし → 失敗として扱う",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "completed",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": null,
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": null,
+          "recommended_action": null,
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": false
+        },
+        "bundle_id": null,
+        "bundle_path": null,
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null
+      },
+      "expected": {
+        "cli_exit_code": 3,
+        "mcp_is_error": true,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "warning",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": false,
+        "mcp_error_code": "FAILED_RETRYABLE"
+      }
+    },
+    {
+      "id": "SV-05",
+      "description": "completed＋warning（CommittedParentSyncFailed）→ 成功（警告を併記）",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "completed",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": null,
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": null,
+          "recommended_action": null,
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": false
+        },
+        "bundle_id": "b-42",
+        "bundle_path": "/data/bundles/b-42",
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null,
+        "warning": "parent directory fsync failed"
+      },
+      "expected": {
+        "cli_exit_code": 0,
+        "mcp_is_error": false,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "success",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": false,
+        "mcp_error_code": null
+      }
+    },
+    {
+      "id": "SV-06",
+      "description": "completed＋末尾欠落の可能性 → 成功",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "completed",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": null,
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": null,
+          "recommended_action": null,
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": false
+        },
+        "bundle_id": "b-42",
+        "bundle_path": "/data/bundles/b-42",
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": true,
+        "unanchored_summary": {
+          "included_count": 3,
+          "truncated_count": 1
+        }
+      },
+      "expected": {
+        "cli_exit_code": 0,
+        "mcp_is_error": false,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "success",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": false,
+        "mcp_error_code": null
+      }
+    },
+    {
+      "id": "SV-07",
+      "description": "discarded（bundle_id なし）→ 失敗として扱う",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "discarded",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": null,
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": null,
+          "recommended_action": null,
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": false
+        },
+        "bundle_id": null,
+        "bundle_path": null,
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null
+      },
+      "expected": {
+        "cli_exit_code": 3,
+        "mcp_is_error": true,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "warning",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": false,
+        "mcp_error_code": "FAILED_RETRYABLE"
+      }
+    },
+    {
+      "id": "SV-08",
+      "description": "事前検査で拒否した要求はジョブを作らない。pin 後に失敗した保存を管理域へ自動救出したときの完了応答。",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "completed",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [],
+          "last_error": null,
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 0,
+          "failure_class": null,
+          "recommended_action": null,
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": true
+        },
+        "bundle_id": "b-42",
+        "bundle_path": "/data/bundles/b-42",
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": {
+          "included_count": 0,
+          "truncated_count": 0
+        }
+      },
+      "expected": {
+        "cli_exit_code": 0,
+        "mcp_is_error": false,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "success",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": false,
+        "mcp_error_code": null
+      },
+      "preflight": {
+        "error_code": "OUTPUT_DIR_UNUSABLE",
+        "jobs_created": 0,
+        "pins_created": 0
+      }
+    },
+    {
+      "id": "SV-09",
+      "description": "pin 後に保存先が書き込み不能になった場合は保存先の変更を案内",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "failed_retryable",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": "ENOSPC: no space left on device",
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": "permanent_destination",
+          "recommended_action": "retarget",
+          "rescue_eligible_at_utc": "2026-11-25T00:15:05Z",
+          "rescue_attempted": false
+        },
+        "bundle_id": null,
+        "bundle_path": null,
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null
+      },
+      "expected": {
+        "cli_exit_code": 3,
+        "mcp_is_error": true,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "warning",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": true,
+        "mcp_error_code": "SAVE_NEEDS_RETARGET"
+      }
+    },
+    {
+      "id": "SV-10",
+      "description": "保存に必要な内部データが欠落した場合は破棄を案内",
+      "response": {
+        "job": {
+          "job_id": "job-42",
+          "state": "failed_retryable",
+          "trigger": "manual",
+          "destination_path": "/data/bundles/b-42",
+          "pinned_chunk_ids": [
+            "c1",
+            "c2"
+          ],
+          "last_error": "ENOSPC: no space left on device",
+          "created_at_utc": "2026-11-25T00:00:00Z",
+          "updated_at_utc": "2026-11-25T00:00:05Z",
+          "pinned_chunk_count": 2,
+          "failure_class": "integrity",
+          "recommended_action": "discard",
+          "rescue_eligible_at_utc": null,
+          "rescue_attempted": false
+        },
+        "bundle_id": null,
+        "bundle_path": null,
+        "post_roll_ms": 0,
+        "actual_post_roll_ms": 0,
+        "post_roll_truncated": false,
+        "tail_may_be_incomplete": false,
+        "unanchored_summary": null
+      },
+      "expected": {
+        "cli_exit_code": 3,
+        "mcp_is_error": true,
+        "mcp_preserves_job_id": true,
+        "ide_feedback": "warning",
+        "ide_daemon_connected": true,
+        "ide_recovery_lists_job": true,
+        "mcp_error_code": "SAVE_FAILED"
+      }
+    }
+  ],
+  "disk_state_rows": [
+    {
+      "id": "DK-01",
+      "description": "present → 通常どおり開ける・2秒 poll 対象",
+      "entry": {
+        "bundle_id": "b-1",
+        "path": "/data/bundles/b-1",
+        "format_version": "v2",
+        "state": "active",
+        "trashed_at_utc": null,
+        "parent_bundle_id": null,
+        "created_at_utc": "2026-11-25T00:00:00Z",
+        "active_leases": 0,
+        "disk_state": "present"
+      },
+      "expected": {
+        "effective_disk_state": "present",
+        "timeline_polling": true,
+        "can_open": true,
+        "can_forget": false,
+        "badge": null,
+        "forget_bucket": "skipped_present_bundle_ids",
+        "disk_untouched": true
+      }
+    },
+    {
+      "id": "DK-02",
+      "description": "missing → poll しない・フォルダなし表示・forget 可（ディスクは触らない）",
+      "entry": {
+        "bundle_id": "b-1",
+        "path": "/data/bundles/b-1",
+        "format_version": "v2",
+        "state": "active",
+        "trashed_at_utc": null,
+        "parent_bundle_id": null,
+        "created_at_utc": "2026-11-25T00:00:00Z",
+        "active_leases": 0,
+        "disk_state": "missing"
+      },
+      "expected": {
+        "effective_disk_state": "missing",
+        "timeline_polling": false,
+        "can_open": false,
+        "can_forget": true,
+        "badge": "フォルダなし",
+        "forget_bucket": "forgotten_bundle_ids",
+        "disk_untouched": true
+      }
+    },
+    {
+      "id": "DK-03",
+      "description": "storage_unavailable → poll しない・保存先未接続表示・自動 forget / 削除しない",
+      "entry": {
+        "bundle_id": "b-1",
+        "path": "/data/bundles/b-1",
+        "format_version": "v2",
+        "state": "active",
+        "trashed_at_utc": null,
+        "parent_bundle_id": null,
+        "created_at_utc": "2026-11-25T00:00:00Z",
+        "active_leases": 0,
+        "disk_state": "storage_unavailable"
+      },
+      "expected": {
+        "effective_disk_state": "storage_unavailable",
+        "timeline_polling": false,
+        "can_open": false,
+        "can_forget": false,
+        "badge": "保存先未接続",
+        "forget_bucket": "skipped_storage_unavailable_bundle_ids",
+        "disk_untouched": true
+      }
+    },
+    {
+      "id": "DK-04",
+      "description": "disk_state なし（旧 arbd）→ present 扱い",
+      "entry": {
+        "bundle_id": "b-1",
+        "path": "/data/bundles/b-1",
+        "format_version": "v2",
+        "state": "active",
+        "trashed_at_utc": null,
+        "parent_bundle_id": null,
+        "created_at_utc": "2026-11-25T00:00:00Z",
+        "active_leases": 0
+      },
+      "expected": {
+        "effective_disk_state": "present",
+        "timeline_polling": true,
+        "can_open": true,
+        "can_forget": false,
+        "badge": null,
+        "forget_bucket": "skipped_present_bundle_ids",
+        "disk_untouched": true
+      }
+    }
+  ],
+  "error_rows": [
+    {
+      "id": "ER-01",
+      "description": "-32001 NotFound → 接続維持・操作エラー表示",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32001
+      },
+      "expected": {
+        "cli_exit_code": 4,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "NOT_FOUND"
+      }
+    },
+    {
+      "id": "ER-02",
+      "description": "-32002 Conflict → 接続維持・操作エラー表示",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32002
+      },
+      "expected": {
+        "cli_exit_code": 5,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "CONFLICT"
+      }
+    },
+    {
+      "id": "ER-C1",
+      "description": "録画停止後に保持データがない場合も接続を維持して操作エラーを通知する",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32002,
+        "error_code": "CAPTURE_NOT_RUNNING"
+      },
+      "expected": {
+        "cli_exit_code": 5,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "CAPTURE_NOT_RUNNING",
+        "retryable": false
+      }
+    },
+    {
+      "id": "ER-03",
+      "description": "-32602 InvalidParams → 接続維持・操作エラー表示",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32602
+      },
+      "expected": {
+        "cli_exit_code": 2,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "INVALID_PARAMS"
+      }
+    },
+    {
+      "id": "ER-04",
+      "description": "-32003（その他の業務エラー）→ 接続維持",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32003
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "OPERATION_FAILED"
+      }
+    },
+    {
+      "id": "ER-05",
+      "description": "-32603 Internal → 接続維持",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32603
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "OPERATION_FAILED"
+      }
+    },
+    {
+      "id": "ER-06",
+      "description": "-32600 InvalidRequest → 接続維持",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32600
+      },
+      "expected": {
+        "cli_exit_code": 2,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "OPERATION_FAILED"
+      }
+    },
+    {
+      "id": "ER-07",
+      "description": "-32601 MethodNotFound → 古い arbd（再起動を促すため未接続＋stale 表示）",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32601
+      },
+      "expected": {
+        "cli_exit_code": 2,
+        "is_transport": false,
+        "ide_daemon_connected": false,
+        "ide_stale_daemon_banner": true,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "DAEMON_UNAVAILABLE"
+      }
+    },
+    {
+      "id": "ER-08",
+      "description": "EOF（応答前に切断）→ 未接続",
+      "failure": {
+        "kind": "eof"
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": true,
+        "ide_daemon_connected": false,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "DAEMON_UNAVAILABLE"
+      }
+    },
+    {
+      "id": "ER-09",
+      "description": "I/O（broken pipe）→ 未接続",
+      "failure": {
+        "kind": "io"
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": true,
+        "ide_daemon_connected": false,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "DAEMON_UNAVAILABLE"
+      }
+    },
+    {
+      "id": "ER-10",
+      "description": "読み取りタイムアウト → 未接続",
+      "failure": {
+        "kind": "timeout"
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": true,
+        "ide_daemon_connected": false,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "DAEMON_UNAVAILABLE"
+      }
+    },
+    {
+      "id": "ER-L1",
+      "description": "ALREADY_TRASHED → 接続維持・再試行不要",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32002,
+        "error_code": "ALREADY_TRASHED"
+      },
+      "expected": {
+        "cli_exit_code": 5,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "ALREADY_TRASHED",
+        "retryable": false
+      }
+    },
+    {
+      "id": "ER-L2",
+      "description": "ALREADY_ACTIVE → 接続維持・再試行不要",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32002,
+        "error_code": "ALREADY_ACTIVE"
+      },
+      "expected": {
+        "cli_exit_code": 5,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "ALREADY_ACTIVE",
+        "retryable": false
+      }
+    },
+    {
+      "id": "ER-T1",
+      "description": "バンドル未検出",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"BUNDLE_NOT_FOUND"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"BUNDLE_NOT_FOUND","retryable":false}
+    },
+    {
+      "id": "ER-T2",
+      "description": "保存ジョブ未検出",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"JOB_NOT_FOUND"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"JOB_NOT_FOUND","retryable":false}
+    },
+    {
+      "id": "ER-T3",
+      "description": "リース未検出",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"LEASE_NOT_FOUND"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"LEASE_NOT_FOUND","retryable":false}
+    },
+    {
+      "id": "ER-T4",
+      "description": "ビューポート未検出",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"VIEWPORT_NOT_FOUND"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"VIEWPORT_NOT_FOUND","retryable":false}
+    },
+    {
+      "id": "ER-T5",
+      "description": "端末用 JAR が欠落",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"INSTALLATION_INCOMPLETE"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"INSTALLATION_INCOMPLETE","retryable":false}
+    },
+    {
+      "id": "ER-T6",
+      "description": "保存に必要な内部データが欠落",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"SAVE_FAILED"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"SAVE_FAILED","retryable":false}
+    },
+    {
+      "id": "ER-D1",
+      "description": "スクリーンショットで対象端末がオフラインなら接続を維持し、再接続を案内する",
+      "failure": {"kind":"rpc_error","code":-32001,"error_code":"DEVICE_NOT_FOUND"},
+      "expected": {"cli_exit_code":4,"is_transport":false,"ide_daemon_connected":true,"ide_stale_daemon_banner":false,"ide_action_error_notified":true,"mcp_error_code":"DEVICE_NOT_FOUND","retryable":true}
+    },
+    {
+      "id": "ER-N1",
+      "description": "映像トラックのないバンドルでの映像操作は接続を維持する",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32602,
+        "error_code": "NO_VIDEO",
+        "details": {"bundle_id": "logs-only"}
+      },
+      "expected": {
+        "cli_exit_code": 2,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "NO_VIDEO",
+        "retryable": false
+      }
+    },
+    {
+      "id": "ER-S1",
+      "description": "保存前に書き込めない保存先を検出",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32602,
+        "error_code": "OUTPUT_DIR_UNUSABLE"
+      },
+      "expected": {
+        "cli_exit_code": 2,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "OUTPUT_DIR_UNUSABLE",
+        "retryable": false
+      }
+    },
+    {
+      "id": "ER-S2",
+      "description": "保存先の変更または破棄が必要",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32006,
+        "error_code": "SAVE_NEEDS_RETARGET"
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "SAVE_NEEDS_RETARGET",
+        "retryable": false
+      }
+    },
+    {
+      "id": "ER-S3",
+      "description": "pin 予算超過",
+      "failure": {
+        "kind": "rpc_error",
+        "code": -32003,
+        "error_code": "STORAGE_PRESSURE"
+      },
+      "expected": {
+        "cli_exit_code": 1,
+        "is_transport": false,
+        "ide_daemon_connected": true,
+        "ide_stale_daemon_banner": false,
+        "ide_action_error_notified": true,
+        "mcp_error_code": "STORAGE_PRESSURE",
+        "retryable": false
+      }
+    }
+  ],
+  "capture_evidence_rows": [
+    {
+      "id": "CE-09",
+      "issue": "クラッシュ前のログは完全で、直後の要求分が欠けた",
+      "requested_duration_secs": 60,
+      "actual_video_duration_ms": null,
+      "actual_log_duration_ms": 60750,
+      "log_coverage_ms": 60750,
+      "logs_only": true,
+      "window_shortfall": true,
+      "video_shortfall": false,
+      "log_shortfall": true,
+      "warning_codes": [
+        "log_shortfall",
+        "window_shortfall"
+      ],
+      "warnings": [
+        "ログが要求した保存時間に達していません",
+        "要求した保存時間に達していない記録があります"
+      ],
+      "warning_details": [
+        {
+          "code": "log_shortfall",
+          "message": "ログが要求した保存時間に達していません"
+        },
+        {
+          "code": "window_shortfall",
+          "message": "要求した保存時間に達していない記録があります"
+        }
+      ],
+      "post_roll_ms": 3000,
+      "actual_post_roll_ms": 750,
+      "post_roll_truncated": true
+    },
+    {
+      "id": "CE-01",
+      "issue": "映像だけが要求に満たない",
+      "warning": "末尾は未確認",
+      "notification_warning": "末尾は未確認、映像が要求した保存時間に達していません、要求した保存時間に達していない記録があります",
+      "requested_duration_secs": 90,
+      "actual_video_duration_ms": 50000,
+      "actual_log_duration_ms": 90000,
+      "log_coverage_ms": 90000,
+      "logs_only": false,
+      "window_shortfall": true,
+      "video_shortfall": true,
+      "log_shortfall": false,
+      "warning_codes": [
+        "video_shortfall",
+        "window_shortfall"
+      ],
+      "warnings": [
+        "映像が要求した保存時間に達していません",
+        "要求した保存時間に達していない記録があります"
+      ],
+      "warning_details": [
+        {
+          "code": "video_shortfall",
+          "message": "映像が要求した保存時間に達していません"
+        },
+        {
+          "code": "window_shortfall",
+          "message": "要求した保存時間に達していない記録があります"
+        }
+      ]
+    },
+    {
+      "id": "CE-02",
+      "issue": "ログ単体の健全な保存",
+      "requested_duration_secs": 60,
+      "actual_video_duration_ms": null,
+      "actual_log_duration_ms": 59500,
+      "log_coverage_ms": 60000,
+      "logs_only": true,
+      "window_shortfall": false,
+      "video_shortfall": false,
+      "log_shortfall": false,
+      "warning_codes": [],
+      "warnings": [],
+      "warning_details": []
+    },
+    {
+      "id": "CE-03",
+      "issue": "logcat が窓を被覆していない",
+      "requested_duration_secs": 60,
+      "actual_video_duration_ms": null,
+      "actual_log_duration_ms": 0,
+      "log_coverage_ms": 0,
+      "logs_only": true,
+      "window_shortfall": true,
+      "video_shortfall": false,
+      "log_shortfall": true,
+      "warning_codes": [
+        "log_shortfall",
+        "window_shortfall"
+      ],
+      "warnings": [
+        "ログが要求した保存時間に達していません",
+        "要求した保存時間に達していない記録があります"
+      ],
+      "warning_details": [
+        {
+          "code": "log_shortfall",
+          "message": "ログが要求した保存時間に達していません"
+        },
+        {
+          "code": "window_shortfall",
+          "message": "要求した保存時間に達していない記録があります"
+        }
+      ]
+    },
+    {
+      "id": "CE-04",
+      "issue": "ログの被覆不足と溢れ",
+      "requested_duration_secs": 60,
+      "actual_video_duration_ms": 60000,
+      "actual_log_duration_ms": 55000,
+      "log_coverage_ms": 55000,
+      "logs_only": false,
+      "window_shortfall": true,
+      "video_shortfall": false,
+      "log_shortfall": true,
+      "logcat_completeness": {
+        "status": "overflow_detected",
+        "overflow_events": 2,
+        "dropped_count": 7,
+        "unanchored_count": 3,
+        "unanchored_truncated_count": 0
+      },
+      "warning_codes": [
+        "log_shortfall",
+        "window_shortfall",
+        "logcat_overflow"
+      ],
+      "warnings": [
+        "ログが要求した保存時間に達していません",
+        "要求した保存時間に達していない記録があります",
+        "logcat のオーバーフローを検出しました"
+      ],
+      "warning_details": [
+        {
+          "code": "log_shortfall",
+          "message": "ログが要求した保存時間に達していません"
+        },
+        {
+          "code": "window_shortfall",
+          "message": "要求した保存時間に達していない記録があります"
+        },
+        {
+          "code": "logcat_overflow",
+          "message": "logcat のオーバーフローを検出しました"
+        }
+      ]
+    },
+    {
+      "id": "CE-05",
+      "issue": "#570 健全な 30 秒保存で両端 0.5 秒に行がない",
+      "requested_duration_secs": 30,
+      "actual_video_duration_ms": null,
+      "actual_log_duration_ms": 28999,
+      "log_coverage_ms": 30000,
+      "logs_only": true,
+      "window_shortfall": false,
+      "video_shortfall": false,
+      "log_shortfall": false,
+      "warning_codes": [],
+      "warnings": [],
+      "warning_details": []
+    },
+    {
+      "id": "CE-06",
+      "issue": "#570 録画開始 10 秒後の 30 秒保存",
+      "requested_duration_secs": 30,
+      "actual_video_duration_ms": null,
+      "actual_log_duration_ms": 9000,
+      "log_coverage_ms": 10000,
+      "logs_only": true,
+      "window_shortfall": true,
+      "video_shortfall": false,
+      "log_shortfall": true,
+      "warning_codes": [
+        "log_shortfall",
+        "window_shortfall"
+      ],
+      "warnings": [
+        "ログが要求した保存時間に達していません",
+        "要求した保存時間に達していない記録があります"
+      ],
+      "warning_details": [
+        {
+          "code": "log_shortfall",
+          "message": "ログが要求した保存時間に達していません"
+        },
+        {
+          "code": "window_shortfall",
+          "message": "要求した保存時間に達していない記録があります"
+        }
+      ]
+    },
+    {
+      "id": "CE-07",
+      "issue": "#564 30 秒静止。引き継ぎフレーム 1 枚を窓全体で保持",
+      "requested_duration_secs": 30,
+      "actual_video_duration_ms": 30000,
+      "actual_log_duration_ms": 0,
+      "log_coverage_ms": 30000,
+      "video_coverage_ms": 30000,
+      "video_frame_count": 1,
+      "carried_in_frame": true,
+      "static_hold_ms": 30000,
+      "info_codes": [
+        "video_static_hold"
+      ],
+      "logs_only": false,
+      "window_shortfall": false,
+      "video_shortfall": false,
+      "log_shortfall": false,
+      "warning_codes": [
+        "audio_absent"
+      ],
+      "warnings": [
+        "音声がありません"
+      ],
+      "warning_details": [
+        {
+          "code": "audio_absent",
+          "message": "音声がありません"
+        }
+      ]
+    },
+    {
+      "id": "CE-08",
+      "issue": "#564 最終フレーム後に映像が切断。引き継がない",
+      "requested_duration_secs": 30,
+      "actual_video_duration_ms": 0,
+      "actual_log_duration_ms": 0,
+      "log_coverage_ms": 30000,
+      "video_coverage_ms": 0,
+      "video_frame_count": 0,
+      "carried_in_frame": false,
+      "static_hold_ms": 0,
+      "info_codes": [],
+      "logs_only": false,
+      "window_shortfall": true,
+      "video_shortfall": true,
+      "log_shortfall": false,
+      "warning_codes": [
+        "video_shortfall",
+        "window_shortfall",
+        "audio_absent",
+        "stream_discontinuity"
+      ],
+      "warnings": [
+        "映像が要求した保存時間に達していません",
+        "要求した保存時間に達していない記録があります",
+        "音声がありません",
+        "記録に不連続箇所があります"
+      ],
+      "warning_details": [
+        {
+          "code": "video_shortfall",
+          "message": "映像が要求した保存時間に達していません"
+        },
+        {
+          "code": "window_shortfall",
+          "message": "要求した保存時間に達していない記録があります"
+        },
+        {
+          "code": "audio_absent",
+          "message": "音声がありません"
+        },
+        {
+          "code": "stream_discontinuity",
+          "message": "記録に不連続箇所があります"
+        }
+      ]
+    }
+  ],
+  "rpc_parameter_rows": [
+    {"method":"save.trigger","params":{"drain_timeout_ms":5001},"code":-32602,"message":"指定された引数を確認してください。 drain_timeout_ms は 0～5000 ミリ秒で指定してください"},
+    {"method":"save.logs","params":{"drain_timeout_ms":999999},"code":-32602,"message":"指定された引数を確認してください。 drain_timeout_ms は 0～5000 ミリ秒で指定してください"},
+    {
+      "method": "bundle.trash",
+      "params": {},
+      "code": -32602,
+      "message": "指定された引数を確認してください。 missing required field 'bundle_id'"
+    },
+    {
+      "method": "bundle.trash",
+      "params": {
+        "bundle_id": null
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 missing required field 'bundle_id'"
+    },
+    {
+      "method": "bundle.trash",
+      "params": {
+        "bundle_id": 123
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 invalid type for 'bundle_id': expected string, got number"
+    },
+    {
+      "method": "bundle.forget",
+      "params": {
+        "bundle_id": "nonexistent"
+      },
+      "code": -32001,
+      "message": "指定された対象が見つかりません。"
+    },
+    {
+      "method": "edit.update_session",
+      "params": {
+        "bundle_id": "nonexistent",
+        "session_id": "s"
+      },
+      "code": -32001,
+      "message": "指定された対象が見つかりません。"
+    },
+    {
+      "method": "bundle.restore",
+      "params": {
+        "bundle_id": "nonexistent"
+      },
+      "code": -32001,
+      "message": "指定された対象が見つかりません。"
+    },
+    {
+      "method": "media.inspect_frames",
+      "params": {
+        "bundle_id": "nonexistent",
+        "mode": "single",
+        "frame_index": 0
+      },
+      "code": -32001,
+      "message": "指定された対象が見つかりません。"
+    },
+    {
+      "method": "timeline.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "limit": 0
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 limit must be positive"
+    },
+    {
+      "method": "timeline.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "limit": 100001
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 limit must not exceed 100000"
+    },
+    {
+      "method": "timeline.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "cursor": "1",
+        "after_seq": 1
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 cursor and after_seq cannot be combined"
+    },
+    {
+      "method": "timeline.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "cursor": "x"
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 cursor must be a decimal sequence"
+    },
+    {
+      "method": "timeline.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "limit": 10
+      },
+      "code": -32001,
+      "message": "指定された対象が見つかりません。"
+    },
+    {
+      "method": "bundle.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "limit": 0
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 limit must be positive"
+    },
+    {
+      "method": "bundle.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "limit": 100001
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 limit must not exceed 100000"
+    },
+    {
+      "method": "bundle.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "cursor": "1",
+        "after_seq": 1
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 cursor and after_seq cannot be combined"
+    },
+    {
+      "method": "bundle.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "cursor": "x"
+      },
+      "code": -32602,
+      "message": "指定された引数を確認してください。 cursor must be a decimal sequence"
+    },
+    {
+      "method": "bundle.query_logs",
+      "params": {
+        "bundle_id": "nonexistent",
+        "limit": 10
+      },
+      "code": -32001,
+      "message": "指定された対象が見つかりません。"
+    }
+  ]
+}

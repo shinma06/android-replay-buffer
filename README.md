@@ -1,36 +1,79 @@
-# Android Replay Buffer
+# Android Replay Buffer (ARB)
 
-Android操作直前の画面・logcat・時刻情報を保持し、不具合を見つけた時点で保存するAndroid Studioプラグインです。ToolWindowと同梱の`replay` / `replayd`が、同じprojectの設定・バッファ・保存処理を使います。動画とログを取得するモードと、動画を開始しないログ専用モードがあります。
+Android 端末の画面・logcat・タップ・時刻情報を常時バッファし、不具合を見つけた瞬間の「直近 N 秒」をバンドルとして保存する開発者向けツールです。Android Studio（IntelliJ）プラグイン、CLI、MCP サーバー、トレイが同じ常駐デーモンと同じ保存処理を共有します。端末を操作するのは人間でも Android CLI などの別ツールでもよく、ARB は端末を操作せずに記録だけを行います。
 
-このbranchの第2版候補と、受入・main反映済みの範囲は区別します。[プロジェクト情報](docs/project.md)と[#280](https://github.com/shinma06/android-replay-buffer/issues/280)が現在地です。初期版のAgent段階は完了済みですが、[QA #65](https://github.com/shinma06/android-replay-buffer/issues/65)のREAL・人間確認、元の失敗・未確認は引き継ぎます。新しいbuildやJVMテストの成功だけでIDE・端末受入済みとは扱いません。
+MCP サーバーは AI エージェント向けの**非干渉の 10 ツール**（状態確認・バンドル一覧・保存・保存して調査・スクリーンショット・概要・ログ検索・フレーム確認・MP4 トリム書き出し・フレーム PNG 書き出し）を提供し、不具合の原因調査と高精度な証跡（MP4 クリップ・PNG）の書き出しに特化します。録画の開始・停止、端末選択、設定、バンドルの削除・整理、失敗した保存ジョブの回復は人間が Android Studio・`arb-tray`・`arb-cli` で管理し、MCP からは変更できません。人間とエージェントが同じデーモンを同時に使っても互いの操作に干渉しません。
 
-## 利用する
+Android Replay Buffer（ARB）は Rust コア・Android 端末エージェント・Compose / Jewel プラグインの 3 層で構成されます。製品の要件・仕様・検証記録は [`docs/`](docs/) にあります。
 
-対象はmacOS、[固定対応のAndroid Studio](docs/plugin-development.md#固定した開発環境)、projectのAndroid SDKとUSB接続したAndroid端末です。プラグインの配布ZIPには取得用server・時計測定・動画処理とCLIの入口が含まれます。利用者向けのPython、scrcpy、ffmpegの別途導入は不要です。
+## 構成
 
-1. 配布ZIPのプラグインを導入し、Android Studioで対象projectを開きます。
-2. Android Replay Bufferの設定で、保存先・保持時間・取得モード・対象アプリを確認します。
-3. ToolWindowで取得をONにし、必要な場面で保存します。保存済みフォルダと、不足・失敗の説明を確認してください。
+| ディレクトリ | 内容 |
+| --- | --- |
+| [`core/`](core/) | Rust ワークスペース。`arbd`（常駐デーモン）、`arb-cli`（CLI と非干渉 10 ツールの MCP サーバー）、`arb-tray`（トレイ）、`arb-core` / `arb-os` / `arb-adb` / `arb-media` / `arb-storage`（共有ライブラリ） |
+| [`device-agent/`](device-agent/) | 端末側 Companion（Java、`arb-companion.dex.jar`）と、パッチ済み scrcpy 音声取得 DEX |
+| [`ide-plugin/`](ide-plugin/) | Android Studio / IntelliJ プラグイン（Kotlin、Compose / Jewel）。`arbd` / `arb-cli` / `arb-tray` と DEX を同梱した自己完結 ZIP（zsh 不要） |
+| [`docs/`](docs/) | 要件（REQ）・仕様（SPEC）・検証記録（VER）。[`sara`](https://crates.io/crates/sara-cli) でトレーサビリティを検査 |
+| [`fixtures/`](fixtures/) | 旧形式の保存済みバンドル（schema 3/4）に対する読み取り専用互換テスト用フィクスチャ |
+| [`third-party/scrcpy/`](third-party/scrcpy/) | Apache-2.0 の scrcpy-server v5.0.1（SHA-256 固定）と音声取得パッチ |
 
-第2版候補の「スクリーンショットを保存」は取得OFFでも使えます。取得中は録画対象の端末、OFFでは接続済みの1台で選択アプリを前面に表示して押すと、設定済みフォルダの直下へ現在画面のPNGを1枚保存します。保存先の既定はAndroid StudioのLogcatスクリーンショット設定へ追従します。設定で手動のフォルダにも切り替えられ、動画・ログと同じ場所も指定できます。Logcat設定を取得できない場合や保存先に不備がある場合は理由を表示し、別の場所へ切り替えません。保存完了通知から「保存場所を開く」「保存したファイルを削除」を操作できます。撮影中は画面を切り替えないでください。通知・キーボードも写り、保護領域は空白になる場合があります。対応条件・未受入範囲は[スクショ仕様](docs/design/ide-ui.md#第2版の独立スクリーンショット325)と[受入Case](docs/verification/changes/issue-325.json)を参照してください。
+標準の保存バンドル形式（schema 2）に加え、旧形式の保存済みバンドル（schema 3 `session.json` / schema 4 `replay.json`）は `arb-storage` が**読み取り専用**で開きます（書き換えません）。
 
-ターミナルから操作する場合は、同じZIPを展開したプラグインフォルダの`bin`をPATHへ追加します。
+## サポート対象（Support Matrix）
 
-```bash
-replay --project "$HOME/Projects/MyApp" daemon
-replay --project "$HOME/Projects/MyApp" status
-replay --project "$HOME/Projects/MyApp" save
-replay --project "$HOME/Projects/MyApp" stop
-```
+### Android OS
 
-`save`は保存完了後のフォルダを返します。`daemon`と`replayd`は取得をONにして終了し、IDEが取得を所有します。IDEを暗黙起動する機能はありません。旧Python CLIからの設定・常駐動作・保存形式・終了コードの移行と復旧は[同梱CLIの案内](docs/cli.md)を確認してください。
+| 区分 | 対象バージョン | 利用できる機能 |
+| --- | --- | --- |
+| **最小サポート（コア機能保証）** | **Android 9（API 28）以上** | 画面録画・logcat・タップ・スクリーンショット・クラッシュ自動保存・画面遷移スパン（`am_*` / `wm_*`）・アプリ別ログ・トリム・MCP（既定では API 28〜32 の端末音声を自動的に `audio=false` / `Unavailable` へフォールバック） |
+| **互換音声（明示選択）** | **Android 11（API 30）以上** | Settings の「音声キャプチャ方式」で「出力キャプチャ互換」を選ぶと、端末出力を録音します。録音中は端末スピーカーが消音されます。 |
+| **推奨（全機能）** | **Android 13（API 33）以上** | 上記すべて + 端末音声キャプチャ（端末側の再生音を止めない `audio_source=playback audio_dup=true`）・音声付き A/V 再生・音声付き `share.mp4` 出力 |
+| **非サポート** | **Android 8.1（API 27）以下** | 動作保証外（接続時に非ブロッキング警告を表示） |
+
+Android Studio の設定、または `arb-cli config set --audio-capture-mode output_compat` で切り替えます（MCP は `arb_status.config_summary` で現在値を読むだけです）。既定に戻す値は `playback_dup` です。録画中に切り替えると、同じ端末へ再接続して選んだ方式を試します。
+
+### Android Studio プラグイン / 他 IDE
+
+| 区分 | 対象環境 | 利用方法 |
+| --- | --- | --- |
+| **Android Studio プラグイン対応** | **Android Studio Rabbit（2026.2 / IntelliJ Platform `262.9437.185`〜`262.*`）** | 現行安定版の IntelliJ / Java 25 + JetBrains Jewel `composeUI()` 世代に追従。`arb-ide-plugin-<version>.zip` を導入 |
+| **旧 Android Studio（Panda / Quail 等）・他 IDE（VS Code / Cursor 等）** | Linux / macOS / Windows | IDE 非依存のネイティブ **`arb-tray` + `arb-cli`** で全機能、MCP で調査・書き出しを利用可能（`arb-<OS>-<arch>.zip`） |
+
+## 使う
+
+配布物は [Releases](https://github.com/shinma06/android-replay-buffer/releases) にあります。`early` は `develop` の最新ビルド（プレリリース）です。
+
+- `arb-<OS>-<arch>.zip`: `arbd` / `arb-cli` / `arb-tray` と導入手順（Linux・macOS・Windows）
+- `arb-ide-plugin-<version>.zip`: Android Studio の `Settings → Plugins → 歯車 → Install Plugin from Disk...` で導入
+
+署名なしの配布物を初めて起動するときの OS 側の確認は [`first-run-os-permissions.md`](docs/testing/first-run-os-permissions.md) を参照してください。
 
 ## 開発する
 
-製品実装は`plugin/`にあります。JDK 27（`JAVA_HOME`）とAndroid SDKの`android-37.2`（`ANDROID_HOME`）を用意して、次を実行します。
+必要なもの: Rust（stable）、Python 3、JDK 27（`JAVA_HOME`）、`sara-cli`（`cargo install sara-cli --version 0.12.3 --no-default-features --locked`）、Android SDK の `android-37.2`（device-agent のビルド時、`ANDROID_HOME`）。
 
 ```bash
-python3 scripts/workflow/plugin_check.py
+# Rust: fmt / clippy / test / ライセンス検査（GPL・AGPL なし）/ sara strict / REQ→SPEC カバレッジ
+./core/scripts/verify.sh
+
+# device-agent: ビルドとホスト側プロトコルテスト
+./device-agent/build.sh --with-scrcpy-audio
+
+# ide-plugin: テストとプラグイン ZIP（core/target/release と device-agent/build があれば自動で同梱）
+cargo build --manifest-path core/Cargo.toml --release -p arbd -p arb-cli -p arb-tray
+(cd ide-plugin && ./gradlew test buildPlugin)
 ```
 
-開発はDevinが担当します。進め方は[AGENTS.md](AGENTS.md)、旧運用の保管と戻し方は[docs/legacy-ops](docs/legacy-ops/README.md)を参照してください。製品契約は[要件](docs/requirements.md)・[保存設計](docs/plugin-design.md)・[受入](docs/verification/README.md)、固定toolchainは[プラグイン開発](docs/plugin-development.md)にあります。
+CI（`.github/workflows/ci.yml`）は `test`（Linux の全検証）と `os-parity (macos-latest)` / `os-parity (windows-latest)`（Rust ワークスペースと ide-plugin の OS 同等性）を実行します。`develop` への push で `early` を更新し、`main` 上のタグ `vX.Y.Z` で正式版を公開します（`release.yml`）。
+
+テストが通ることは、実機・IDE での受入済みを意味しません。未検証の項目は検証記録（`docs/verifications/`）に理由付きで残します。進め方は [AGENTS.md](AGENTS.md) を参照してください。
+
+## ライセンス
+
+Android Replay Buffer は **`MIT OR Apache-2.0`** のデュアルライセンスです。どちらか好きな方の条件で利用できます。
+
+- [`LICENSE-MIT`](LICENSE-MIT)
+- [`LICENSE-APACHE`](LICENSE-APACHE)
+- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): 同梱する scrcpy-server（Apache-2.0）、OpenH264（BSD-2-Clause）、`rusty_aac`（Apache-2.0）、SQLite などの第三者ソフトウェアと帰属表示
+
+この 3 つのファイルは、各 `arb-<OS>-<arch>.zip` と `arb-ide-plugin-<version>.zip`（`licenses/`）にも同梱されます。
