@@ -359,10 +359,21 @@ jobs:
           mkdir -p previous
           tag="$PREVIOUS_TAG"
           # 新形式 arb-linux-x86_64-<ver>.zip と旧形式（版なし）arb-linux-x86_64.zip のどちらも受け付ける。
-          if gh release download --pattern 'arb-linux-x86_64*.zip' --dir previous -- "$tag"; then
-            shopt -s nullglob
-            found=(previous/arb-linux-x86_64*.zip)
-            [ "${#found[@]}" -eq 1 ] || { echo "::error::expected exactly one arb-linux-x86_64*.zip in release '$tag', found ${#found[@]}"; exit 1; }
+          # early の更新中は新旧の版つき ZIP が一時的に併存する（新を上げてから旧を消す）。1 本になるまで取得し直す。
+          shopt -s nullglob
+          fetched=0
+          for attempt in 1 2 3 4 5; do
+            rm -rf previous; mkdir -p previous
+            if gh release download --pattern 'arb-linux-x86_64*.zip' --dir previous -- "$tag"; then
+              found=(previous/arb-linux-x86_64*.zip)
+              if [ "${#found[@]}" -eq 1 ]; then fetched=1; break; fi
+              echo "::notice::release '$tag' holds ${#found[@]} arb-linux-x86_64*.zip (an update may be in progress); retrying ($attempt/5)"
+              sleep 15
+            else
+              break
+            fi
+          done
+          if [ "$fetched" = "1" ]; then
             prev_zip="${found[0]}"
             echo "zip=${prev_zip}" >> "$GITHUB_OUTPUT"
             echo "Previous release '$tag' ($(basename "$prev_zip")) downloaded: $(sha256sum "$prev_zip")"
@@ -373,7 +384,7 @@ jobs:
             echo "::warning::previous release '$tag' is not available; U5 (real upgrade) is NOT exercised on this run"
             echo "zip=" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::previous release '$tag' could not be downloaded; U5 needs a real earlier build (set allow_missing_previous to run without it)"
+            echo "::error::previous release '$tag' could not be downloaded as exactly one bundle; U5 needs a real earlier build (set allow_missing_previous to run without it)"
             exit 1
           fi
       - name: verify_release_bundle.py (Xvfb + D-Bus session, with --check-tray)
@@ -430,10 +441,21 @@ jobs:
           mkdir -p previous
           tag="$PREVIOUS_TAG"
           # 新形式 arb-macos-arm64-<ver>.zip と旧形式（版なし）arb-macos-arm64.zip のどちらも受け付ける。
-          if gh release download --pattern 'arb-macos-arm64*.zip' --dir previous -- "$tag"; then
-            shopt -s nullglob
-            found=(previous/arb-macos-arm64*.zip)
-            [ "${#found[@]}" -eq 1 ] || { echo "::error::expected exactly one arb-macos-arm64*.zip in release '$tag', found ${#found[@]}"; exit 1; }
+          # early の更新中は新旧の版つき ZIP が一時的に併存する（新を上げてから旧を消す）。1 本になるまで取得し直す。
+          shopt -s nullglob
+          fetched=0
+          for attempt in 1 2 3 4 5; do
+            rm -rf previous; mkdir -p previous
+            if gh release download --pattern 'arb-macos-arm64*.zip' --dir previous -- "$tag"; then
+              found=(previous/arb-macos-arm64*.zip)
+              if [ "${#found[@]}" -eq 1 ]; then fetched=1; break; fi
+              echo "::notice::release '$tag' holds ${#found[@]} arb-macos-arm64*.zip (an update may be in progress); retrying ($attempt/5)"
+              sleep 15
+            else
+              break
+            fi
+          done
+          if [ "$fetched" = "1" ]; then
             prev_zip="${found[0]}"
             echo "zip=${prev_zip}" >> "$GITHUB_OUTPUT"
             echo "Previous release '$tag' ($(basename "$prev_zip")) downloaded: $(shasum -a 256 "$prev_zip")"
@@ -444,7 +466,7 @@ jobs:
             echo "::warning::previous release '$tag' is not available; U5 (real upgrade) is NOT exercised on this run"
             echo "zip=" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::previous release '$tag' could not be downloaded; U5 needs a real earlier build (set allow_missing_previous to run without it)"
+            echo "::error::previous release '$tag' could not be downloaded as exactly one bundle; U5 needs a real earlier build (set allow_missing_previous to run without it)"
             exit 1
           fi
       - name: verify_release_bundle.py (macOS desktop session, with --check-tray)
@@ -561,10 +583,21 @@ jobs:
           mkdir -p previous
           tag="$PREVIOUS_TAG"
           # 新形式 arb-windows-x86_64-<ver>.zip と旧形式（版なし）arb-windows-x86_64.zip のどちらも受け付ける。
-          if gh release download --pattern 'arb-windows-x86_64*.zip' --dir previous -- "$tag"; then
-            shopt -s nullglob
-            found=(previous/arb-windows-x86_64*.zip)
-            [ "${#found[@]}" -eq 1 ] || { echo "::error::expected exactly one arb-windows-x86_64*.zip in release '$tag', found ${#found[@]}"; exit 1; }
+          # early の更新中は新旧の版つき ZIP が一時的に併存する（新を上げてから旧を消す）。1 本になるまで取得し直す。
+          shopt -s nullglob
+          fetched=0
+          for attempt in 1 2 3 4 5; do
+            rm -rf previous; mkdir -p previous
+            if gh release download --pattern 'arb-windows-x86_64*.zip' --dir previous -- "$tag"; then
+              found=(previous/arb-windows-x86_64*.zip)
+              if [ "${#found[@]}" -eq 1 ]; then fetched=1; break; fi
+              echo "::notice::release '$tag' holds ${#found[@]} arb-windows-x86_64*.zip (an update may be in progress); retrying ($attempt/5)"
+              sleep 15
+            else
+              break
+            fi
+          done
+          if [ "$fetched" = "1" ]; then
             prev_zip="${found[0]}"
             echo "zip=${prev_zip}" >> "$GITHUB_OUTPUT"
             echo "Previous release '$tag' ($(basename "$prev_zip")) downloaded: $(sha256sum "$prev_zip")"
@@ -575,7 +608,7 @@ jobs:
             echo "::warning::previous release '$tag' is not available; U5 (real upgrade) is NOT exercised on this run"
             echo "zip=" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::previous release '$tag' could not be downloaded; U5 needs a real earlier build (set allow_missing_previous to run without it)"
+            echo "::error::previous release '$tag' could not be downloaded as exactly one bundle; U5 needs a real earlier build (set allow_missing_previous to run without it)"
             exit 1
           fi
       - name: verify_release_bundle.py (Named Pipe, MoveFileExW, MCP, legacy RO, Suite B, burn-in, tray, upgrade)

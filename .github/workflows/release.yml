@@ -228,8 +228,10 @@ jobs:
           gh release list --limit 1000 --json tagName -q '.[].tagName' | while read -r old; do
             [ -n "$old" ] || continue
             if [ "$old" = "early" ] || [ "$old" = "$GITHUB_REF_NAME" ]; then continue; fi
-            # never delete a release that is newer than the one just published
-            if [ "$(printf '%s\n%s\n' "$old" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
+            # never delete a Stable release that is newer than the one just published. Anything that is not a
+            # plain vX.Y.Z (retired -alpha/-beta/-rc releases, stray tags) is not Stable and is removed.
+            if [[ "$old" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] \
+              && [ "$(printf '%s\n%s\n' "$old" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
               echo "::warning::keeping $old (newer than $GITHUB_REF_NAME)"; continue
             fi
             echo "Deleting superseded release $old (its Git tag is kept)"

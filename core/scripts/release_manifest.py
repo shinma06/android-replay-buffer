@@ -128,11 +128,17 @@ def zip_digests(assets_dir: Path, version: str) -> dict[str, str]:
     return {n: sha256_file(assets_dir / n) for n in zip_asset_names(version)}
 
 
+def write_text_lf(path: Path, text: str) -> None:
+    """UTF-8 with LF newlines on every OS (Path.write_text(newline=) needs Python 3.10)."""
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
 def write_checksums(assets_dir: Path, version: str, out: Path) -> Path:
     """Writes SHA256SUMS.txt for exactly the four release ZIPs of `version`."""
     text = render_checksums(zip_digests(assets_dir, version))
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8", newline="\n")
+    write_text_lf(out, text)
     return out
 
 
@@ -714,7 +720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(render_title(args.channel, args.version))
         if args.title_out:
             args.title_out.parent.mkdir(parents=True, exist_ok=True)
-            args.title_out.write_text(render_title(args.channel, args.version), encoding="utf-8", newline="\n")
+            write_text_lf(args.title_out, render_title(args.channel, args.version))
         assets_dir = args.assets_dir or args.validate_assets
         if args.checksums_out:
             if assets_dir is None:
@@ -761,7 +767,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 assets_dir=target, changes_markdown=changes, ver_doc=ver_doc,
             )
             args.body_out.parent.mkdir(parents=True, exist_ok=True)
-            args.body_out.write_text(body, encoding="utf-8", newline="\n")
+            write_text_lf(args.body_out, body)
             print(f"wrote {args.body_out}")
     except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as err:
         print(f"ERROR: {err}", file=sys.stderr)
