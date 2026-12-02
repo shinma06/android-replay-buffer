@@ -51,11 +51,11 @@
       "witness": "project"
     },
     {
-      "id": "axis-exec-lose-origin",
+      "id": "axis-exec-constant-origin",
       "file": "axis.rs",
       "find": "let offset = i128::from(value) - i128::from(min);",
-      "replace": "let offset = i128::from(value);",
-      "why": "A-3・A-5。負の原点を取り落とす。",
+      "replace": "let offset = 0i128;",
+      "why": "A-3・A-5。全サンプルを軸の原点に固定する。",
       "witness": "project"
     },
     {
