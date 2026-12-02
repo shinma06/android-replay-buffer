@@ -1,0 +1,11 @@
+{
+  "_comment": "Repo-specific settings for core/scripts/pdd-check.py (the PDD Kit). Paths are relative to the repository root. To reuse the kit in another Rust project, copy pdd-check.py, pdd-install-verus.sh, verus-toolchain.json and this file, then edit the paths.",
+  "crate_dir": "core/crates/arb-verified",
+  "lockfile": "core/Cargo.lock",
+  "toolchain": "core/scripts/verus-toolchain.json",
+  "mutants_dir": "docs/pdd/mutants",
+  "intent_glob": "docs/pdd/INTENT-*.md",
+  "tcb_doc": "docs/proofs/tcb-axioms.md",
+  "installer": "core/scripts/pdd-install-verus.sh",
+  "min_verified": 7
+}
