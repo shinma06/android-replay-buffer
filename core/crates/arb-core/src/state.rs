@@ -442,10 +442,29 @@ pub struct RingChunkMeta {
     pub pin: PinStatus,
 }
 
+impl From<RingBudgetPolicy> for arb_verified::ring::BudgetPolicy {
+    fn from(policy: RingBudgetPolicy) -> Self {
+        Self {
+            max_bytes: policy.max_ring_bytes,
+            max_duration_ns: policy.max_ring_duration_ns,
+            min_free_bytes: policy.min_free_disk_bytes,
+        }
+    }
+}
+
 impl RingChunkMeta {
+    const fn budget_meta(&self) -> arb_verified::ring::ChunkMeta {
+        arb_verified::ring::ChunkMeta {
+            bytes: self.bytes,
+            duration_ns: self.duration_ns,
+            closed: matches!(self.status, RingChunkStatus::Closed),
+            pinned: matches!(self.pin, PinStatus::Pinned),
+        }
+    }
+
     /// Returns `true` iff this chunk is closed and unpinned (eligible for eviction).
     pub const fn is_evictable(&self) -> bool {
-        matches!(self.status, RingChunkStatus::Closed) && matches!(self.pin, PinStatus::Unpinned)
+        arb_verified::ring::evictable(self.budget_meta())
     }
 }
 
@@ -554,23 +573,11 @@ impl RingEvictionPlanner {
         incoming_bytes: u64,
         host_free_bytes: u64,
     ) -> RingPlan {
-        let pinned_bytes: u64 = chunks
-            .iter()
-            .filter(|c| c.pin == PinStatus::Pinned)
-            .fold(0u64, |acc, c| acc.saturating_add(c.bytes));
-
-        if host_free_bytes < self.policy.min_free_disk_bytes
-            || host_free_bytes.saturating_sub(incoming_bytes) < self.policy.min_free_disk_bytes
-        {
-            return RingPlan::StopStoragePressure { pinned_bytes };
-        }
-
-        let mut total_bytes: u128 = chunks.iter().map(|c| u128::from(c.bytes)).sum();
-        let mut total_duration_ns: u128 = chunks.iter().map(|c| u128::from(c.duration_ns)).sum();
-        if incoming_bytes > self.policy.max_ring_bytes {
-            return RingPlan::ChunkTooLarge;
-        }
-
+        use arb_verified::ring::{self, Totals};
+        let totals = chunks.iter().fold(Totals::empty(), |t, c| {
+            ring::ledger_insert(t, c.budget_meta())
+        });
+        let pinned_bytes = u64::try_from(totals.pinned_bytes).unwrap_or(u64::MAX);
         let mut evictable_count = 0;
         for i in 0..chunks.len() {
             if chunks[i].is_evictable() {
@@ -585,27 +592,32 @@ impl RingEvictionPlanner {
                 .then_with(|| a.chunk_id.cmp(&b.chunk_id))
         });
 
-        let mut evict_count = 0;
-        for candidate in &*evictable {
-            let over_bytes =
-                total_bytes + u128::from(incoming_bytes) > u128::from(self.policy.max_ring_bytes);
-            let over_duration = total_duration_ns > u128::from(self.policy.max_ring_duration_ns);
-            if !over_bytes && !over_duration {
-                break;
+        let mut cursor = OrderedRefs(evictable.iter());
+        match ring::plan_eviction(
+            &mut cursor,
+            totals,
+            incoming_bytes,
+            host_free_bytes,
+            self.policy.into(),
+        ) {
+            ring::RingPlan::Allow { evict_count } => RingPlan::Allow { evict_count },
+            ring::RingPlan::StopStoragePressure => RingPlan::StopStoragePressure { pinned_bytes },
+            ring::RingPlan::ChunkTooLarge => RingPlan::ChunkTooLarge,
+            ring::RingPlan::StopRingFullPinned { remaining_bytes } => {
+                RingPlan::StopRingFullPinned {
+                    remaining_bytes: u64::try_from(remaining_bytes).unwrap_or(u64::MAX),
+                    pinned_bytes,
+                }
             }
-            evict_count += 1;
-            total_bytes -= u128::from(candidate.bytes);
-            total_duration_ns -= u128::from(candidate.duration_ns);
         }
+    }
+}
 
-        if total_bytes + u128::from(incoming_bytes) > u128::from(self.policy.max_ring_bytes) {
-            return RingPlan::StopRingFullPinned {
-                remaining_bytes: u64::try_from(total_bytes).unwrap_or(u64::MAX),
-                pinned_bytes,
-            };
-        }
+struct OrderedRefs<'a, 'b>(std::slice::Iter<'a, &'b RingChunkMeta>);
 
-        RingPlan::Allow { evict_count }
+impl arb_verified::ring::OrderedChunks for OrderedRefs<'_, '_> {
+    fn pop(&mut self) -> Option<arb_verified::ring::ChunkMeta> {
+        self.0.next().map(|chunk| chunk.budget_meta())
     }
 }
 

@@ -565,3 +565,23 @@ fn external_journal_edits_survive_local_pin_and_eviction() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn zero_disk_floor_still_requires_enough_space_for_the_write() {
+    let tmp = TempDir::new().unwrap();
+    let disk = FakeDisk::new(1);
+    let policy = RingBudgetPolicy {
+        max_ring_bytes: 1,
+        max_ring_duration_ns: 1,
+        min_free_disk_bytes: 0,
+    };
+    let mut ring = RingStore::open_with_disk_provider(tmp.path(), policy, disk.clone()).unwrap();
+    ring.write_closed_chunk("keep", RingChunkKind::Video, 1, 1, &[1])
+        .unwrap();
+    disk.set(0);
+    assert!(matches!(
+        ring.enforce_budget(1, 2),
+        Err(StorageError::StoragePressureStop { .. })
+    ));
+    assert_eq!(ring.read_chunk("keep").unwrap(), [1]);
+}
