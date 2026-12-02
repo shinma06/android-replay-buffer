@@ -39,9 +39,10 @@ verifies:
 | G-M2 Plugin Verifier・ユニバーサル ZIP | 合格 | §4 |
 | G-M3 3 OS の配布 ZIP コールドインストール | 合格 | §5 |
 | G-M4 メディア正しさ・REQ-11・焼き込み実画素 | 合格（性能は値つきで記録） | §5 |
-| G-M5 Linux 実 GUI（素の Ubuntu 22.04） | 合格 | §6 |
-| G-M6 macOS 実機デスクトップ | 合格 | §7 |
+| G-M5 Linux 実環境の IDE（素の Ubuntu 22.04） | 条件付き合格（読込・親付きライフサイクル・CLI / MCP は合格。ツールウィンドウなどの GUI 操作は未実施） | §6 |
+| G-M6 macOS の IDE とエミュレータ | 条件付き合格（隔離 IDE の読込・ライフサイクルとエミュレータ E2E は合格。IDE の GUI 操作は未実施） | §7 |
 | G-M7 Windows 実 GUI | 合格 | §5 |
+| G-M8 異種クロス監査・オーナー GO | **保留**（オーナーの GO は未取得） | §9 |
 | G-M9 実旧版からのアップグレード・親付きライフサイクル | 合格（3 OS で `2.0.0-dev` → `1.0.0`） | §5 |
 | 5 層 PDD | 合格 | §8 |
 
@@ -91,7 +92,7 @@ FHD30 の性能（単位 ms、`trim+burn` のみ秒）。各値は 1 回の実�
 
 Windows の追加確認（G-M7）: Gradle の Named Pipe 所有者 SID の試験が skip 0 で合格。`windows_gui_evidence.py` は **17/17 合格**（`arb-tray.exe` の生存と単一インスタンス、Edge での `share.mp4`・`share-taps.mp4` と `win-playback.mp4`、VLC での `share-taps.mp4`、Media Foundation の `1920x1080`。PNG は目視で確認）。実旧版からの `upgrade` 52 項目も合格し、`arb-tray` は `arbd` の再起動後に自動で再接続した。
 
-## 6. G-M5: 素の Ubuntu 22.04 の Devin Cloud（Linux 実 GUI）
+## 6. G-M5: 素の Ubuntu 22.04 の Devin Cloud（Linux、実 Android Studio）
 
 Ubuntu 22.04.5 LTS（`glibc 2.35`、Docker なし）で、公開済みの `early` の `arb-linux-x86_64.zip`（SHA-256 `07e73cf2…4c8d`）を検証した。
 
@@ -116,9 +117,11 @@ GHA の `release-gate-dist` のコールド成果物を使い、リポジトリ�
 - `pdd-kani.yml`（[run 46795863735](https://github.com/shinma06/android-replay-buffer/actions/runs/46795863735)、`76ab911`）: 必須 6/6 成功。**Kani 165/165**（K1〜K25）、**Miri 122/122**（9 件 ignored）、Rust の `--locked` 816 テスト、JDK 27 の Gradle 387 テスト。
 - 10 ツールの MCP は、Android 17 のライブ環境での、内部実装を見ない外部ブラックボックス試験（Round 7 → 8 → 9）で確認した。Round 9 は不具合 0、AX `8.3 / 10`、機能 `8.5 / 10`。MP4 4 本と PNG 2 枚は `ffprobe` / `file` / SHA-256 が一致。
 
-## 9. 未確認の境界
+## 9. 保留と未確認の境界
 
+- **G-M5 / G-M6 の IDE の GUI 操作**（ARB ツールウィンドウ、Running Devices のアクション、GUI でのバンドルの閲覧・トリム・共有 MP4 出力）。本記録の Android Studio の確認はプラグインの読込と親付きライフサイクルまでで、これらの操作の動画証跡は含まない。
+- **G-M8**: オーナーの明示的な GO は未取得。`main` 昇格 PR での必須チェック（`test`、`os-parity (macos-latest)`、`os-parity (windows-latest)`、`Entire Gates`）と、他ゲートが同一コミットで緑であることの確認も、昇格 PR で行う。本記録の PR は `codex review --base develop` と `entire trail finding` で扱う。
 - 物理 USB 端末（Android 9 / 13 以上の実機パネル・音声、Running Devices の物理ミラーリング）。任意の手順は `docs/testing/work-device-smoke-checklist.md`。
 - 署名なし配布の初回起動時の OS 警告（macOS Gatekeeper、Windows SmartScreen）。手順は `docs/testing/first-run-os-permissions.md`。
 - 任意の週次ジョブ `kani-extended`（無制限の CBMC）。run 46795863735 の `kani-extended (arb-media)` は失敗。必須の Kani 165/165 と Miri 122/122 は成功。
-- Windows と Linux の GUI は CI と Devin の VM 上の確認で、実機デスクトップではない。macOS の Android Studio は隔離環境で、空のプロジェクトを開いてプラグインの読み込みと親付きライフサイクルだけを見ており、Tool Window や Running Devices の操作は含まない。
+- Windows と Linux の GUI は CI と Devin の VM 上の確認で、実機デスクトップではない。macOS の Android Studio は隔離環境で、空のプロジェクトを開いて確認した。
