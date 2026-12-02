@@ -143,6 +143,15 @@ def production_sources():
 LITERAL = re.compile(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)'")
 
 
+# Same literals, but raw strings and escaped newlines may span lines (RS-7 matches whole files).
+LITERAL_ML = re.compile(r'r(#*)(?s:".*?")\1|"(?:[^"\\]|(?s:\\.))*"' + r"|'(?:[^'\\]|\\.)'")
+
+
+def blank_literals(src: str) -> str:
+    """Removes every literal's text but keeps its newlines, so line numbers stay put."""
+    return LITERAL_ML.sub(lambda m: "\n" * m.group().count("\n"), src)
+
+
 def grep(src: str, pattern: re.Pattern[str]):
     for n, line in enumerate(src.split("\n"), 1):
         if pattern.search(LITERAL.sub("_", line)):
@@ -195,7 +204,7 @@ def delegates_to_kernel(src: str, kernel: str) -> bool:
     An import, a re-export, a type or a string alone does not count: the decision must actually
     run in the kernel.
     """
-    code = LITERAL.sub(lambda m: "\n" * m.group().count("\n"), src)
+    code = blank_literals(src)
     call = r"\s*(?:::\s*<[^>]*>\s*)?\("
     if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
         return True
@@ -213,7 +222,7 @@ def rs7_violations(rel: str, src: str) -> list[str]:
         out.append(f"{rel} no longer calls a function of `arb_verified::{kernel}` in production code; "
                    "the verified kernel must make this decision (S2C=0)")
     # Whole-source match (strings blanked), so line breaks inside the expression do not hide it.
-    code = LITERAL.sub(lambda m: "\n" * m.group().count("\n"), src)
+    code = blank_literals(src)
     for pattern in forbidden:
         for m in re.finditer(pattern, code):
             n = code.count("\n", 0, m.start()) + 1
@@ -268,6 +277,7 @@ def self_test() -> int:
             "call only in a string": f'const S: &str = "arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
             "call only under cfg(test)": f"#[cfg(test)]\nmod tests {{ fn t() {{ arb_verified::{k}::go(1); }} }}\n",
             "kernel function only re-exported": f"pub use arb_verified::{k}::{{Type, go}};\nfn f() {{ local_copy(); }}\n",
+            "call only in a multi-line raw string": f'const S: &str = r#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
             "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
         }
         for label, raw in bad.items():
@@ -280,6 +290,8 @@ def self_test() -> int:
                        f"{base}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
                 expect(f"{rel}: `{tag}` in a comment", rel, f"{base}/* {literal} */\n", False)
                 expect(f"{rel}: `{tag}` in a string", rel, f'{base}const S: &str = "{literal}";\n', False)
+                expect(f"{rel}: `{tag}` in a multi-line raw string", rel,
+                       f'{base}const S: &str = r#"\n" {literal}\n"#;\n', False)
     # The real wrappers pass today, fail once the delegated arithmetic comes back, and fail once
     # every kernel call is replaced by a local stand-in.
     for rel, (k, forbidden) in S2C_WRAPPERS.items():
@@ -294,7 +306,7 @@ def self_test() -> int:
                 expect(f"{rel}: real wrapper + injected `{literal.replace(chr(10), '⏎')}`", rel,
                        raw + f"\nfn injected() {{ let _ = {literal}; }}\n", True)
         prod = production_text(raw)
-        modules, functions = kernel_bindings(LITERAL.sub("_", prod), k)
+        modules, functions = kernel_bindings(blank_literals(prod), k)
         names = sorted(modules | functions)
         stripped = prod
         for name in names:
