@@ -17,8 +17,9 @@ CORE = Path(__file__).resolve().parent.parent
 REPO = CORE.parent
 CRATES = CORE / "crates"
 
-LIB_CRATES = ["arb-core", "arb-os", "arb-storage", "arb-media", "arb-adb"]
+LIB_CRATES = ["arb-core", "arb-os", "arb-storage", "arb-media", "arb-adb", "arb-verified"]
 FORBID_UNSAFE = {"arb-core": ["lib.rs"], "arb-storage": ["lib.rs"], "arb-adb": ["lib.rs"],
+                 "arb-verified": ["lib.rs"],
                  "arb-cli": ["main.rs"], "arbd": ["lib.rs", "main.rs"]}
 DENY_UNSAFE = {"arb-media": ["lib.rs"], "arb-tray": ["lib.rs", "main.rs"]}
 UNSAFE_ALLOW_FILES = {"arb-media/src/codec/videotoolbox_backend.rs", "arb-tray/src/native_tray.rs"}
@@ -133,9 +134,17 @@ def rs1_dag() -> None:
         check=True, capture_output=True, text=True, encoding="utf-8").stdout)
     deps = {p["name"]: {d["name"] for d in p["dependencies"] if d["kind"] is None}
             for p in meta["packages"]}
-    extra = deps.get("arb-core", set()) - {"serde", "serde_json", "thiserror"}
+    extra = deps.get("arb-core", set()) - {"arb-verified", "serde", "serde_json", "thiserror"}
     if extra:
         fail("RS-1", f"arb-core has non-pure normal deps {sorted(extra)}")
+    # arb-verified is the bottom-most layer: pure Verus kernels that depend on vstd only.
+    extra = deps.get("arb-verified", set()) - {"vstd"}
+    if extra:
+        fail("RS-1", f"arb-verified has normal deps {sorted(extra)} (only vstd is allowed)")
+    above = {name for name, d in deps.items() if name != "arb-verified" and "arb-verified" in d}
+    bad = above - {"arb-core", "arb-storage", "arb-media", "arbd"}
+    if bad:
+        fail("RS-1", f"arb-verified is consumed by {sorted(bad)}; only arb-core, arb-storage, arb-media and arbd may")
     for front in ("arb-cli", "arb-tray"):
         bad = deps.get(front, set()) & {"arbd", "arb-storage", "arb-media", "arb-adb"}
         if bad:
@@ -152,9 +161,9 @@ def main() -> int:
     rpc_dispatched: set[str] = set()
     for rel, src in production_sources():
         crate = rel.split("/", 1)[0]
-        if crate == "arb-core":
+        if crate in {"arb-core", "arb-verified"}:
             for n, line in grep(src, CORE_IMPURE):
-                fail("RS-1", f"{rel}:{n}: arb-core must stay pure: {line}")
+                fail("RS-1", f"{rel}:{n}: {crate} must stay pure: {line}")
         elif not rel.startswith(OS_CFG_ALLOWED_PREFIXES):
             for n, line in grep(src, OS_CFG):
                 fail("RS-2", f"{rel}:{n}: OS cfg outside arb-os / codec / native tray: {line}")
