@@ -17,7 +17,7 @@ Android Replay Buffer（ARB）は Android Studio、CLI、MCP、トレイから�
 
 | 境界 | 担当と検査対象 |
 | --- | --- |
-| `arb-verified` | 最下層の純粋カーネル。Verus で証明した値と関数だけを置き、通常依存は `vstd` のみ。IO・時計・OS 分岐・`unsafe` を持たない。[PDD Kit](../pdd/README.md) |
+| `arb-verified` | 最下層の純粋カーネル。リングの退避計画・台帳・pin 予算、映像先頭と確定の判定を所有し、本番が同じ関数を呼ぶ。Verus で証明した値と関数だけを置き、通常依存は `vstd` のみ。IO・時計・OS 分岐・`unsafe` を持たない。[PDD Kit](../pdd/README.md) |
 | `arb-core` | 時計、選別、状態遷移、端末・音声ポリシー。通常依存は `arb-verified`、serde、serde_json、thiserror に限定 |
 | `arb-os` | 連続・活動時計、パス、IPC、ロック、共有メモリ、原子的な公開 |
 | `arb-adb` と `device-agent` | ホスト側の ADB 通信・ワイヤ解析と、端末側のビーコン・ログ・入力取得 |

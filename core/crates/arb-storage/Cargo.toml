@@ -6,6 +6,7 @@ license.workspace = true
 description = "Three-zone storage engine for Android Replay Buffer (ARB) (live ring chunks, WORM + legacy bundle I/O, SQLite WAL catalog and leases)."
 
 [dependencies]
+arb-verified = { path = "../arb-verified" }
 arb-core.workspace = true
 arb-os.workspace = true
 rusqlite = { version = "0.35", features = ["bundled"] }

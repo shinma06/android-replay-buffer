@@ -2602,8 +2602,41 @@ impl CapturePipeline {
         own_job: Option<&str>,
         selected: &[String],
     ) -> Result<(), DaemonError> {
+        let bytes =
+            arb_verified::ring::chargeable_pin_bytes(self.other_job_pin_union(own_job, selected)?);
+        let capacity = self.ring.policy().max_ring_bytes.max(1);
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "validated fraction in [0,1] rounds to a representable integer ppm"
+        )]
+        let ppm = (self.max_pinned_fraction * 1_000_000.0).round() as u32;
+        if !arb_verified::ring::check_pin_budget_ppm(bytes, capacity, ppm) {
+            #[expect(
+                clippy::as_conversions,
+                clippy::cast_precision_loss,
+                reason = "diagnostic ratio only; the admission decision uses exact integers"
+            )]
+            let fraction = bytes as f64 / capacity as f64;
+            return Err(DaemonError::PinBudget {
+                pinned_fraction: fraction,
+                max_fraction: self.max_pinned_fraction,
+                failed_save_jobs: 0,
+            });
+        }
+        Ok(())
+    }
+
+    /// Project the journal under the capture lock. None means that no other
+    /// job holds a pin; shared IDs contribute to the union exactly once.
+    fn other_job_pin_union(
+        &self,
+        own_job: Option<&str>,
+        selected: &[String],
+    ) -> Result<Option<u128>, DaemonError> {
         if self.ring.pinned_chunk_ids()?.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut protected: BTreeSet<String> = self
             .ring
@@ -2614,27 +2647,16 @@ impl CapturePipeline {
             .flat_map(|record| record.pinned_chunk_ids)
             .collect();
         if protected.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         protected.extend(selected.iter().cloned());
-        let bytes = protected
-            .iter()
-            .filter_map(|id| self.ring.descriptor(id))
-            .fold(0u64, |sum, c| sum.saturating_add(c.bytes));
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_precision_loss,
-            reason = "configured ring capacity is at most 64 GiB and exactly representable in f64"
-        )]
-        let fraction = bytes as f64 / self.ring.policy().max_ring_bytes.max(1) as f64;
-        if fraction > self.max_pinned_fraction {
-            return Err(DaemonError::PinBudget {
-                pinned_fraction: fraction,
-                max_fraction: self.max_pinned_fraction,
-                failed_save_jobs: 0,
-            });
-        }
-        Ok(())
+        Ok(Some(
+            protected
+                .iter()
+                .filter_map(|id| self.ring.descriptor(id))
+                .map(|c| u128::from(c.bytes))
+                .sum(),
+        ))
     }
 
     /// Builds the immutable [`Phase2Plan`] for already-pinned `chunk_ids`.

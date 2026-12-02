@@ -70,4 +70,4 @@ cargo test -p arb-verified --locked                           # Verus なしの�
 
 ## 信頼境界
 
-Verus・Z3・固定した rustc・`vstd` の公理は信頼しています。範囲と未検証の境界は [`docs/proofs/tcb-axioms.md`](../proofs/tcb-axioms.md) の TCB-25 にあります。
+Verus・Z3・固定した rustc・`vstd` の公理は信頼しています。範囲と未検証の境界は [`docs/proofs/tcb-axioms.md`](../proofs/tcb-axioms.md) の TCB-26 にあります。

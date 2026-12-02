@@ -8,59 +8,40 @@
 
 use crate::bundle::StreamStatus;
 
-/// Index of the first selected frame a decoder can start from.
-///
-/// `head_has_reference` is true when the head frame is decodable without a keyframe of its own
-/// (preroll packets from its IDR, or a carried-in frame re-encoded as an IDR). Otherwise the
-/// result is the first keyframe. `None` means no frame can be decoded.
-#[must_use]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "one keyframe flag per frame plus the head's reference, as recorded"
-)]
-pub fn decodable_start(keyframes: &[bool], head_has_reference: bool) -> Option<usize> {
-    if keyframes.is_empty() {
-        return None;
+use arb_verified::video_commit::{self as kernel, Track};
+pub use arb_verified::video_commit::{VideoCommitViolation, decodable_start};
+
+impl From<StreamStatus> for Track {
+    fn from(status: StreamStatus) -> Self {
+        match status {
+            StreamStatus::Absent => Self::Absent,
+            StreamStatus::Excluded => Self::Excluded,
+            StreamStatus::Present => Self::Present,
+            StreamStatus::Partial => Self::Partial,
+        }
     }
-    if head_has_reference {
-        return Some(0);
-    }
-    keyframes.iter().position(|&k| k)
 }
 
-/// Stream status and frame count of a saved video track.
-///
-/// `written` is true only when `video.mp4` was produced from `selected - dropped_head` frames.
-/// A track without a file or without frames is `Absent` with zero frames; a track that lost
-/// its head is `Partial`; a complete track is `Present`.
+impl From<Track> for StreamStatus {
+    fn from(status: Track) -> Self {
+        match status {
+            Track::Absent => Self::Absent,
+            Track::Excluded => Self::Excluded,
+            Track::Present => Self::Present,
+            Track::Partial => Self::Partial,
+        }
+    }
+}
+
+/// Status and frame count to record after muxing the decodable suffix.
 #[must_use]
 #[expect(
     clippy::fn_params_excessive_bools,
-    reason = "`written` is the single mux outcome the status depends on"
+    reason = "the mux reports one written flag"
 )]
 pub fn saved_video_track(selected: u64, dropped_head: u64, written: bool) -> (StreamStatus, u64) {
-    let kept = selected.saturating_sub(dropped_head);
-    if !written || kept == 0 {
-        (StreamStatus::Absent, 0)
-    } else if dropped_head > 0 {
-        (StreamStatus::Partial, kept)
-    } else {
-        (StreamStatus::Present, kept)
-    }
-}
-
-/// A committed bundle whose video declaration disagrees with its file or timeline rows.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VideoCommitViolation {
-    /// The manifest declares video, but `video.mp4` is missing or empty.
-    DeclaredWithoutFile,
-    /// The manifest declares video with zero frames.
-    DeclaredWithoutFrames,
-    /// The timeline row count differs from `streams.video.frame_count`.
-    RowCountMismatch,
-    /// `video.mp4` or frame rows exist, but the manifest declares no video.
-    UndeclaredVideo,
+    let (track, frames) = kernel::saved_video_track(selected, dropped_head, written);
+    (track.into(), frames)
 }
 
 /// Checks the video invariant every committed WORM bundle must satisfy.
@@ -79,24 +60,12 @@ pub fn check_video_commit(
     timeline_rows: u64,
     mp4_bytes: Option<u64>,
 ) -> Result<(), VideoCommitViolation> {
-    let declared = frame_count > 0
-        || status.is_some_and(|s| !matches!(s, StreamStatus::Absent | StreamStatus::Excluded));
-    if declared {
-        if mp4_bytes.is_none_or(|b| b == 0) {
-            return Err(VideoCommitViolation::DeclaredWithoutFile);
-        }
-        if frame_count == 0 {
-            return Err(VideoCommitViolation::DeclaredWithoutFrames);
-        }
-        if timeline_rows != frame_count {
-            return Err(VideoCommitViolation::RowCountMismatch);
-        }
-        Ok(())
-    } else if mp4_bytes.is_some() || timeline_rows > 0 {
-        Err(VideoCommitViolation::UndeclaredVideo)
-    } else {
-        Ok(())
-    }
+    kernel::check_video_commit(
+        status.map(Into::into),
+        frame_count,
+        timeline_rows,
+        mp4_bytes,
+    )
 }
 
 #[cfg(test)]

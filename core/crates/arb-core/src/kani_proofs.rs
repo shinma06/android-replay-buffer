@@ -1279,6 +1279,10 @@ fn k4_case(n: usize, small: bool) -> K4Case {
     }
 }
 
+fn k4_eligible(chunk: &RingChunkMeta) -> bool {
+    chunk.status == RingChunkStatus::Closed && chunk.pin == PinStatus::Unpinned
+}
+
 /// Safety half of K4: every evicted ID names an evictable input chunk (REQ-04), an allowed
 /// write fits the byte quota and the free-space floor, and every stop decision is justified.
 fn check_plan_safety(c: &K4Case) {
@@ -1288,16 +1292,21 @@ fn check_plan_safety(c: &K4Case) {
             let mut freed: u128 = 0;
             for id in evict_chunk_ids {
                 let i = chunk_index(&c.chunks, id);
-                assert!(c.chunks[i].is_evictable(), "REQ-04 pin protection");
+                assert!(k4_eligible(&c.chunks[i]), "REQ-04 pin protection");
                 freed += u128::from(c.chunks[i].bytes);
             }
             assert!(total - freed + u128::from(c.incoming) <= u128::from(c.policy.max_ring_bytes));
-            assert!(c.free.saturating_sub(c.incoming) >= c.policy.min_free_disk_bytes);
+            assert!(
+                c.free
+                    .checked_sub(c.incoming)
+                    .is_some_and(|after| after >= c.policy.min_free_disk_bytes)
+            );
         }
         RingWriteDecision::StopStoragePressure { .. } => {
             assert!(
-                c.free < c.policy.min_free_disk_bytes
-                    || c.free.saturating_sub(c.incoming) < c.policy.min_free_disk_bytes
+                c.free
+                    .checked_sub(c.incoming)
+                    .is_none_or(|after| after < c.policy.min_free_disk_bytes)
             );
         }
         RingWriteDecision::ChunkTooLarge => {
@@ -1307,7 +1316,7 @@ fn check_plan_safety(c: &K4Case) {
             let protected: u128 = c
                 .chunks
                 .iter()
-                .filter(|m| !m.is_evictable())
+                .filter(|m| !k4_eligible(m))
                 .map(|m| u128::from(m.bytes))
                 .sum();
             assert!(protected + u128::from(c.incoming) > u128::from(c.policy.max_ring_bytes));
@@ -1338,7 +1347,7 @@ fn check_plan_order(c: &K4Case) {
         }
         let mut kept = 0;
         while kept < n {
-            if c.chunks[kept].is_evictable() && !evicted[kept] {
+            if k4_eligible(&c.chunks[kept]) && !evicted[kept] {
                 let mut e = 0;
                 while e < n {
                     if evicted[e] {
@@ -1501,7 +1510,7 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
     while i < N {
         total += u128::from(chunks[i].bytes);
         total_dur += u128::from(chunks[i].duration_ns);
-        if chunks[i].is_evictable() {
+        if k4_eligible(&chunks[i]) {
             evictable_n += 1;
         } else {
             protected += u128::from(chunks[i].bytes);
@@ -1511,8 +1520,9 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
         }
         i += 1;
     }
-    let pressure = free < policy.min_free_disk_bytes
-        || free.saturating_sub(incoming) < policy.min_free_disk_bytes;
+    let pressure = free
+        .checked_sub(incoming)
+        .is_none_or(|after| after < policy.min_free_disk_bytes);
     let max_bytes = u128::from(policy.max_ring_bytes);
     let max_dur = u128::from(policy.max_ring_duration_ns);
     let inc = u128::from(incoming);
@@ -1528,7 +1538,7 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
             while j < evict_count {
                 let e = chunk_index(chunks, &order[j].chunk_id);
                 assert!(e < N, "evicted index names an input chunk");
-                assert!(chunks[e].is_evictable(), "REQ-04 pin protection");
+                assert!(k4_eligible(&chunks[e]), "REQ-04 pin protection");
                 assert!(
                     j == 0 || older(chunks, chunk_index(chunks, &order[j - 1].chunk_id), e),
                     "oldest-first order"
@@ -1552,7 +1562,7 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
                 let mut e = 0;
                 while e < N {
                     assert!(
-                        !chunks[kept].is_evictable()
+                        !k4_eligible(&chunks[kept])
                             || evicted[kept]
                             || !evicted[e]
                             || older(chunks, e, kept),
@@ -1607,13 +1617,13 @@ fn k4_cover_order<const N: usize>(chunks: &[RingChunkMeta; N], plan: RingPlan) {
     );
     kani::cover!(
         matches!(plan, RingPlan::Allow { evict_count: 1 })
-            && chunks.iter().filter(|c| c.is_evictable()).count() >= 2,
+            && chunks.iter().filter(|c| k4_eligible(c)).count() >= 2,
         "oldest evicted, younger evictable kept"
     );
     kani::cover!(
         matches!(plan, RingPlan::Allow { evict_count } if evict_count >= 1)
-            && chunks[N - 2].is_evictable()
-            && chunks[N - 1].is_evictable()
+            && k4_eligible(&chunks[N - 2])
+            && k4_eligible(&chunks[N - 1])
             && chunks[N - 2].created_cont_ns == chunks[N - 1].created_cont_ns,
         "created_cont_ns tie broken by chunk_id"
     );
@@ -1639,7 +1649,7 @@ fn k4_cover_pin_blocks(plan: RingPlan) {
 fn k4_cover_pin_skipped(chunks: &[RingChunkMeta; 2], pinned: usize, plan: RingPlan) {
     kani::cover!(
         matches!(plan, RingPlan::Allow { evict_count: 1 })
-            && chunks[1 - pinned].is_evictable()
+            && k4_eligible(&chunks[1 - pinned])
             && older(chunks, pinned, 1 - pinned),
         "older pinned chunk skipped, younger chunk evicted"
     );
