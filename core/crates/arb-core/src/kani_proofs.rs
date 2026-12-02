@@ -411,8 +411,8 @@ fn k2_prior_sidecar_two_consumes_budget_first() {
 }
 
 // K2 slice level: the real `partition_with` core that `select_records` /
-// `select_for_trim_with_truncated` call, which hands every record to the Verus-verified
-// `arb_verified::select::partition`. It runs on fixed stack arrays of `Copy` records whose
+// `select_for_trim_with_truncated` call, which applies the same verified `Pass::advance`
+// transition as `arb_verified::select::partition`. It runs on fixed stack arrays of `Copy` records whose
 // membership is symbolic: `k2_meta` gives each record the kernel alignment that has exactly that
 // membership in `K2_WINDOW_NS` (classification over the full domain is K1's job). No `String`
 // or `TimeAlignment` is built, which is what ran the full-`Vec` harnesses above out of memory.

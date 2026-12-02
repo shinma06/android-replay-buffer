@@ -1131,39 +1131,121 @@ pub fn route_record(r: RecMeta, w: WinMeta, policy: Policy) -> (route: Route)
 
 /// P5: both quarantine caps admit one more record of `rec_bytes`.
 fn fits(kept_records: usize, kept_bytes: usize, rec_bytes: usize, policy: Policy) -> (ok: bool)
-    requires
-        kept_bytes <= policy.max_bytes,
     ensures
         ok == spec_fits((kept_records as nat, kept_bytes as nat), rec_bytes, policy),
 {
-    kept_records < policy.max_records && rec_bytes <= policy.max_bytes - kept_bytes
+    kept_bytes <= policy.max_bytes && kept_records < policy.max_records && rec_bytes <= policy.max_bytes - kept_bytes
 }
 
 /// Running state of the quarantine pass.
-#[derive(Clone, Copy)]
-struct Pass {
-    kept_records: usize,
-    kept_bytes: usize,
-    main_kept: usize,
-    newly_truncated: usize,
-    excluded: usize,
+#[derive(Clone, Copy, Debug)]
+pub struct Pass {
+    /// Admitted quarantine records in this prefix.
+    pub kept_records: usize,
+    /// Admitted quarantine bytes in this prefix.
+    pub kept_bytes: usize,
+    /// Confirmed records in this prefix.
+    pub main_kept: usize,
+    /// Quarantine candidates dropped in this prefix.
+    pub newly_truncated: usize,
+    /// Excluded records in this prefix.
+    pub excluded: usize,
 }
 
 impl Pass {
+    /// Empty prefix of a save or trim pass.
+    pub fn empty() -> (st: Self)
+        ensures
+            st.kept() == (0nat, 0nat), st.total() == 0,
+    {
+        Pass { kept_records: 0, kept_bytes: 0, main_kept: 0, newly_truncated: 0, excluded: 0 }
+    }
+
+    /// Consumes one record using the same transition as the arbitrary-length partition proof.
+    pub fn advance(self, source: Source, rec: RecMeta, w: WinMeta, policy: Policy) -> (out: (Self, Decision))
+        ensures
+            ({
+                let item = (match source { Source::Prior => Route::Candidate, Source::Main => spec_route(rec, w, policy) }, rec.bytes);
+                let d = out.1;
+                &&& d == spec_decide(item, self.kept(), policy)
+                &&& out.0.kept() == spec_step(self.kept(), item, policy)
+                &&& out.0.main_kept == spec_min(self.main_kept + if d == Decision::Main { 1int } else { 0int }, usize::MAX as int)
+                &&& out.0.newly_truncated == spec_min(self.newly_truncated + if d == Decision::Truncated { 1int } else { 0int }, usize::MAX as int)
+                &&& out.0.excluded == spec_min(self.excluded + if d == Decision::Excluded { 1int } else { 0int }, usize::MAX as int)
+            }),
+    {
+        let mut st = self;
+        let route = match source {
+            Source::Prior => Route::Candidate,
+            Source::Main => route_record(rec, w, policy),
+        };
+        let decision = match route {
+            Route::Main => Decision::Main,
+            Route::Excluded => Decision::Excluded,
+            Route::Candidate => {
+                if fits(st.kept_records, st.kept_bytes, rec.bytes, policy) {
+                    Decision::Quarantine
+                } else {
+                    Decision::Truncated
+                }
+            },
+        };
+        match decision {
+            Decision::Main => {
+                st.main_kept = st.main_kept.saturating_add(1);
+            },
+            Decision::Quarantine => {
+                st.kept_records += 1;
+                st.kept_bytes += rec.bytes;
+            },
+            Decision::Truncated => {
+                st.newly_truncated = st.newly_truncated.saturating_add(1);
+            },
+            Decision::Excluded => {
+                st.excluded = st.excluded.saturating_add(1);
+            },
+        }
+        (st, decision)
+    }
+
+    /// Includes the inherited truncation count once, at the end of the pass.
+    pub fn finish(self, prior_truncated: usize) -> (tally: Tally)
+        ensures
+            tally.quarantine_kept == self.kept_records, tally.quarantine_bytes == self.kept_bytes,
+            tally.main_kept == self.main_kept, tally.excluded == self.excluded,
+            tally.newly_truncated == self.newly_truncated,
+            tally.truncated == spec_truncated_total(prior_truncated, self.newly_truncated as nat),
+    {
+        let truncated = if self.newly_truncated <= usize::MAX - prior_truncated {
+            prior_truncated + self.newly_truncated
+        } else {
+            usize::MAX
+        };
+        Tally {
+            main_kept: self.main_kept,
+            quarantine_kept: self.kept_records,
+            quarantine_bytes: self.kept_bytes,
+            newly_truncated: self.newly_truncated,
+            truncated,
+            excluded: self.excluded,
+        }
+    }
+
     /// Quarantine occupancy `(records, bytes)`.
-    spec fn kept(self) -> (nat, nat) {
+    pub open spec fn kept(self) -> (nat, nat) {
         (self.kept_records as nat, self.kept_bytes as nat)
     }
 
     /// Number of records this state accounts for.
-    spec fn total(self) -> int {
+    pub open spec fn total(self) -> int {
         self.kept_records + self.main_kept + self.newly_truncated + self.excluded
     }
 }
 
 /// Which input sequence a pass walks.
-#[derive(Clone, Copy)]
-enum Source {
+#[expect(clippy::exhaustive_enums, reason = "the two partition passes exhaust the possible sources")]
+#[derive(Clone, Copy, Debug)]
+pub enum Source {
     /// The sidecar quarantined by an earlier pass.
     Prior,
     /// The candidate records.
@@ -1242,21 +1324,7 @@ fn run_pass(
         decreases recs.len() - i,
     {
         let rec = recs[i];
-        let route = match source {
-            Source::Prior => Route::Candidate,
-            Source::Main => route_record(rec, w, policy),
-        };
-        let decision = match route {
-            Route::Main => Decision::Main,
-            Route::Excluded => Decision::Excluded,
-            Route::Candidate => {
-                if fits(st.kept_records, st.kept_bytes, rec.bytes, policy) {
-                    Decision::Quarantine
-                } else {
-                    Decision::Truncated
-                }
-            },
-        };
+        let (next, decision) = st.advance(source, rec, w, policy);
         proof {
             let before = new.take(i as int);
             lemma_pass_step(start.kept(), items, policy, i as int);
@@ -1268,24 +1336,10 @@ fn run_pass(
         }
         out.push(decision);
         proof {
-            // A `Vec` length is a `usize`, so the counters below cannot overflow.
+            // A successful push witnesses a representable prefix length and thus exact counters.
             assert(out@.len() == out.len());
         }
-        match decision {
-            Decision::Main => {
-                st.main_kept += 1;
-            },
-            Decision::Quarantine => {
-                st.kept_records += 1;
-                st.kept_bytes += rec.bytes;
-            },
-            Decision::Truncated => {
-                st.newly_truncated += 1;
-            },
-            Decision::Excluded => {
-                st.excluded += 1;
-            },
-        }
+        st = next;
         i += 1;
     }
     proof {
@@ -1319,7 +1373,7 @@ pub fn partition(
         out.tally.quarantine_kept <= policy.max_records,
         out.tally.quarantine_bytes <= policy.max_bytes,
 {
-    let start = Pass { kept_records: 0, kept_bytes: 0, main_kept: 0, newly_truncated: 0, excluded: 0 };
+    let start = Pass::empty();
     let (after_prior, decisions) = run_pass(prior, Source::Prior, w, policy, start, Vec::new());
     let (end, decisions) = run_pass(main, Source::Main, w, policy, after_prior, decisions);
     proof {
@@ -1338,22 +1392,7 @@ pub fn partition(
         lemma_kept_records_is_quarantine_count((0, 0), first + second, policy);
         assert(Seq::<Decision>::empty() + d_first =~= d_first);
     }
-    let truncated = if end.newly_truncated <= usize::MAX - prior_truncated {
-        prior_truncated + end.newly_truncated
-    } else {
-        usize::MAX
-    };
-    Partition {
-        decisions,
-        tally: Tally {
-            main_kept: end.main_kept,
-            quarantine_kept: end.kept_records,
-            quarantine_bytes: end.kept_bytes,
-            newly_truncated: end.newly_truncated,
-            truncated,
-            excluded: end.excluded,
-        },
-    }
+    Partition { decisions, tally: end.finish(prior_truncated) }
 }
 
 // ---- P2-P7: theorems about the contract ------------------------------------------------------
@@ -1749,7 +1788,8 @@ pub proof fn lemma_replay_quarantined(items: Seq<(Route, usize)>, recs: Seq<RecM
 /// ([`spec_keeps_confirmed`]), with the same policy and the same boot. Then every `Main`
 /// record is `Main` again, every sidecar record is quarantined again, and nothing is truncated
 /// or excluded: the main output, the sidecar and the occupancy are unchanged, for any number
-/// of records.
+/// of records. Production frame bounds can omit a confirmed log after the final frame; in
+/// that case the premise does not hold and this theorem does not apply.
 pub proof fn lemma_full_range_retrim_lossless(
     prior: Seq<RecMeta>,
     main: Seq<RecMeta>,
@@ -2250,6 +2290,159 @@ pub proof fn lemma_closed_window_keeps_duration(
 }
 
 // ==========================================================================================
+// Public contracts as seen by their callers
+// ==========================================================================================
+/// The public entry points accept every value, including empty and nonempty input slices.
+pub proof fn lemma_kernel_accepts_all_inputs(
+    prior: &[RecMeta], main: &[RecMeta], prior_truncated: usize, w: WinMeta, p: Policy,
+    r: RecMeta, pass: Pass, source: Source, active: bool, host: Option<i64>,
+    observed: Option<i64>, retained: Option<i64>, first: i64, last: i64,
+    pts_first: u64, pts_last: u64, start: u64, end: u64,
+)
+    ensures
+        classify_alignment.requires((r.align, w)),
+        classify_record.requires((r, w)),
+        route_record.requires((r, w, p)),
+        Pass::empty.requires(()),
+        Pass::advance.requires((pass, source, r, w, p)),
+        Pass::finish.requires((pass, prior_truncated)),
+        partition.requires((prior, main, prior_truncated, w, p)),
+        save_window_bounds.requires((first, start)),
+        resolve_anchor.requires((active, host, observed, retained)),
+        evaluate_stream_drain.requires((first, host, start, end)),
+        realtime_closed_window.requires((first, last, pts_first, pts_last, start, end)),
+{
+}
+
+/// C1-C4: every returned membership matches the clock or frame rule for this record.
+pub proof fn lemma_record_result(r: RecMeta, w: WinMeta, m: Mem)
+    requires
+        classify_record.ensures((r, w), m),
+    ensures
+        m == match (r.align, w.kind, r.frame_index) {
+            (AlignMeta::Anchored { same_boot: true, boottime_ns, .. }, WinKind::RealElapsed, _) =>
+                if w.lo() <= boottime_ns <= w.hi() { Mem::InRange } else { Mem::OutOfRange },
+            (_, WinKind::FrameRange { in_idx, out_idx }, Some(index)) =>
+                if r.align.boot() != Some(true) { Mem::UncertainProximity }
+                else if in_idx <= index <= out_idx { Mem::InRange } else { Mem::OutOfRange },
+            _ => spec_alignment_by_comparison(r.align, w),
+        },
+{
+    lemma_classify_alignment_by_comparison(r.align, w);
+    if r.align matches AlignMeta::Anchored { same_boot, .. } && same_boot && w.kind == WinKind::RealElapsed {
+        lemma_real_elapsed_anchored_is_centre_test(r, w);
+    }
+}
+
+/// P3-P5 at the production transition: a prior is always eligible. A new uncertain record
+/// is eligible exactly within the ingest margin. Eligible records take the remaining budget.
+pub proof fn lemma_stream_decision(
+    before: Pass, source: Source, r: RecMeta, w: WinMeta, p: Policy, after: Pass, d: Decision,
+)
+    requires
+        Pass::advance.ensures((before, source, r, w, p), (after, d)),
+    ensures
+        ({
+            let t = r.ingest_ns as int;
+            let margin = p.margin_ns as int;
+            let a = w.ingest_start_ns as int;
+            let b = w.ingest_end_ns as int;
+            let near = a - margin <= t <= b + margin || b - margin <= t <= a + margin;
+            let m = spec_classify_record(r, w);
+            let candidate = source is Prior || (near && (m == Mem::UncertainProximity || m == Mem::UncertainPartial));
+            let fits = before.kept_records < p.max_records && before.kept_bytes + r.bytes <= p.max_bytes;
+            &&& d == Decision::Quarantine <==> candidate && fits
+            &&& d == Decision::Truncated <==> candidate && !fits
+            &&& d == Decision::Main <==> source is Main && m == Mem::InRange
+            &&& d == Decision::Excluded <==> !candidate && source is Main && m != Mem::InRange
+        }),
+{
+}
+
+/// C5/C6 refer to actual endpoint permutations and containment, including the frame indices.
+pub proof fn lemma_window_operations(outer: WinMeta, inner: WinMeta)
+    ensures
+        outer.swapped().start_ns == outer.end_ns,
+        outer.swapped().end_ns == outer.start_ns,
+        outer.swapped().ingest_start_ns == outer.ingest_end_ns,
+        outer.swapped().ingest_end_ns == outer.ingest_start_ns,
+        outer.swapped().kind == outer.kind,
+        spec_window_contains(outer, inner) <==> spec_within(inner.lo(), inner.hi(), outer.lo(), outer.hi())
+            && match (inner.kind, outer.kind) {
+                (WinKind::RealElapsed, WinKind::RealElapsed) => true,
+                (WinKind::FrameRange { in_idx: a, out_idx: b }, WinKind::FrameRange { in_idx: x, out_idx: y }) => x <= a && b <= y,
+                _ => false,
+            },
+{
+    lemma_within_iff(inner.lo(), inner.hi(), outer.lo(), outer.hi());
+}
+
+/// P1-P6 at the executable boundary: the decisions returned by any call select exactly the
+/// confirmed subsequence. The full contract also supplies the premises of the P7 re-trim lemma.
+pub proof fn lemma_partition_result(
+    prior: &[RecMeta], main: &[RecMeta], prior_truncated: usize, w: WinMeta, p: Policy, out: Partition,
+)
+    requires
+        partition.ensures((prior, main, prior_truncated, w, p), out),
+    ensures
+        spec_partition_ok(prior@, main@, prior_truncated, w, p, out),
+        spec_pick(prior@ + main@, out.decisions@, Decision::Main)
+            == main@.filter(|r: RecMeta| spec_classify_record(r, w) == Mem::InRange),
+{
+    lemma_main_is_exact_filter(prior@, main@, w, p);
+}
+
+/// W1 and W2 bind the public results to the requested duration and to the selected clocks.
+pub proof fn lemma_save_result(
+    end: i64, duration: u64, bounds: (i64, i64), active: bool, host: Option<i64>,
+    observed: Option<i64>, retained: Option<i64>, anchor: Option<Anchor>,
+)
+    requires
+        save_window_bounds.ensures((end, duration), bounds),
+        resolve_anchor.ensures((active, host, observed, retained), anchor),
+    ensures
+        bounds.0 as int == if end - duration < i64::MIN { i64::MIN as int } else { end - duration },
+        bounds.1 == end,
+        anchor == spec_resolve_anchor(active, host, observed, retained),
+{
+}
+
+/// W3 compares the observed heartbeat and the elapsed wait directly at the executable boundary.
+pub proof fn lemma_drain_result(trigger: i64, heartbeat: Option<i64>, elapsed: u64, timeout: u64, out: DrainOutcome)
+    requires
+        evaluate_stream_drain.ensures((trigger, heartbeat, elapsed, timeout), out),
+    ensures
+        out == if heartbeat matches Some(t) && t >= trigger {
+            DrainOutcome::DrainedComplete
+        } else if elapsed >= timeout {
+            DrainOutcome::TimedOutTailIncomplete
+        } else {
+            DrainOutcome::Waiting
+        },
+{
+}
+
+/// T1/T2 specify the public result independently of the closed-window helpers, on either axis.
+pub proof fn lemma_closed_window_result(
+    first: i64, last: i64, pts_first: u64, pts_last: u64, start: u64, end: u64,
+    out: Result<(i64, i64), ClosedWindowError>,
+)
+    requires
+        realtime_closed_window.ensures((first, last, pts_first, pts_last, start, end), out),
+    ensures
+        ({
+            let lo = first + start - pts_first;
+            let hi = last + end - pts_last - 1;
+            if start >= end { out == Err(ClosedWindowError::EmptyRange) }
+            else if lo < i64::MIN || lo > i64::MAX || hi < i64::MIN || hi > i64::MAX {
+                out == Err(ClosedWindowError::Overflow)
+            } else {
+                out matches Ok((a,b)) && a as int == lo && b as int == hi
+            }
+        }),
+{
+}
+
 // Worked examples: the contracts above are satisfiable and say what SPEC-02 says
 // ==========================================================================================
 /// A same-boot `RealElapsed` window `[start_ns, end_ns]` with no ingest interval.

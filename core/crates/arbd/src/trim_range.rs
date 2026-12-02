@@ -385,18 +385,34 @@ mod tests {
             "the endpoint is exact at the limit"
         );
 
-        let device_axis =
-            realtime_range().window(&[frame(0, 100, 1_000), frame(1, i64::MAX - 3, 1_010)]);
-        assert!(
-            matches!(device_axis, Err(DaemonError::InvalidParams(_))),
-            "a device-time endpoint past i64::MAX must be rejected, got {device_axis:?}"
-        );
-
-        let ingest_axis =
-            realtime_range().window(&[frame(0, 100, 1_000), frame(1, 110, i64::MAX - 3)]);
-        assert!(
-            matches!(ingest_axis, Err(DaemonError::InvalidParams(_))),
-            "an ingest-time endpoint past i64::MAX must be rejected, got {ingest_axis:?}"
-        );
+        for (axis, first, last) in [
+            (
+                "device start",
+                frame(0, i64::MAX - 4, 1_000),
+                frame(1, 110, 1_010),
+            ),
+            (
+                "device end",
+                frame(0, 100, 1_000),
+                frame(1, i64::MAX - 3, 1_010),
+            ),
+            (
+                "ingest start",
+                frame(0, 100, i64::MAX - 4),
+                frame(1, 110, 1_010),
+            ),
+            (
+                "ingest end",
+                frame(0, 100, 1_000),
+                frame(1, 110, i64::MAX - 3),
+            ),
+        ] {
+            let error = realtime_range().window(&[first, last]).expect_err(axis);
+            assert!(
+                matches!(error, DaemonError::InvalidParams(_)),
+                "{axis}: {error}"
+            );
+            assert_eq!(error.rpc_code(), -32_602, "{axis} overflow RPC code");
+        }
     }
 }

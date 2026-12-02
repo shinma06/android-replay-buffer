@@ -7,5 +7,5 @@
   "intent_glob": "docs/pdd/INTENT-*.md",
   "tcb_doc": "docs/proofs/tcb-axioms.md",
   "installer": "core/scripts/pdd-install-verus.sh",
-  "min_verified": 147
+  "min_verified": 160
 }

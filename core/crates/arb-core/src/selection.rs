@@ -489,12 +489,12 @@ const fn win_meta(window: &WindowSpec) -> WinMeta {
     }
 }
 
-/// Everything the kernel reads from one record selected against `window`.
-fn rec_meta<T: AlignedRecord>(record: &T, window: &WindowSpec) -> RecMeta {
+/// Classification reads only the clock alignment and frame index.
+fn classification_meta<T: AlignedRecord>(record: &T, window: &WindowSpec) -> RecMeta {
     RecMeta {
         align: align_meta(record.time_alignment(), window.boot_id()),
-        ingest_ns: record.pc_ingest_cont_ns(),
-        bytes: record.estimated_bytes(),
+        ingest_ns: 0,
+        bytes: 0,
         frame_index: record.frame_index(),
     }
 }
@@ -536,7 +536,7 @@ pub fn classify_alignment(alignment: &TimeAlignment, window: &WindowSpec) -> Mem
 /// window. All other streams and window kinds use [`classify_alignment`].
 pub fn classify_record<T: AlignedRecord>(record: &T, window: &WindowSpec) -> Membership {
     membership(kernel::classify_record(
-        rec_meta(record, window),
+        classification_meta(record, window),
         win_meta(window),
     ))
 }
@@ -563,8 +563,8 @@ pub(crate) struct PartitionTally {
     pub(crate) excluded_count: usize,
 }
 
-/// Partition core of [`select_for_trim_with_truncated`]: hands every record to the kernel's
-/// `partition` and routes the admitted ones to `emit` in input order, `source_unanchored`
+/// Partition core of [`select_for_trim_with_truncated`]: hands every record to the same verified
+/// transition as the kernel's `partition` and routes the admitted ones to `emit` in input order, `source_unanchored`
 /// first.
 ///
 /// `meta_of` reduces a `source_main` record to what the kernel reads. It is never called on a
@@ -576,48 +576,44 @@ pub(crate) fn partition_with<T: AlignedRecord>(
     source_unanchored_truncated_count: usize,
     window: WinMeta,
     policy: &SelectionPolicy,
-    meta_of: impl FnMut(&T) -> RecMeta,
+    mut meta_of: impl FnMut(&T) -> RecMeta,
     mut emit: impl FnMut(Lane, T),
 ) -> PartitionTally {
-    let prior: Vec<T> = source_unanchored.into_iter().collect();
-    let main: Vec<T> = source_main.into_iter().collect();
-    let prior_meta: Vec<RecMeta> = prior
-        .iter()
-        .map(|record| RecMeta {
+    let policy = Policy {
+        margin_ns: policy.unanchored_ingest_margin_ns,
+        max_records: policy.max_unanchored_records,
+        max_bytes: policy.max_unanchored_bytes,
+    };
+    let prior = source_unanchored.into_iter().map(|record| {
+        let meta = RecMeta {
             align: AlignMeta::Unanchored,
             ingest_ns: 0,
             bytes: record.estimated_bytes(),
             frame_index: None,
-        })
-        .collect();
-    let main_meta: Vec<RecMeta> = main.iter().map(meta_of).collect();
-
-    let out = kernel::partition(
-        &prior_meta,
-        &main_meta,
-        source_unanchored_truncated_count,
-        window,
-        Policy {
-            margin_ns: policy.unanchored_ingest_margin_ns,
-            max_records: policy.max_unanchored_records,
-            max_bytes: policy.max_unanchored_bytes,
-        },
-    );
-
-    // One decision per record, `prior` first: the kernel's output order is the input order.
-    for (record, decision) in prior.into_iter().chain(main).zip(out.decisions) {
+        };
+        (kernel::Source::Prior, record, meta)
+    });
+    let main = source_main.into_iter().map(|record| {
+        let meta = meta_of(&record);
+        (kernel::Source::Main, record, meta)
+    });
+    let mut pass = kernel::Pass::empty();
+    for (source, record, meta) in prior.chain(main) {
+        let (next, decision) = pass.advance(source, meta, window, policy);
+        pass = next;
         match decision {
             Decision::Main => emit(Lane::Main, record),
             Decision::Quarantine => emit(Lane::Unanchored, record),
             Decision::Excluded | Decision::Truncated => {}
         }
     }
+    let tally = pass.finish(source_unanchored_truncated_count);
 
     PartitionTally {
-        unanchored_records: out.tally.quarantine_kept,
-        unanchored_bytes: out.tally.quarantine_bytes,
-        unanchored_truncated_count: out.tally.truncated,
-        excluded_count: out.tally.excluded,
+        unanchored_records: tally.quarantine_kept,
+        unanchored_bytes: tally.quarantine_bytes,
+        unanchored_truncated_count: tally.truncated,
+        excluded_count: tally.excluded,
     }
 }
 
@@ -665,7 +661,11 @@ pub fn select_for_trim_with_truncated<T: AlignedRecord>(
         source_unanchored_truncated_count,
         win_meta(frame_window),
         policy,
-        |record| rec_meta(record, frame_window),
+        |record| RecMeta {
+            ingest_ns: record.pc_ingest_cont_ns(),
+            bytes: record.estimated_bytes(),
+            ..classification_meta(record, frame_window)
+        },
         |lane, record| match lane {
             Lane::Main => main.push(record),
             Lane::Unanchored => unanchored.push(record),
@@ -728,6 +728,32 @@ mod tests {
             ingest_start_cont_ns: 1_100_000_000_000,
             ingest_end_cont_ns: 1_130_000_000_000,
         }
+    }
+
+    #[test]
+    fn an_excluded_record_is_released_before_reading_the_next() {
+        let owner = std::rc::Rc::new(());
+        let records = (0..8).map(|_| {
+            assert_eq!(
+                std::rc::Rc::strong_count(&owner),
+                1,
+                "retained excluded payload"
+            );
+            TimestampedRecord {
+                payload: std::rc::Rc::clone(&owner),
+                alignment: TimeAlignment::Unanchored {
+                    pc_ingest_cont_ns: 0,
+                    reason: UncertaintyReason::NoClockAnchor,
+                },
+                pc_ingest_cont_ns: 0,
+                estimated_bytes: 1,
+            }
+        });
+        let result = select_records(records, &sample_window(), &SelectionPolicy::default());
+        assert_eq!(
+            result.excluded_count, 8,
+            "all records are outside ingest proximity"
+        );
     }
 
     #[test]

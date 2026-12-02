@@ -3,13 +3,13 @@
 - 対象 / Target: `core/crates/arb-verified/src/select.rs`
 - 本番の呼び出し元: `core/crates/arb-core/src/selection.rs`、`core/crates/arb-core/src/save_window.rs`、`core/crates/arbd/src/trim_range.rs`
 - 関連する要求 / Related requirements: REQ-01、REQ-02、[SPEC-02「保存窓と三値選別」](../specs/SPEC-02-time-selection-bundle.md)
-- ミュータント: [`mutants/select.json`](mutants/select.json)（41 体）
+- ミュータント: [`mutants/select.json`](mutants/select.json)（50 体）
 
 ## 1. 目的 / Purpose
 
 保存とトリムは、記録 1 件ごとに「主タイムラインに入れる・隔離する・上限で打ち切る・除外する」を決めます。この判定を 1 つの純粋な関数群に集め、全ての `i64`／`u64`／`usize` 入力と任意の件数について証明します。本番の保存・トリム・実時間トリム窓の導出は、この関数を直接呼びます。判定の写しは本番側にありません。
 
-これがないと、境界 1 ns の取り違えが有限件数の検査をすり抜けます。たとえば、トリガー時刻ちょうどの事象が保存から落ちる、窓の外の古いログが混ざる、再トリムで隔離した記録が黙って消える、といった不具合です。従来の Kani（K1・K2・K24）は 3 件までの検査でした。
+これがないと、境界 1 ns の取り違えが有限件数の検査をすり抜けます。たとえば、トリガー時刻ちょうどの事象が保存から落ちる、窓の外の古いログが混ざる、再トリムで隔離した記録が黙って消える、といった不具合です。Kani は引き続き K1 の単一記録と K24 の算術を照合し、K2 の複数件の検査は最大 3 件です。
 
 ## 2. 不変条件 / Invariants
 
@@ -81,18 +81,18 @@
 - **`boot_id` の文字列比較**。`selection.rs` の `align_meta` が `boot_id == window.boot_id()` を真偽値 1 つにする。
 - **ADB の取得・再配信**、ドレイン水位の観測。
 - **serde JSON 互換**。公開型（`WindowSpec`・`Membership`・`DrainOutcome`・`SaveWindowAnchor`）は `arb-core` に残した。カーネルの値との対応は網羅的な `match` で、変種を足すとコンパイルが止まる。
-- **呼び出し側の受け渡し**。記録を `RecMeta` に写す処理、判定列に沿って記録を `main`／`unanchored` に振り分けるループ（`partition_with`）、`TrimRange` からカーネルへの引数。判定を持たない受け渡しだが、Verus の証明の外にある。K2 のスライス検査（参照実装との差分検査）と既存の結合試験・proptest が見ている。
+- **呼び出し側の受け渡し**。記録を `RecMeta` に写す処理、既存サイドカーを先に入力を 1 件ずつ渡し、返った判定に従って記録を `main`／`unanchored` に振り分けるループ（`partition_with`）、`TrimRange` からカーネルへの引数。判定を持たない受け渡しだが、Verus の証明の外にある。K2 のスライス検査（参照実装との差分検査）と既存の結合試験・proptest が見ている。
 - **対象外の導出**。フレームから窓を作る `WindowSpec::from_frame_indices`、複数ストリームで隔離予算を差し引く `SelectionPolicy::after_quarantine`、タップの端点補間（`clip_tap`）。
 
-`requires` を持つ公開関数はありません。全ての公開関数は全域で、呼び出し側に前提を課しません。
+公開実行関数は全域です。`lemma_kernel_accepts_all_inputs` は各関数の呼び出し前提が全入力で成立することを検査します。条件付き定理の前提は各補題の `requires` にあります。
 
 **P7 の前提は本番では保証していません。** P7 は「トリム窓が確定記録を保つなら無損失」という条件付きの定理です。本番のフレーム指定トリムの窓は先頭・末尾フレームの時刻から作るため、保存窓 `[T − D, T]` より狭くなり得ます（最終フレームより後に起きたログは、全範囲を指定しても窓外になる）。この場合も P1〜P6 は成り立ち、記録は「除外」として数えられます。窓の作り方を変えるかどうかは製品上の判断で、このカーネルの範囲外です。
 
-`docs/proofs/tcb-axioms.md` への追記: **必要**（K1・K2・K24 の記述に「判定は `arb-verified::select` を通る」こと、上の受け渡し境界、実時間トリムのエラー化）。Kernel #2 と同じファイルを触らないため、統合時の監査でまとめて追記します。
+本番は一件ごとに `Pass::advance` を実行し、最後に `Pass::finish` で既存の打ち切り件数を加えます。任意長の分割証明が同じ遷移を実行します。戻り値と入力の対応を保証する前提は [TCB-27](../proofs/tcb-axioms.md) に記録しています。
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 
-41 体すべてが検証エラーで落ちます（`pdd-check.py --verify --mutations`）。M1-1〜M1-11 は実装の一か所を壊すもの、12〜32 はその追加、33〜41 は仕様や補題の前提を壊して「定理が定義を縛っているか」を試すものです。
+50 体すべてが検証エラーで落ちます（`pdd-check.py --verify --mutations`）。M1-1〜M1-11 は実装の一か所を壊すもの、12〜32 はその追加、33〜50 は仕様・公開契約・補題の前提や計数の境界を壊して「定理が定義を縛っているか」を試すものです。
 
 | ミュータント ID | 壊す箇所 | 落ちる不変条件（落ちる場所） |
 | --- | --- | --- |
@@ -128,6 +128,10 @@
 | `select-m1-38-spec-closed-end-keeps-out` | 仕様から `− 1` を落とす | T1（`lemma_closed_window_keeps_duration`・具体例） |
 | `select-m1-39-spec-drain-strict` | 仕様の到達判定を狭義に | W3（具体例） |
 | `select-m1-40-frame-trim-without-time-containment`、`-41-frame-trim-without-index-bound` | 保存物のフレーム指定トリムの前提を 1 つずつ外す | P7（`lemma_frame_trim_of_save_keeps_confirmed`） |
+| `select-m1-42-partition-contract`、`-43-save-start-contract`、`-44-anchor-contract`、`-45-closed-contract` | 公開関数の事後条件から判定列・保存始端・停止中のアンカー・非空トリム窓の保証を外す | 公開関数の戻り値を使う `lemma_partition_result`、`lemma_save_result`、`lemma_closed_window_result` |
+| `select-m1-46-containment-vacuous`、`-47-swap-identity` | 窓の包含を常に偽にする、交換後の端点を同順にする | C5・C6 の `lemma_window_operations` |
+| `select-m1-48-truncation-u16` | 打ち切りの累計を 65,536 件で 0 に戻す | P1 の `Pass::finish` |
+| `select-m1-49-drain-contract`、`-50-empty-only` | ドレインの待機と打ち切りを区別しない、分割を空入力だけに限定する | W3 の `lemma_drain_result`、全入力の `lemma_kernel_accepts_all_inputs` |
 
 ## 6. レビューチェックリスト
 

@@ -47,9 +47,9 @@
     {
       "id": "select-m1-07-excluded-not-counted",
       "file": "select.rs",
-      "find": "            Decision::Excluded => {\n                st.excluded += 1;\n            },",
+      "find": "            Decision::Excluded => {\n                st.excluded = st.excluded.saturating_add(1);\n            },",
       "replace": "            Decision::Excluded => {},",
-      "why": "M1-7 (P1/P4)。除外した記録(窓の外、または取り込み時刻が近傍の外)を数えない。保存則 main + quarantine + truncated + excluded = 入力件数 が崩れ、ループ不変条件で落ちる。"
+      "why": "M1-7 (P1/P4)。除外した記録(窓の外、または取り込み時刻が近傍の外)を数えない。保存則 main + quarantine + truncated + excluded = 入力件数 が崩れ、逐次遷移の事後条件で落ちる。"
     },
     {
       "id": "select-m1-08-record-cap-off-by-one",
@@ -161,13 +161,13 @@
       "file": "select.rs",
       "find": "                st.kept_bytes += rec.bytes;\n",
       "replace": "",
-      "why": "P5。隔離した記録のバイト数を積算しない。バイト上限が効かなくなり、ループ不変条件 `st.kept() == spec_kept_from(..)` で落ちる。"
+      "why": "P5。隔離した記録のバイト数を積算しない。バイト上限が効かなくなり、逐次遷移の占有量を表す `spec_step` との一致 で落ちる。"
     },
     {
       "id": "select-m1-24-prior-truncated-dropped",
       "file": "select.rs",
-      "find": "        prior_truncated + end.newly_truncated\n",
-      "replace": "        end.newly_truncated\n",
+      "find": "prior_truncated + self.newly_truncated\n",
+      "replace": "self.newly_truncated\n",
       "why": "P1。元バンドルの打ち切り件数を引き継がない。再トリムのたびに過去の欠落件数が消え、`spec_truncated_total` との一致で落ちる。"
     },
     {
@@ -288,6 +288,69 @@
       "find": "                &&& main[i].frame_index->Some_0 <= w_trim.kind->out_idx\n",
       "replace": "                &&& true\n",
       "why": "補題側 (P7)。保存物のフレーム指定トリムで、フレーム番号が OUT 以下である前提を外す。番号が範囲外のフレームは落ちるので証明できない。"
+    },
+    {
+      "id": "select-m1-42-partition-contract",
+      "file": "select.rs",
+      "find": "        spec_partition_ok(prior@, main@, prior_truncated, w, policy, out),",
+      "replace": "        true,",
+      "why": "P1〜P7。件数と上限だけを残し、本番から返る判定列と各件数の対応を外す。"
+    },
+    {
+      "id": "select-m1-43-save-start-contract",
+      "file": "select.rs",
+      "find": "        bounds.0 as int == spec_save_window_start(end_ns, duration_ns),",
+      "replace": "        true,",
+      "why": "W1。始端と要求長の対応を外すと、終端以前の任意の時刻を返せる。"
+    },
+    {
+      "id": "select-m1-44-anchor-contract",
+      "file": "select.rs",
+      "find": "        anchor == spec_resolve_anchor(active, host_now_ns, observed_latest_ns, retained_newest_ns),",
+      "replace": "        active ==> anchor == spec_resolve_anchor(active, host_now_ns, observed_latest_ns, retained_newest_ns),",
+      "why": "W2。停止中のアンカーの契約を外す。"
+    },
+    {
+      "id": "select-m1-45-closed-contract",
+      "file": "select.rs",
+      "find": "        window == spec_realtime_closed_window(",
+      "replace": "        in_ns >= out_ns ==> window == spec_realtime_closed_window(",
+      "why": "T1・T2。空区間だけを規定し、通常値と溢れで何を返してもよい契約にする。"
+    },
+    {
+      "id": "select-m1-46-containment-vacuous",
+      "file": "select.rs",
+      "find": "    &&& outer.lo() <= inner.lo()",
+      "replace": "    &&& false\n    &&& outer.lo() <= inner.lo()",
+      "why": "C5。包含する窓が存在しないことにして単調性の前提を空にする。"
+    },
+    {
+      "id": "select-m1-47-swap-identity",
+      "file": "select.rs",
+      "find": "            start_ns: self.end_ns,\n            end_ns: self.start_ns,",
+      "replace": "            start_ns: self.start_ns,\n            end_ns: self.end_ns,",
+      "why": "C6。窓の端点を同じ順のまま返して入れ替え不変性を自明にする。"
+    },
+    {
+      "id": "select-m1-48-truncation-u16",
+      "file": "select.rs",
+      "find": "prior_truncated + self.newly_truncated\n",
+      "replace": "(prior_truncated + self.newly_truncated) % 65_536\n",
+      "why": "P1。累計が 65,536 件に達したとき 0 件に戻る。"
+    },
+    {
+      "id": "select-m1-49-drain-contract",
+      "file": "select.rs",
+      "find": "        outcome == DrainOutcome::TimedOutTailIncomplete <==> !spec_drained(\n            trigger_boottime_ns,\n            latest_heartbeat_ns,\n        ) && elapsed_ms >= timeout_ms,\n        outcome == DrainOutcome::Waiting <==> !spec_drained(\n            trigger_boottime_ns,\n            latest_heartbeat_ns,\n        ) && elapsed_ms < timeout_ms,",
+      "replace": "",
+      "why": "W3。完了だけを保証し、タイムアウトと待機の区別を契約から外す。"
+    },
+    {
+      "id": "select-m1-50-empty-only",
+      "file": "select.rs",
+      "find": ") -> (out: Partition)\n    ensures",
+      "replace": ") -> (out: Partition)\n    requires main.len() == 0,\n    ensures",
+      "why": "任意件数を扱う公開関数に空入力だけを許す前提を加え、証明する入力域を縮小する。"
     }
   ]
 }
