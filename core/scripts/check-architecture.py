@@ -183,9 +183,38 @@ def blank_comments_and_literals(src: str) -> str:
     return "".join(out)
 
 
+def strip_cfg_test_items(src: str) -> str:
+    """Blanks every `#[cfg(test)]`/`#[cfg(kani)]` item, including `use`, `const` and `static` items
+    that end at a `;` (which `strip_test_items` leaves alone). Run after comments and literals are gone."""
+    out = list(src)
+    for m in re.finditer(r"#\[cfg\((?:test|kani|all\(test[^\]]*)\)\]", src):
+        if out[m.start()] == " ":
+            continue  # inside an item that is already blanked
+        depth, j = 0, m.end()
+        while j < len(src):
+            ch = src[j]
+            if ch in "{[(":
+                depth += 1
+            elif ch in "}])":
+                depth -= 1
+                if depth == 0 and ch == "}":
+                    k = j + 1
+                    while k < len(src) and src[k].isspace():
+                        k += 1
+                    j = k if k < len(src) and src[k] == ";" else j
+                    break
+            elif ch == ";" and depth == 0:
+                break
+            j += 1
+        for k in range(m.start(), min(j + 1, len(src))):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
 def rs7_text(raw: str) -> str:
     """Production view for RS-7: no comments, no literal text, no `#[cfg(test)]`/`#[cfg(kani)]` items."""
-    return join_cfg_predicates(strip_test_items(blank_comments_and_literals(raw)))
+    return join_cfg_predicates(strip_cfg_test_items(blank_comments_and_literals(raw)))
 
 
 def grep(src: str, pattern: re.Pattern[str]):
@@ -310,6 +339,7 @@ def self_test() -> int:
             "grouped crate import": f"use arb_verified::{{{k}, other}};\nfn f() {{ {k}::go(); }}\n",
             "function import": f"use arb_verified::{k}::{{Type, go}};\nfn f() {{ go(1); }}\n",
             "full path": f"fn f() {{ arb_verified::{k}::go(1); }}\n",
+            "cfg(test) items beside a real call": f"#[cfg(test)]\nuse std::fmt;\n#[cfg(test)]\nconst T: u8 = 1;\nuse arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
             "nested use group": f"use arb_verified::{{{k}::{{self as kernel, Type}}, other}};\nfn f() {{ kernel::go(); }}\n",
             "nested block comment around code": f"/* a /* b */ c */\nuse arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
             "call after a URL literal": f'use arb_verified::{k} as kernel;\nconst U: &str = "https://example.test";\nfn f() {{ kernel::go(); }}\nconst V: &str = "x";\n',
@@ -331,6 +361,8 @@ def self_test() -> int:
             "call only between URL literals": f'const U: &str = "https://example.test";\nconst S: &str = "a // b arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
             "call only in a nested block comment": f"/* a /* b */ arb_verified::{k}::go(1) */\nfn f() {{ local_copy(); }}\n",
             "function imported, same-named fn declared": f"pub use arb_verified::{k}::go;\nimpl Local {{ pub fn go() {{}} }}\n",
+            "call only in a cfg(test) const": f"#[cfg(test)]\nconst _: (i64, i64) = arb_verified::{k}::go(0);\nfn f() {{ local_copy(); }}\n",
+            "import only under cfg(test)": f"#[cfg(test)]\nuse arb_verified::{k}::{{self as kernel}};\nfn f() {{ kernel::go(); }}\n",
             "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
         }
         for label, raw in bad.items():
@@ -341,6 +373,8 @@ def self_test() -> int:
                 expect(f"{rel}: `{tag}` in production", rel, f"{base}fn g() {{ let _ = {literal}; }}\n", True)
                 expect(f"{rel}: `{tag}` in cfg(test)", rel,
                        f"{base}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
+                expect(f"{rel}: `{tag}` in a cfg(test) const", rel,
+                       f"{base}#[cfg(test)]\nconst T: u128 = {literal};\n", False)
                 expect(f"{rel}: `{tag}` in a comment", rel, f"{base}/* {literal} */\n", False)
                 expect(f"{rel}: `{tag}` in a nested block comment", rel, f"{base}/* a /* b */ {literal} */\n", False)
                 expect(f"{rel}: `{tag}` in a string", rel, f'{base}const S: &str = "{literal}";\n', False)
