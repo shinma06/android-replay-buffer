@@ -7,70 +7,80 @@
       "file": "ring.rs",
       "find": "{\n    c.closed && !c.pinned\n}",
       "replace": "{\n    c.closed\n}",
-      "why": "閉じた pin 済みチャンクを候補に入れると REQ-04 に反する。"
+      "why": "閉じた pin 済みチャンクを候補に入れると REQ-04 に反する。",
+      "witness": "evictable"
     },
     {
       "id": "ring-ignore-open",
       "file": "ring.rs",
       "find": "{\n    c.closed && !c.pinned\n}",
       "replace": "{\n    !c.pinned\n}",
-      "why": "未 pin でも開いているチャンクは退避できない。"
+      "why": "未 pin でも開いているチャンクは退避できない。",
+      "witness": "evictable"
     },
     {
       "id": "ring-zero-floor-saturating-sub",
       "file": "ring.rs",
       "find": "u128::from(host_free) < u128::from(policy.min_free_bytes) + u128::from(incoming)",
       "replace": "host_free.saturating_sub(incoming) < policy.min_free_bytes",
-      "why": "下限 0、空き 0、書き込み 1 バイトで旧実装は誤って書き込みを許可する。"
+      "why": "下限 0、空き 0、書き込み 1 バイトで旧実装は誤って書き込みを許可する。",
+      "witness": "plan_eviction"
     },
     {
       "id": "ring-evict-under-pressure",
       "file": "ring.rs",
       "find": "return RingPlan::StopStoragePressure;",
       "replace": "return RingPlan::Allow { evict_count: 1 };",
-      "why": "空き容量不足で退避を許可すると、停止時の削除 0 件を破る。"
+      "why": "空き容量不足で退避を許可すると、停止時の削除 0 件を破る。",
+      "witness": "plan_eviction"
     },
     {
       "id": "ring-single-chunk-equality",
       "file": "ring.rs",
       "find": "if incoming > policy.max_bytes {",
       "replace": "if incoming >= policy.max_bytes {",
-      "why": "単一チャンクがちょうど上限のときは収容できる。"
+      "why": "単一チャンクがちょうど上限のときは収容できる。",
+      "witness": "plan_eviction"
     },
     {
       "id": "ring-stop-on-either-quota",
       "file": "ring.rs",
       "find": "if !over_bytes && !over_duration {",
       "replace": "if !over_bytes || !over_duration {",
-      "why": "候補が残れば時間・バイトの両方を満たすまで止まれない。"
+      "why": "候補が残れば時間・バイトの両方を満たすまで止まれない。",
+      "witness": "plan_eviction"
     },
     {
       "id": "ring-over-evict-at-limit",
       "file": "ring.rs",
       "find": "let over_bytes = bytes > capacity;",
       "replace": "let over_bytes = bytes >= capacity;",
-      "why": "上限と等しい場合に余分な最古チャンクを退避してしまう。"
+      "why": "上限と等しい場合に余分な最古チャンクを退避してしまう。",
+      "witness": "plan_eviction"
     },
     {
       "id": "ring-ledger-remove-duration",
       "file": "ring.rs",
       "find": "duration_ns: t.duration_ns - u128::from(c.duration_ns),",
       "replace": "duration_ns: t.duration_ns,",
-      "why": "削除時に時間を引き忘れると回復時の合計と食い違う。"
+      "why": "削除時に時間を引き忘れると回復時の合計と食い違う。",
+      "witness": "ledger_remove"
     },
     {
       "id": "ring-ledger-set-pin-bytes",
       "file": "ring.rs",
       "find": "pinned_bytes: t.pinned_bytes + u128::from(old.bytes),",
       "replace": "pinned_bytes: t.pinned_bytes,",
-      "why": "pin 件数だけが増え、保護バイトが増えない。"
+      "why": "pin 件数だけが増え、保護バイトが増えない。",
+      "witness": "ledger_set_pin"
     },
     {
       "id": "ring-pin-admission-equality",
       "file": "ring.rs",
       "find": "    pinned_bytes * 1_000_000 <= limit",
       "replace": "    pinned_bytes * 1_000_000 < limit",
-      "why": "ppm 上限と等しい pin 和集合を誤拒否する。"
+      "why": "ppm 上限と等しい pin 和集合を誤拒否する。",
+      "witness": "check_pin_budget_ppm"
     },
     {
       "id": "ring-cursor-newest",
@@ -84,91 +94,104 @@
       "file": "ring.rs",
       "find": "return if over_bytes {",
       "replace": "return if false {",
-      "why": "保護データだけで容量を超えるときの許可を検出する。"
+      "why": "保護データだけで容量を超えるときの許可を検出する。",
+      "witness": "plan_eviction"
     },
     {
       "id": "ring-recover-skips-entry",
       "file": "ring.rs",
       "find": "totals = ledger_insert(totals, chunk);",
       "replace": "totals = totals;",
-      "why": "回復で記述子を一件足し忘れると、任意長の台帳の保存則を破る。"
+      "why": "回復で記述子を一件足し忘れると、任意長の台帳の保存則を破る。",
+      "witness": "ledger_recover"
     },
     {
       "id": "ring-video-orphan-head",
       "file": "video_commit.rs",
       "find": "if keyframes[i] {",
       "replace": "if !keyframes[i] {",
-      "why": "参照なしの先頭に孤立 P フレームを残す。"
+      "why": "参照なしの先頭に孤立 P フレームを残す。",
+      "witness": "decodable_start"
     },
     {
       "id": "ring-video-unwritten-track",
       "file": "video_commit.rs",
       "find": "if !written || dropped_head >= selected {\n        (Track::Absent, 0)",
       "replace": "if dropped_head >= selected {\n        (Track::Absent, 0)",
-      "why": "mux が失敗しても映像ありと記載する。"
+      "why": "mux が失敗しても映像ありと記載する。",
+      "witness": "saved_video_track"
     },
     {
       "id": "ring-video-empty-file",
       "file": "video_commit.rs",
       "find": "if matches!(mp4_bytes, None | Some(0))",
       "replace": "if mp4_bytes.is_none()",
-      "why": "存在するが空のファイルを受理する。"
+      "why": "存在するが空のファイルを受理する。",
+      "witness": "check_video_commit"
     },
     {
       "id": "ring-charge-without-other-pins",
       "file": "ring.rs",
       "find": "other_job_union.unwrap_or(0)",
       "replace": "other_job_union.unwrap_or(u128::MAX)",
-      "why": "他ジョブの pin がない単独保存に予算を課してしまう。"
+      "why": "他ジョブの pin がない単独保存に予算を課してしまう。",
+      "witness": "chargeable_pin_bytes"
     },
     {
       "id": "ring-ledger-insert-pin-count",
       "file": "ring.rs",
       "find": "pinned_count: if c.pinned { t.pinned_count + 1 } else { t.pinned_count },",
       "replace": "pinned_count: t.pinned_count,",
-      "why": "pin 済みの記述子を足しても pin 件数が増えず、回復後の件数と食い違う。"
+      "why": "pin 済みの記述子を足しても pin 件数が増えず、回復後の件数と食い違う。",
+      "witness": "ledger_insert"
     },
     {
       "id": "ring-pin-zero-quota",
       "file": "ring.rs",
       "find": "let quota = if max_ring_bytes == 0 { 1 } else { max_ring_bytes };",
       "replace": "let quota = max_ring_bytes;",
-      "why": "リング上限 0 を 1 バイトとして扱わないと、割合 100% でも 1 バイトの pin を拒否する。"
+      "why": "リング上限 0 を 1 バイトとして扱わないと、割合 100% でも 1 バイトの pin を拒否する。",
+      "witness": "check_pin_budget_ppm"
     },
     {
       "id": "ring-pin-scale-overflow",
       "file": "ring.rs",
       "find": "if pinned_bytes > u128::MAX / 1_000_000 {\n        return false;",
       "replace": "if pinned_bytes > u128::MAX / 1_000_000 {\n        return true;",
-      "why": "百万倍が u128 に収まらない pin 和集合を許可すると、どの上限も超えた保存を通す。"
+      "why": "百万倍が u128 に収まらない pin 和集合を許可すると、どの上限も超えた保存を通す。",
+      "witness": "check_pin_budget_ppm"
     },
     {
       "id": "ring-spec-drop-minimality",
       "file": "ring.rs",
       "find": "            &&& k == 0 || !fits(t, x, p, measure(e.take(k - 1)))",
       "replace": "            &&& true",
-      "why": "仕様から最少件数の条件を外すと過剰退避を許す。実装は通るので、意図の定理だけが検出する。"
+      "why": "仕様から最少件数の条件を外すと過剰退避を許す。実装は通るので、意図の定理だけが検出する。",
+      "witness": "plan_meets_intent"
     },
     {
       "id": "ring-spec-drop-duration-target",
       "file": "ring.rs",
       "find": "            &&& k == e.len() || fits(t, x, p, measure(e.take(k as int)))",
       "replace": "            &&& true",
-      "why": "仕様から時間上限の条件を外すと、候補が残るのに時間超過のまま許可できる。"
+      "why": "仕様から時間上限の条件を外すと、候補が残るのに時間超過のまま許可できる。",
+      "witness": "plan_meets_intent"
     },
     {
       "id": "ring-spec-any-remaining-bytes",
       "file": "ring.rs",
       "find": "plan matches RingPlan::StopRingFullPinned { remaining_bytes } && remaining_bytes == t.bytes - measure(e).bytes",
       "replace": "plan matches RingPlan::StopRingFullPinned { .. }",
-      "why": "停止理由の残存バイトが保護チャンクの合計でなくてもよくなる。"
+      "why": "停止理由の残存バイトが保護チャンクの合計でなくてもよくなる。",
+      "witness": "plan_meets_intent"
     },
     {
       "id": "ring-spec-protected-forgets-pin",
       "file": "ring.rs",
       "find": "else if s[0].closed && !s[0].pinned { protected(s.drop_first()) }",
       "replace": "else if s[0].closed { protected(s.drop_first()) }",
-      "why": "保護対象の定義から閉じた pin 済みチャンクが抜けると、pin が残るという定理が空になる。"
+      "why": "保護対象の定義から閉じた pin 済みチャンクが抜けると、pin が残るという定理が空になる。",
+      "witness": "only_protected_remain"
     }
   ]
 }

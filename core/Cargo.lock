@@ -73,6 +73,7 @@ version = "1.1.0-dev"
 dependencies = [
  "arb-core",
  "arb-os",
+ "arb-verified",
  "h264-reader",
  "jpeg-decoder",
  "openh264",

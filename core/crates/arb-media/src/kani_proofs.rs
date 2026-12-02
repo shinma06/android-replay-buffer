@@ -1309,7 +1309,8 @@ fn k25_overlay_schedule_reaches_out_after_last_picture() {
     let mut previous = None;
     let mut ticks = 0;
     let (mut saw_picture, mut saw_gesture) = (false, false);
-    crate::timeline::overlay_boundaries([0, picture, gesture], end, |boundary| {
+    let boundaries = crate::timeline::overlay_schedule(&[0, picture, gesture], end, 8).unwrap();
+    for boundary in boundaries {
         if let Some(start) = previous {
             assert!(start < boundary);
             let delta = boundary - start;
@@ -1321,9 +1322,7 @@ fn k25_overlay_schedule_reaches_out_after_last_picture() {
         previous = Some(boundary);
         saw_picture |= boundary == picture;
         saw_gesture |= boundary == gesture;
-        Ok::<_, ()>(())
-    })
-    .unwrap();
+    }
     assert!(saw_picture && saw_gesture);
     assert_eq!(previous, Some(end));
     assert_eq!(ticks, end);

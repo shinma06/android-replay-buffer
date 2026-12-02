@@ -11,4 +11,5 @@
 pub mod ring;
 pub mod select;
 pub mod smoke;
+pub mod timeline;
 pub mod video_commit;

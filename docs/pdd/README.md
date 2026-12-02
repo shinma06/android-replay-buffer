@@ -20,7 +20,7 @@ export ARB_VERUS_BIN="$(core/scripts/pdd-install-verus.sh)"   # 既にあるな�
 
 python3 core/scripts/pdd-check.py --self-test                 # 反則封鎖の自己試験（Verus 不要）
 python3 core/scripts/pdd-check.py --static-only               # 版の一致 + 反則封鎖（Verus 不要。verify.sh が毎回実行）
-python3 core/scripts/pdd-check.py --verify                    # + Verus で全検証（約 0.4 秒）
+python3 core/scripts/pdd-check.py --verify                    # + Verus で全検証（数秒）
 python3 core/scripts/pdd-check.py --verify --mutations --receipt pdd-receipt.md   # + ミューテーション非空虚 + レシート
 cargo test -p arb-verified --locked                           # Verus なしの通常ビルドとテスト
 ```
@@ -53,13 +53,27 @@ cargo test -p arb-verified --locked                           # Verus なしの�
 証明が通っても、仕様が弱ければ本体を壊しても通ります。`docs/pdd/mutants/*.json` に「本体の一か所を壊す」宣言的なミュータントを書き、`--mutations` が全てを分離した一時ディレクトリで Verus にかけます。
 
 ```json
-{ "id": "…", "file": "smoke.rs", "find": "壊す前の文字列", "replace": "壊した後の文字列", "why": "何を確かめるか" }
+{ "id": "…", "file": "smoke.rs", "find": "壊す前の文字列", "replace": "壊した後の文字列", "why": "何を確かめるか", "witness": "落ちるべき関数名" }
 ```
 
 - `find` はファイル内でちょうど 1 か所に一致しなければなりません。0 か所（陳腐化）も 2 か所以上（曖昧）も失敗します。
 - 検証エラーで落ちれば killed。通ってしまえば survived で失敗です。
 - 構文・名前解決・型のエラーで止まったものは invalid で失敗です（仕様ではなく打ち間違いを試したことになるため）。
+- ソルバーが資源上限（rlimit）に達しただけのものは error で失敗です。証明が壊れたのか、探索が終わらなかったのかを区別できないためです。
 - 全ミュータントを並列に実行します。必要な kill 率は 100% です。
+
+### 判定する範囲
+
+ミュータント 1 体ごとに crate 全体を検証し直すと、カーネルが増えるたびに全ミュータントが遅くなります。そこで、まず狭い範囲だけを検証します。どの範囲でも、検証エラーが出れば killed です。
+
+| `witness` | 最初に検証する範囲 | 検証が通った場合 |
+| --- | --- | --- |
+| あり（推奨） | その関数だけ（`--verify-only-module <モジュール> --verify-function <witness>`） | survived。「この関数が落ちる」という記録が外れたことになるので、witness を直すか、仕様を強めます |
+| なし | `file` のモジュール（`--verify-module`） | crate 全体を `--no-cheating` で検証し直し、その結果で判定します |
+
+- `witness` は `file` の中でちょうど 1 回定義された関数名です。名前を変えると静的検査（`--self-test`）が失敗します。
+- 仕様・契約を弱めるミュータントでは、呼び出し側から見た定理（`lemma_*_result`、`example_*` など）を `witness` にします。どの定理が意図を固定しているかが、ミュータントの一覧から読めます。
+- Verus は `--verify-*` と `--no-cheating` を同時に受け付けません。範囲を絞った実行は「落ちた」ことだけを報告します。元の crate の検証と、witness のないミュータントの survived は、常に crate 全体の `--no-cheating` 実行が決めます。
 
 ## 他のプロジェクトへ持ち出す
 

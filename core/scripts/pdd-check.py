@@ -9,7 +9,10 @@ Pure stdlib. Settings live in `docs/pdd/pdd-kit.json`; the pinned toolchain live
   2. static anti-cheat  token-aware scan of the kernel crate for everything `verus --no-cheating`
                         does NOT block (see `scan_sources`)
   3. verification       `verus --edition=2024 --crate-type=lib --no-cheating --output-json`
-  4. mutation runner    every declarative mutant must be killed by a verification error
+  4. mutation runner    every declarative mutant must be killed by a verification error. A mutant
+                        is first judged in the scope it names (its `witness` function, else the
+                        module of its file); only a whole-crate `--no-cheating` run can say that a
+                        mutant without a witness survived
   5. receipt            Markdown summary of the run (--receipt)
 
 Gates 1 (static part) and 2 always run and need no Verus binary. `--self-test` proves that every
@@ -36,6 +39,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_ROOT = SCRIPT_DIR.parent.parent
 CONFIG_REL = "docs/pdd/pdd-kit.json"
 VERUS_ARGS = ["--edition=2024", "--crate-type=lib", "--no-cheating", "--output-json"]
+# Verus refuses `--verify-*` together with `--no-cheating`. A scoped run can therefore only ever
+# report a kill; the baseline and every "survived" verdict of a whole-crate run keep `--no-cheating`.
+SCOPED_ARGS = ["--edition=2024", "--crate-type=lib", "--output-json"]
+RLIMIT_MARK = "resource limit (rlimit) exceeded"
 VERUS_TIMEOUT_S = 300
 
 
@@ -763,10 +770,14 @@ def parse_verus_json(stdout: str) -> dict | None:
         return None
 
 
-def classify_run(rc: int, data: dict | None, stderr: str) -> VerusRun:
+def classify_run(rc: int, data: dict | None, stderr: str, scoped: bool = False) -> VerusRun:
     """`verification-error` = Verus ran the SMT solver and found a failing obligation. Anything
-    that stops earlier (syntax, resolution, types) is a `compile-error`, never a kill."""
-    headline = next((ln.strip() for ln in stderr.splitlines() if ln.startswith("error")), "")
+    that stops earlier (syntax, resolution, types) is a `compile-error`, never a kill. A solver
+    that only ran out of resources proved nothing either way (`resource-limit`). Only a `scoped`
+    run may succeed without covering the entire crate."""
+    found = [ln.strip() for ln in stderr.splitlines() if ln.startswith("error") and "aborting due to" not in ln]
+    proved_false = [ln for ln in found if RLIMIT_MARK not in ln]
+    headline = next(iter(proved_false or found), "")
     if data is None or "verification-results" not in data:
         return VerusRun("tool-error", rc, headline=headline or stderr.strip()[:200])
     vr = data["verification-results"]
@@ -777,22 +788,27 @@ def classify_run(rc: int, data: dict | None, stderr: str) -> VerusRun:
         headline=headline, entire_crate=vr.get("is-verifying-entire-crate") is True,
     )
     if vr.get("success") is True and run.errors == 0 and rc == 0:
-        if not run.entire_crate:
+        if not run.entire_crate and not scoped:
             run.outcome, run.headline = "tool-error", "Verus did not verify the entire crate"
         return run
     run.outcome = "verification-error" if run.errors > 0 else "compile-error"
+    if run.errors > 0 and found and not proved_false:
+        run.outcome = "resource-limit"
     return run
 
 
-def run_verus(verus: str, lib_rs: Path, cwd: Path, extra: list[str] | None = None) -> VerusRun:
+def run_verus(verus: str, lib_rs: Path, cwd: Path, extra: list[str] | None = None,
+              scope: list[str] | None = None) -> VerusRun:
+    """Whole crate under `--no-cheating`, or only `scope` (`--verify-*` flags) without it."""
     start = time.monotonic()
+    base = VERUS_ARGS if scope is None else [*SCOPED_ARGS, *scope]
     try:
-        proc = subprocess.run([verus, *VERUS_ARGS, *(extra or []), str(lib_rs)], cwd=cwd, capture_output=True,
+        proc = subprocess.run([verus, *base, *(extra or []), str(lib_rs)], cwd=cwd, capture_output=True,
                               text=True, encoding="utf-8", timeout=VERUS_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
         return VerusRun("tool-error", -1, headline=f"verus timed out after {VERUS_TIMEOUT_S}s",
                         seconds=time.monotonic() - start)
-    run = classify_run(proc.returncode, parse_verus_json(proc.stdout), proc.stderr)
+    run = classify_run(proc.returncode, parse_verus_json(proc.stdout), proc.stderr, scoped=scope is not None)
     run.seconds = time.monotonic() - start
     return run
 
@@ -831,6 +847,30 @@ class Mutant:
     replace: str
     why: str
     source: str  # mutant file it came from
+    witness: str = ""  # function whose proof must fail; empty = judge the module of `file`
+
+
+IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def module_path(file: str) -> str | None:
+    """Module that a source file under src/ defines. `None` for the crate root."""
+    parts = list(Path(file).with_suffix("").parts)
+    if parts and parts[-1] == "mod":
+        parts.pop()
+    if not parts or parts in (["lib"], ["main"]):
+        return None
+    return "::".join(parts)
+
+
+def mutant_scope(mutant: Mutant) -> tuple[str, list[str]] | None:
+    """Label and Verus flags of the narrowest scope in which the mutant is judged first."""
+    module = module_path(mutant.file)
+    if module is None:
+        return None
+    if mutant.witness:
+        return f"witness `{mutant.witness}`", ["--verify-only-module", module, "--verify-function", mutant.witness]
+    return f"module `{module}`", ["--verify-module", module]
 
 
 def validate_mutant_doc(doc: object, source: str, sources: dict[str, str]) -> tuple[list[Mutant], list[str]]:
@@ -867,7 +907,17 @@ def validate_mutant_doc(doc: object, source: str, sources: dict[str, str]) -> tu
             errors.append(f"{where} ({raw['id']}): `find` matches {count} times in {raw['file']}, expected exactly 1 "
                           "(stale or ambiguous mutant)")
             continue
-        mutants.append(Mutant(raw["id"], rel.as_posix(), raw["find"], raw["replace"], raw["why"], source))
+        witness = raw.get("witness", "")
+        if not isinstance(witness, str) or ("witness" in raw and not IDENT_RE.fullmatch(witness)):
+            errors.append(f"{where} ({raw['id']}): `witness` must be a function name")
+            continue
+        if witness:
+            defined = len(re.findall(rf"\bfn\s+{witness}\b", text))
+            if defined != 1 or module_path(rel.as_posix()) is None:
+                errors.append(f"{where} ({raw['id']}): witness `{witness}` is defined {defined} times in "
+                              f"{raw['file']}, expected exactly 1 in a module file (stale or ambiguous witness)")
+                continue
+        mutants.append(Mutant(raw["id"], rel.as_posix(), raw["find"], raw["replace"], raw["why"], source, witness))
     return mutants, errors
 
 
@@ -898,8 +948,9 @@ def load_mutants(cfg: Config) -> tuple[list[Mutant], list[str]]:
 @dataclasses.dataclass
 class MutantResult:
     mutant: Mutant
-    verdict: str  # killed | survived | invalid | error
+    verdict: str  # killed | survived | invalid | error (tool failure, or only a resource limit was hit)
     run: VerusRun
+    scope: str = "crate"  # where the verdict was reached
 
 
 def verdict_for(run: VerusRun) -> str:
@@ -907,12 +958,24 @@ def verdict_for(run: VerusRun) -> str:
 
 
 def run_mutant(verus: str, cfg: Config, mutant: Mutant) -> MutantResult:
+    """A verification error in any scope is a kill. A declared witness is a claim: when that
+    function still verifies, the mutant survived. Without a witness, a module that still
+    verifies proves nothing, so the whole crate decides under `--no-cheating`."""
     with tempfile.TemporaryDirectory(prefix="pdd-mutant-") as tmp:
         work = Path(tmp)
         shutil.copytree(cfg.src_dir, work / "src")
         target = work / "src" / mutant.file
         target.write_text(target.read_text(encoding="utf-8").replace(mutant.find, mutant.replace, 1), encoding="utf-8")
-        run = run_verus(verus, work / "src" / "lib.rs", work)
+        lib_rs = work / "src" / "lib.rs"
+        scope = mutant_scope(mutant)
+        if scope is not None:
+            label, flags = scope
+            run = run_verus(verus, lib_rs, work, scope=flags)
+            if run.outcome == "verification-error" or mutant.witness:
+                if run.outcome == "verified":
+                    run.headline = f"{label} still verifies"
+                return MutantResult(mutant, verdict_for(run), run, label)
+        run = run_verus(verus, lib_rs, work)
     return MutantResult(mutant, verdict_for(run), run)
 
 
@@ -959,15 +1022,17 @@ def render_receipt(r: Report) -> str:
         lines.append("| ミューテーション非空虚 | 未実行（`--mutations` なし） |")
     else:
         killed = sum(1 for x in r.mutations if x.verdict == "killed")
-        lines.append(f"| ミューテーション非空虚 | {killed}/{len(r.mutations)} killed |")
+        witnessed = sum(1 for x in r.mutations if x.mutant.witness)
+        lines.append(f"| ミューテーション非空虚 | {killed}/{len(r.mutations)} killed（witness 指定 {witnessed} 体） |")
     lines.append("")
     if r.violations:
         lines += ["### 反則封鎖の違反", ""] + [f"- `{v}`" for v in r.violations] + [""]
     if r.mutations:
-        lines += ["### ミューテーション非空虚の一覧", "", "| ミュータント | ファイル | 判定 | 時間 | 検出したエラー |", "| --- | --- | --- | --- | --- |"]
+        lines += ["### ミューテーション非空虚の一覧", "", "| ミュータント | ファイル | 判定した範囲 | 判定 | 時間 | 検出したエラー |",
+                  "| --- | --- | --- | --- | --- | --- |"]
         for x in r.mutations:
             head = x.run.headline.replace("|", "\\|") or "-"
-            lines.append(f"| `{x.mutant.id}` | `{x.mutant.file}` | {x.verdict} | {x.run.seconds:.2f} s | {head} |")
+            lines.append(f"| `{x.mutant.id}` | `{x.mutant.file}` | {x.scope} | {x.verdict} | {x.run.seconds:.2f} s | {head} |")
         lines.append("")
     lines.append("### 意図の記録（Intent Artifacts）")
     lines.append("")
@@ -1045,7 +1110,7 @@ def run_gates(cfg: Config, args: argparse.Namespace) -> int:
             report.mutations = results
             for x in results:
                 note = "" if x.verdict == "killed" else f"  <-- {x.verdict.upper()}: {x.run.headline}"
-                log(f"      {x.mutant.id}: {x.verdict} ({x.run.seconds:.2f}s){note}")
+                log(f"      {x.mutant.id}: {x.verdict} ({x.scope}, {x.run.seconds:.2f}s){note}")
             killed = sum(1 for x in results if x.verdict == "killed")
             failed |= killed != len(results)
             log(f"[4/5] mutation non-vacuity: {killed}/{len(results)} killed in {time.monotonic() - start:.1f}s "
@@ -1362,6 +1427,32 @@ class MutantTests(unittest.TestCase):
     def test_deletion_mutant_is_allowed(self) -> None:
         self.assertEqual(self.check({"replace": ""})[1], [])
 
+    def test_witness_names_exactly_one_function_of_the_file(self) -> None:
+        mutants, errors = self.check({"witness": "a"})
+        self.assertEqual((mutants[0].witness, errors), ("a", []))
+        self.assertEqual(self.check({})[0][0].witness, "")
+        self.assertIn("defined 0 times", self.check({"witness": "c"})[1][0])
+        twice = {"smoke.rs": self.sources["smoke.rs"] + "fn a() {}\n"}
+        doc = {"mutants": [{"id": "m1", "file": "smoke.rs", "find": "x + 1", "replace": "x", "why": "w", "witness": "a"}]}
+        self.assertIn("defined 2 times", validate_mutant_doc(doc, "t.json", twice)[1][0])
+        for bad in ("", "a b", "a::b", "*a", 3):
+            self.assertIn("function name", self.check({"witness": bad})[1][0])
+        root = {"lib.rs": "fn a() { x + 1 }\n"}
+        doc["mutants"][0]["file"] = "lib.rs"
+        self.assertIn("module file", validate_mutant_doc(doc, "t.json", root)[1][0])
+
+    def test_scope_is_the_witness_else_the_module_else_the_crate(self) -> None:
+        self.assertEqual([module_path(f) for f in ("smoke.rs", "a/b.rs", "a/mod.rs", "lib.rs", "main.rs")],
+                         ["smoke", "a::b", "a", None, None])
+        plain = Mutant("m1", "a/b.rs", "x", "y", "w", "t.json")
+        self.assertEqual(mutant_scope(plain), ("module `a::b`", ["--verify-module", "a::b"]))
+        witnessed = dataclasses.replace(plain, witness="lemma")
+        self.assertEqual(mutant_scope(witnessed),
+                         ("witness `lemma`", ["--verify-only-module", "a::b", "--verify-function", "lemma"]))
+        self.assertIsNone(mutant_scope(dataclasses.replace(plain, file="lib.rs")))
+        self.assertNotIn("--no-cheating", SCOPED_ARGS)
+        self.assertIn("--no-cheating", VERUS_ARGS)
+
     def test_bad_documents(self) -> None:
         for doc in ({}, {"mutants": []}, {"mutants": ["x"]}, []):
             self.assertTrue(validate_mutant_doc(doc, "t.json", self.sources)[1])
@@ -1388,6 +1479,15 @@ class VerusClassificationTests(unittest.TestCase):
         self.assertEqual((run.outcome, verdict_for(run)), ("verification-error", "killed"))
         self.assertEqual(run.headline, "error: postcondition not satisfied")
 
+    def test_resource_limit_alone_is_not_a_kill(self) -> None:
+        rlimit = "error: function body check: resource limit (rlimit) exceeded; consider rerunning\n"
+        tail = "error: aborting due to 1 previous error\n"
+        run = classify_run(1, self.ok_json(errors=1), rlimit + tail)
+        self.assertEqual((run.outcome, verdict_for(run)), ("resource-limit", "error"))
+        self.assertIn("rlimit", run.headline)
+        mixed = classify_run(1, self.ok_json(errors=2), rlimit + "error: assertion failed\n" + tail)
+        self.assertEqual((mixed.outcome, verdict_for(mixed), mixed.headline), ("verification-error", "killed", "error: assertion failed"))
+
     def test_compile_error_is_an_invalid_mutant(self) -> None:
         data = self.ok_json(errors=0, verified=0)
         data["verification-results"]["success"] = False
@@ -1403,6 +1503,17 @@ class VerusClassificationTests(unittest.TestCase):
         data["verification-results"]["is-verifying-entire-crate"] = False
         self.assertEqual(classify_run(0, data, "").outcome, "tool-error")
 
+    def test_scoped_run_reports_a_kill_or_an_unbroken_scope(self) -> None:
+        data = self.ok_json()
+        data["verification-results"]["is-verifying-entire-crate"] = False
+        self.assertEqual(verdict_for(classify_run(0, data, "", scoped=True)), "survived")
+        data = self.ok_json(errors=1)
+        data["verification-results"]["is-verifying-entire-crate"] = False
+        self.assertEqual(verdict_for(classify_run(1, data, "error: assertion failed\n", scoped=True)), "killed")
+        data["verification-results"].update(success=False, errors=0)
+        ambiguous = "error: more than one match found for --verify-function lemma\n"
+        self.assertEqual(verdict_for(classify_run(1, data, ambiguous, scoped=True)), "invalid")
+
     def test_nonzero_exit_without_errors_is_not_verified(self) -> None:
         self.assertNotEqual(classify_run(1, self.ok_json(), "").outcome, "verified")
 
@@ -1415,11 +1526,14 @@ class ReceiptTests(unittest.TestCase):
     def test_receipt_content(self) -> None:
         manifest = {"verus_version": "1", "z3_version": "4", "rustc_version": "1.100.0", "vstd_version": "v"}
         mutant = Mutant("m1", "smoke.rs", "a", "b", "w", "t.json")
-        killed = MutantResult(mutant, "killed", VerusRun("verification-error", 1, headline="error: postcondition not satisfied", seconds=0.45))
+        mutant = dataclasses.replace(mutant, witness="lemma_id")
+        killed = MutantResult(mutant, "killed", VerusRun("verification-error", 1, headline="error: postcondition not satisfied", seconds=0.45),
+                              "witness `lemma_id`")
         report = Report(manifest=manifest, verus_version="1", z3="4", verify=VerusRun("verified", 0, verified=7, total_ms=240, smt_ms=3),
                         static_files=2, mutations=[killed], intents=["docs/pdd/INTENT-smoke.md"], tcb_doc="docs/proofs/tcb-axioms.md")
         text = render_receipt(report)
-        for needle in ("0 bypasses", "1/1 killed", "検証済み 7 件", "`m1`", "INTENT-smoke.md", "tcb-axioms.md", "Z3 `4`"):
+        for needle in ("0 bypasses", "1/1 killed（witness 指定 1 体）", "| witness `lemma_id` | killed |", "検証済み 7 件", "`m1`",
+                       "INTENT-smoke.md", "tcb-axioms.md", "Z3 `4`"):
             self.assertIn(needle, text)
         report.violations = [Violation("AC-CHEAT", "smoke.rs", 3, "x")]
         self.assertIn("1 件の違反", render_receipt(report))
