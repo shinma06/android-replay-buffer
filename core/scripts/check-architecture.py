@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Layer-4 PDD Rust structural guards (RS-1..RS-6).
+"""Layer-4 PDD Rust structural guards (RS-1..RS-7).
 
 Pure stdlib + `cargo metadata`. Scans non-test production Rust only: `#[cfg(test)]` /
 `#[cfg(kani)]` items and `*tests.rs` files are stripped before matching.
+
+`--self-test` proves RS-7 (S2C wrapper purity) on synthetic sources and on the real wrappers
+with an injected regression, without touching the working tree.
 """
 
 from __future__ import annotations
@@ -35,6 +38,22 @@ CLIENT_NON_RPC = {"timeline.sqlite"}
 HUMAN_MANAGED_RPC = {
     "capture.start", "capture.stop", "config.update", "bundle.trash", "bundle.restore",
     "bundle.gc", "bundle.forget", "save.list_jobs", "save.retry", "save.retarget", "save.discard",
+}
+
+# RS-7 (X1 seam, docs/proofs/tcb-axioms.md): production wrappers that delegate their decision or
+# accounting arithmetic to the Verus-verified `arb-verified` kernel. Each must still call its kernel
+# (a comment does not count) and must not grow a hand-rolled copy of the delegated arithmetic.
+# rel path -> (kernel module, forbidden production patterns)
+RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\s*\(\s*u128\s*::\s*from\b", r"\bhost_free_bytes\s*\.\s*saturating_sub\s*\(")
+S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "arb-storage/src/ring.rs": ("ring", RING_ARITHMETIC),
+    "arb-core/src/state.rs": ("ring", (RING_ARITHMETIC[1],)),
+    "arb-core/src/selection.rs": ("select", ()),
+    "arb-core/src/save_window.rs": ("select", ()),
+    "arb-core/src/video_commit.rs": ("video_commit", ()),
+    "arb-media/src/timeline.rs": ("timeline", ()),
+    "arbd/src/capture.rs": ("ring", ()),
+    "arbd/src/trim_range.rs": ("select", ()),
 }
 
 OS_CFG = re.compile(r"\bcfg(?:_attr)?!?\(.*\b(?:target_os|target_family|unix|windows)\b")
@@ -107,13 +126,17 @@ def join_cfg_predicates(src: str) -> str:
     return "".join(out)
 
 
+def production_text(raw: str) -> str:
+    """Production view of one Rust file: no comments, no `#[cfg(test)]`/`#[cfg(kani)]` items."""
+    return join_cfg_predicates(strip_test_items(strip_comments(raw)))
+
+
 def production_sources():
     for path in sorted(CRATES.glob("*/src/**/*.rs")):
         rel = path.relative_to(CRATES).as_posix()
         if path.name.endswith("tests.rs") or "/tests/" in rel or path.name == "kani_proofs.rs":
             continue
-        src = join_cfg_predicates(strip_test_items(strip_comments(path.read_text(encoding="utf-8"))))
-        yield rel, src
+        yield rel, production_text(path.read_text(encoding="utf-8"))
 
 
 # Raw strings, strings and char literals, matched left to right so a quote inside one
@@ -121,10 +144,413 @@ def production_sources():
 LITERAL = re.compile(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)'")
 
 
+# RS-7 reads whole files, so comments and literals are recognised together in one left-to-right
+# scan (a `//` inside "https://..." is not a comment, a quote inside a comment is not a string;
+# block comments nest; raw strings and escaped newlines may span lines).
+LITERAL_AT = re.compile(r'r(#*)(?s:".*?")\1|"(?:[^"\\]|(?s:\\.))*"' + r"|'(?:[^'\\]|\\.)'")
+
+
+def blank_comments_and_literals(src: str) -> str:
+    """Removes comments and literal text, keeping every newline so line numbers stay put."""
+    out: list[str] = []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            end = src.find("\n", i)
+            i = n if end < 0 else end
+        elif src.startswith("/*", i):
+            depth, j = 0, i
+            while j < n:
+                if src.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif src.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                    if depth == 0:
+                        break
+                else:
+                    j += 1
+            nl = src.count("\n", i, j)
+            out.append("\n" * nl if nl else " ")
+            i = j
+        else:
+            raw_prefix = (
+                c != "r"
+                or i == 0
+                or not (src[i - 1].isalnum() or src[i - 1] == "_")
+                or (
+                    src[i - 1] in "bc"
+                    and (i == 1 or not (src[i - 2].isalnum() or src[i - 2] == "_"))
+                )
+            )
+            m = LITERAL_AT.match(src, i) if c in "\"'r" and raw_prefix else None
+            if m:
+                nl = m.group().count("\n")
+                out.append("\n" * nl if nl else " ")
+                i = m.end()
+            else:
+                out.append(c)
+                i += 1
+    return "".join(out)
+
+
+def _split_cfg_args(text: str) -> list[str]:
+    parts, depth, start = [], 0, 0
+    for k, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:k])
+            start = k + 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _is_test_only_cfg(pred: str) -> bool:
+    """True when a `#[cfg(...)]` predicate holds only under `test` or `kani` (never production)."""
+    p = pred.strip()
+    if p in {"test", "kani"}:
+        return True
+    m = re.fullmatch(r"(all|any)\s*\((.*)\)", p, re.S)
+    if not m:
+        return False
+    args = _split_cfg_args(m.group(2))
+    if not args:
+        return False
+    if m.group(1) == "all":
+        return any(_is_test_only_cfg(a) for a in args)
+    return all(_is_test_only_cfg(a) for a in args)
+
+
+def _skip_ws_and_attrs(src: str, pos: int) -> int:
+    n = len(src)
+    while pos < n:
+        while pos < n and src[pos].isspace():
+            pos += 1
+        if src.startswith("#[", pos):
+            depth, pos = 0, pos + 1
+            while pos < n:
+                if src[pos] == "[":
+                    depth += 1
+                elif src[pos] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        pos += 1
+                        break
+                pos += 1
+            continue
+        break
+    return pos
+
+
+def _is_semicolon_item(src: str, pos: int) -> bool:
+    """True for `use`, `static`, `type`, or `const` (not `const fn`) items that end at `;`."""
+    pos = _skip_ws_and_attrs(src, pos)
+    m = re.match(r"pub\b", src[pos:])
+    if m:
+        pos += m.end()
+        while pos < len(src) and src[pos].isspace():
+            pos += 1
+        if pos < len(src) and src[pos] == "(":
+            depth = 0
+            while pos < len(src):
+                if src[pos] == "(":
+                    depth += 1
+                elif src[pos] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        pos += 1
+                        break
+                pos += 1
+        while pos < len(src) and src[pos].isspace():
+            pos += 1
+    m = re.match(r"(use|static|type|const)\b", src[pos:])
+    if not m:
+        return False
+    if m.group(1) == "const":
+        rest = src[pos + m.end():].lstrip()
+        if re.match(r"(?:unsafe\s+|extern\s+)*fn\b", rest):
+            return False
+    return True
+
+
+def strip_cfg_test_items(src: str) -> str:
+    """Blanks every test/kani-only `#[cfg(...)]` item, including `use`, `const` and `static` items
+    that end at a `;` (even with `{ ... }` blocks inside their initializer). Run after comments
+    and literals are gone."""
+    out = list(src)
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(", src):
+        if out[m.start()] == " ":
+            continue  # inside an item that is already blanked
+        depth, p = 1, m.end()
+        while p < len(src) and depth > 0:
+            if src[p] == "(":
+                depth += 1
+            elif src[p] == ")":
+                depth -= 1
+            p += 1
+        pred = src[m.end():p - 1]
+        q = p
+        while q < len(src) and src[q].isspace():
+            q += 1
+        if q >= len(src) or src[q] != "]" or not _is_test_only_cfg(pred):
+            continue
+        semi_only = _is_semicolon_item(src, q + 1)
+        depth, j = 0, q + 1
+        while j < len(src):
+            ch = src[j]
+            if ch in "{[(":
+                depth += 1
+            elif ch in "}])":
+                depth -= 1
+                if not semi_only and depth == 0 and ch == "}":
+                    k = j + 1
+                    while k < len(src) and src[k].isspace():
+                        k += 1
+                    j = k if k < len(src) and src[k] == ";" else j
+                    break
+            elif ch == ";" and depth == 0:
+                break
+            j += 1
+        for k in range(m.start(), min(j + 1, len(src))):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
+
+
+def rs7_text(raw: str) -> str:
+    """Production view for RS-7: no comments, no literal text, no `#[cfg(test)]`/`#[cfg(kani)]` items."""
+    return join_cfg_predicates(strip_cfg_test_items(blank_comments_and_literals(raw)))
+
+
 def grep(src: str, pattern: re.Pattern[str]):
     for n, line in enumerate(src.split("\n"), 1):
         if pattern.search(LITERAL.sub("_", line)):
             yield n, line.strip()
+
+
+def split_top(text: str) -> list[str]:
+    """Splits on commas outside braces."""
+    parts, depth, start = [], 0, 0
+    for k, ch in enumerate(text):
+        depth += (ch == "{") - (ch == "}")
+        if ch == "," and depth == 0:
+            parts.append(text[start:k])
+            start = k + 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def flatten_use(tree: str, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], str]]:
+    """Flattens a `use` tree (`a::{b::{self as c, d}, e}`) to (full path, bound name) pairs."""
+    out: list[tuple[tuple[str, ...], str]] = []
+    for item in split_top(tree):
+        brace = item.find("{")
+        if brace >= 0 and item.endswith("}"):
+            head = tuple(p.strip() for p in item[:brace].split("::") if p.strip())
+            out += flatten_use(item[brace + 1:-1], prefix + head)
+            continue
+        leaf = re.fullmatch(r"([\w\s:]*?)(?:\s+as\s+(\w+))?", item)
+        if not leaf:
+            continue
+        parts = tuple(p.strip() for p in leaf.group(1).split("::") if p.strip())
+        if not parts:
+            continue
+        path = prefix + (parts[:-1] if parts[-1] == "self" else parts)
+        out.append((path, leaf.group(2) or path[-1]))
+    return out
+
+
+def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
+    """Names through which `src` reaches `arb_verified::<kernel>`.
+
+    Returns (module bindings, imported function names). A function is an imported name that starts
+    with a lowercase letter; `Type`s and `CONST`s are not calls.
+    """
+    modules: set[str] = set()
+    functions: set[str] = set()
+    for m in re.finditer(r"\buse\s+(?:::\s*)?(arb_verified\s*::[^;]*);", src):
+        for path, bound in flatten_use(m.group(1)):
+            if path[:2] != ("arb_verified", kernel):
+                continue
+            if len(path) == 2:
+                modules.add(bound)
+            elif len(path) == 3 and path[2][:1].islower():
+                functions.add(bound)
+    return modules, functions
+
+
+def _preceded_by_sep(src: str, pos: int, check_dot: bool) -> bool:
+    """True when the nearest non-whitespace token before `pos` is `::` (or `.` if `check_dot`)."""
+    i = pos - 1
+    while i >= 0 and src[i].isspace():
+        i -= 1
+    if i < 0:
+        return False
+    if check_dot and src[i] == ".":
+        return True
+    return i >= 1 and src[i - 1:i + 1] == "::"
+
+
+def _has_unqualified_call(code: str, pattern: str, check_dot: bool) -> bool:
+    return any(
+        not _preceded_by_sep(code, m.start(), check_dot)
+        for m in re.finditer(pattern, code)
+    )
+
+
+def delegates_to_kernel(src: str, kernel: str) -> bool:
+    """True when production code calls a function of `arb_verified::<kernel>`.
+
+    An import, a re-export, a type or a string alone does not count: the decision must actually
+    run in the kernel.
+    """
+    code = re.sub(r"\bfn\s+\w+", "fn", src)  # a declaration is not a call
+    call = r"\s*(?:::\s*<(?:[^<>]|<[^>]*>)*>\s*)?\("
+    if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
+        return True
+    modules, functions = kernel_bindings(code, kernel)
+    if any(_has_unqualified_call(code, rf"(?<!\w){m}\s*::\s*[a-z_]\w*{call}", False) for m in modules):
+        return True
+    return any(_has_unqualified_call(code, rf"(?<!\w){f}{call}", True) for f in functions)
+
+
+def rs7_violations(rel: str, src: str) -> list[str]:
+    """RS-7 for one delegated wrapper; `src` is its production view (`rs7_text`)."""
+    kernel, forbidden = S2C_WRAPPERS[rel]
+    out: list[str] = []
+    if not delegates_to_kernel(src, kernel):
+        out.append(f"{rel} no longer calls a function of `arb_verified::{kernel}` in production code; "
+                   "the verified kernel must make this decision (S2C=0)")
+    # Whole-source match, so line breaks inside the expression do not hide it.
+    code = src
+    for pattern in forbidden:
+        for m in re.finditer(pattern, code):
+            n = code.count("\n", 0, m.start()) + 1
+            out.append(f"{rel}:{n}: hand-rolled arithmetic duplicates `arb_verified::{kernel}`: "
+                       f"{' '.join(m.group().split())}")
+    return out
+
+
+def rs7_wrappers() -> None:
+    for rel in S2C_WRAPPERS:
+        path = CRATES / rel
+        if not path.is_file():
+            fail("RS-7", f"{rel} is missing; update S2C_WRAPPERS if the wrapper moved")
+            continue
+        for msg in rs7_violations(rel, rs7_text(path.read_text(encoding="utf-8"))):
+            fail("RS-7", msg)
+
+
+def self_test() -> int:
+    """RS-7 negative and positive cases. Needs no cargo and never writes to the working tree."""
+    problems: list[str] = []
+
+    def expect(label: str, rel: str, raw: str, violations: bool) -> None:
+        got = rs7_violations(rel, rs7_text(raw))
+        if bool(got) != violations:
+            problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
+
+    snippets = {
+        RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
+                             "t.saturating_add\n    (u128\n    ::from(x))"],
+        RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],
+    }
+    for rel, (k, forbidden) in S2C_WRAPPERS.items():
+        clean = {
+            "module alias": f"use arb_verified::{k}::{{self as kernel, Type}};\nfn f() {{ kernel::go(); }}\n",
+            "self import": f"use arb_verified::{k}::{{self, Type}};\nfn f() {{ {k}::go::<u8>(1); }}\n",
+            "plain alias": f"use arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "grouped crate import": f"use arb_verified::{{{k}, other}};\nfn f() {{ {k}::go(); }}\n",
+            "function import": f"use arb_verified::{k}::{{Type, go}};\nfn f() {{ go(1); }}\n",
+            "full path": f"fn f() {{ arb_verified::{k}::go(1); }}\n",
+            "cfg(test) items beside a real call": f"#[cfg(test)]\nuse std::fmt;\n#[cfg(test)]\nconst T: u8 = 1;\nuse arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "nested use group": f"use arb_verified::{{{k}::{{self as kernel, Type}}, other}};\nfn f() {{ kernel::go(); }}\n",
+            "nested block comment around code": f"/* a /* b */ c */\nuse arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "call after a URL literal": f'use arb_verified::{k} as kernel;\nconst U: &str = "https://example.test";\nfn f() {{ kernel::go(); }}\nconst V: &str = "x";\n',
+            "leading :: crate path in use": f"use ::arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "nested turbofish call": f"use arb_verified::{k} as kernel;\nfn f() {{ kernel::go::<Option<u64>>(1); }}\n",
+            "struct field initializer call": f"use arb_verified::{k} as kernel;\nfn f() {{ let _ = S {{ a:kernel::go() }}; }}\n",
+            "inline block comment between tokens": f"use/*c*/arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
+            "cfg(any(windows, test)) stays production": f"#[cfg(any(windows, test))]\nfn f() {{ arb_verified::{k}::go(1); }}\n",
+        }
+        for label, raw in clean.items():
+            expect(f"{rel}: delegating wrapper ({label}) is clean", rel, raw, False)
+        base = clean["module alias"]
+        bad = {
+            "kernel never mentioned": "fn f() { local_copy(); }\n",
+            "kernel only imported": f"use arb_verified::{k}::{{self as kernel, Type}};\nfn f() {{ local_copy(); }}\n",
+            "kernel type used, never called": f"use arb_verified::{k}::{{self as kernel, Type}};\n"
+                                              "fn f() { let _ = kernel::Type::A; local_copy(); }\n",
+            "kernel function imported, never called": f"use arb_verified::{k}::{{go}};\nfn f() {{ local_copy(); }}\n",
+            "call only in a comment": f"// arb_verified::{k}::go(1)\nfn f() {{ local_copy(); }}\n",
+            "call only in a string": f'const S: &str = "arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
+            "call only under cfg(test)": f"#[cfg(test)]\nmod tests {{ fn t() {{ arb_verified::{k}::go(1); }} }}\n",
+            "kernel function only re-exported": f"pub use arb_verified::{k}::{{Type, go}};\nfn f() {{ local_copy(); }}\n",
+            "call only in a multi-line raw string": f'const S: &str = r#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
+            "call only in a multi-line raw C-string": f'const S: &CStr = cr#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
+            "call only between URL literals": f'const U: &str = "https://example.test";\nconst S: &str = "a // b arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
+            "call only in a nested block comment": f"/* a /* b */ arb_verified::{k}::go(1) */\nfn f() {{ local_copy(); }}\n",
+            "function imported, same-named fn declared": f"pub use arb_verified::{k}::go;\nimpl Local {{ pub fn go() {{}} }}\n",
+            "function imported, multi-line method call": f"use arb_verified::{k}::go;\nfn f(x: Foo) {{ x.\n    go(); }}\n",
+            "function imported, multi-line qualified call": f"use arb_verified::{k}::go;\nfn f() {{ other::\n    go(); }}\n",
+            "module imported, multi-line qualified call": f"use arb_verified::{k} as kernel;\nfn f() {{ other::\n    kernel::go(); }}\n",
+            "call only in a cfg(test) const": f"#[cfg(test)]\nconst _: (i64, i64) = arb_verified::{k}::go(0);\nfn f() {{ local_copy(); }}\n",
+            "call only in a cfg(test) const after block": f"#[cfg(test)]\nconst _: u128 = {{ 1 }} + arb_verified::{k}::go(0);\nfn f() {{ local_copy(); }}\n",
+            "call only under cfg(any(test, kani))": f"#[cfg(any(test, kani))]\nfn t() {{ arb_verified::{k}::go(1); }}\nfn f() {{ local_copy(); }}\n",
+            "call only under cfg(all(feature, test))": f'#[cfg(all(feature = "x", test))]\nfn t() {{ arb_verified::{k}::go(1); }}\nfn f() {{ local_copy(); }}\n',
+            "call only under cfg( test ) with spaces": f"#[cfg( test )]\nfn t() {{ arb_verified::{k}::go(1); }}\nfn f() {{ local_copy(); }}\n",
+            "import only under cfg(test)": f"#[cfg(test)]\nuse arb_verified::{k}::{{self as kernel}};\nfn f() {{ kernel::go(); }}\n",
+            "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
+        }
+        for label, raw in bad.items():
+            expect(f"{rel}: {label}", rel, raw, True)
+        for pattern in forbidden:
+            for literal in snippets[pattern]:
+                tag = literal.replace("\n", "⏎")
+                expect(f"{rel}: `{tag}` in production", rel, f"{base}fn g() {{ let _ = {literal}; }}\n", True)
+                expect(f"{rel}: `{tag}` in cfg(test)", rel,
+                       f"{base}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
+                expect(f"{rel}: `{tag}` in a cfg(test) const", rel,
+                       f"{base}#[cfg(test)]\nconst T: u128 = {literal};\n", False)
+                expect(f"{rel}: `{tag}` in a comment", rel, f"{base}/* {literal} */\n", False)
+                expect(f"{rel}: `{tag}` in a nested block comment", rel, f"{base}/* a /* b */ {literal} */\n", False)
+                expect(f"{rel}: `{tag}` in a string", rel, f'{base}const S: &str = "{literal}";\n', False)
+                expect(f"{rel}: `{tag}` between URL literals", rel,
+                       f'{base}const U: &str = "https://example.test";\nfn g() {{ let _ = {literal}; }}\nconst V: &str = "x";\n', True)
+                expect(f"{rel}: `{tag}` in a multi-line raw string", rel,
+                       f'{base}const S: &str = r#"\n" {literal}\n"#;\n', False)
+    # The real wrappers pass today, fail once the delegated arithmetic comes back, and fail once
+    # every kernel call is replaced by a local stand-in.
+    for rel, (k, forbidden) in S2C_WRAPPERS.items():
+        path = CRATES / rel
+        if not path.is_file():
+            problems.append(f"{rel}: wrapper file is missing")
+            continue
+        raw = path.read_text(encoding="utf-8")
+        expect(f"{rel}: real wrapper", rel, raw, False)
+        for pattern in forbidden:
+            for literal in snippets[pattern]:
+                expect(f"{rel}: real wrapper + injected `{literal.replace(chr(10), '⏎')}`", rel,
+                       raw + f"\nfn injected() {{ let _ = {literal}; }}\n", True)
+        prod = rs7_text(raw)
+        modules, functions = kernel_bindings(prod, k)
+        names = sorted(modules | functions)
+        stripped = prod
+        for name in names:
+            stripped = re.sub(rf"(?<![\w:.]){name}(\s*::\s*[a-z_]\w*)?(\s*(?:::\s*<[^>]*>\s*)?\()", r"local_copy\2", stripped)
+        stripped = re.sub(rf"\barb_verified\s*::\s*{k}\s*::\s*[a-z_]\w*", "local_copy", stripped)
+        if not rs7_violations(rel, stripped):
+            problems.append(f"{rel}: real wrapper with every kernel call replaced still passes RS-7")
+    for p in problems:
+        print(f"check-architecture self-test: {p}", file=sys.stderr)
+    if problems:
+        print(f"check-architecture self-test: FAILED ({len(problems)} case(s))", file=sys.stderr)
+        return 1
+    print("check-architecture self-test: OK (RS-7)")
+    return 0
 
 
 def rs1_dag() -> None:
@@ -157,7 +583,10 @@ def rs1_dag() -> None:
 
 
 def main() -> int:
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
     rs1_dag()
+    rs7_wrappers()
     rpc_dispatched: set[str] = set()
     for rel, src in production_sources():
         crate = rel.split("/", 1)[0]
@@ -227,7 +656,7 @@ def main() -> int:
             print(f"check-architecture: {f}", file=sys.stderr)
         print(f"check-architecture: FAILED ({len(failures)} violation(s))", file=sys.stderr)
         return 1
-    print(f"check-architecture: OK (RS-1..RS-6; {len(rpc_dispatched)} RPC methods in parity)")
+    print(f"check-architecture: OK (RS-1..RS-7; {len(rpc_dispatched)} RPC methods in parity)")
     return 0
 
 

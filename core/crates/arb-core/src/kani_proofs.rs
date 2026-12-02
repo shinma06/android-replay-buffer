@@ -8,7 +8,10 @@
 //! Harnesses gated by `cfg_attr(feature = "kani-extended", kani::proof, ...)` did not verify
 //! within five minutes locally (Kani 0.68 / CBMC 6.11). They run only with
 //! `cargo kani -p <crate> --features kani-extended` and in the non-blocking `kani-extended`
-//! job of `.github/workflows/pdd-kani.yml`; `docs/proofs/tcb-axioms.md` §3 lists them.
+//! job of `.github/workflows/pdd-kani.yml`; `docs/proofs/tcb-axioms.md` §2.6 and §3.2 list them
+//! and the plan to retire the job. K2 and K4 do not keep an extended set: `arb_verified::select`
+//! and `arb_verified::ring` prove them for arbitrary lengths, so the required harnesses here are
+//! lightweight CBMC cross-checks of those kernels (X1 seam).
 #![cfg_attr(not(feature = "kani-extended"), allow(dead_code))]
 
 // K11 (PDD G8): live audio policy harnesses, kept in their own file.
@@ -348,66 +351,6 @@ fn k2_equivalence(n: usize) {
 #[kani::unwind(3)]
 fn k2_select_records_equals_trim_with_empty_sidecar_n1() {
     k2_equivalence(1);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_select_records_equals_trim_with_empty_sidecar_n2() {
-    k2_equivalence(2);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(5))]
-fn k2_select_records_equals_trim_with_empty_sidecar_n3() {
-    k2_equivalence(3);
-}
-
-/// K2 prior-sidecar body for concrete counts; split per shape because the symbolic-count
-/// variant exhausted CBMC memory.
-fn k2_prior_sidecar(n_prior: usize, n_main: usize) {
-    let prior = any_records(n_prior, 100);
-    let main = any_records(n_main, 0);
-    let prior_truncated = usize::from(kani::any::<u8>() % 4);
-    let window = small_window("a");
-    let policy = any_policy();
-    let p = select_for_trim_with_truncated(main, prior, prior_truncated, &window, &policy);
-    assert!(
-        p.main.iter().all(|r| r.payload < 100),
-        "prior sidecar never promoted to main"
-    );
-    assert_eq!(
-        p.main.len() + p.unanchored.len() + p.unanchored_truncated_count + p.excluded_count,
-        n_main + n_prior + prior_truncated,
-        "conservation incl. prior sidecar and prior truncated count"
-    );
-    assert!(p.unanchored.len() <= policy.max_unanchored_records);
-    let bytes: usize = p.unanchored.iter().map(|r| r.estimated_bytes).sum();
-    assert!(bytes <= policy.max_unanchored_bytes);
-    // Prior entries are admitted first: a new record can only sit before none of them.
-    let mut seen_new = false;
-    for r in &p.unanchored {
-        if r.payload < 100 {
-            seen_new = true;
-        } else {
-            assert!(
-                !seen_new,
-                "prior sidecar entries are quarantined before new records"
-            );
-        }
-    }
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_prior_sidecar_none_main_two() {
-    k2_prior_sidecar(0, 2);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_prior_sidecar_one_consumes_budget_first() {
-    k2_prior_sidecar(1, 1);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_prior_sidecar_two_consumes_budget_first() {
-    k2_prior_sidecar(2, 1);
 }
 
 // K2 slice level: the real `partition_with` core that `select_records` /
@@ -1215,24 +1158,15 @@ fn k3_slice_map_logcat_wall_three_triples_with_jumps_causal_ceiling() {
 /// compared for pin protection, so longer IDs only add `memcmp` work.
 const IDS: [&str; 4] = ["a", "b", "c", "d"];
 
-fn any_chunks(n: usize, small: bool) -> Vec<RingChunkMeta> {
+fn any_chunks(n: usize) -> Vec<RingChunkMeta> {
     let mut v = Vec::new();
     let mut i = 0;
     while i < n {
-        let bytes: u64 = if small {
-            u64::from(kani::any::<u8>())
-        } else {
-            kani::any()
-        };
         v.push(RingChunkMeta {
             chunk_id: IDS[i].to_owned(),
             created_cont_ns: i64::from(kani::any::<i8>()),
-            duration_ns: if small {
-                u64::from(kani::any::<u8>())
-            } else {
-                kani::any()
-            },
-            bytes,
+            duration_ns: u64::from(kani::any::<u8>()),
+            bytes: u64::from(kani::any::<u8>()),
             status: if kani::any() {
                 RingChunkStatus::Open
             } else {
@@ -1293,19 +1227,11 @@ struct K4Case {
     decision: RingWriteDecision,
 }
 
-fn k4_case(n: usize, small: bool) -> K4Case {
-    let chunks = any_chunks(n, small);
+fn k4_case(n: usize) -> K4Case {
+    let chunks = any_chunks(n);
     let policy = RingBudgetPolicy {
-        max_ring_bytes: if small {
-            u64::from(kani::any::<u16>())
-        } else {
-            kani::any()
-        },
-        max_ring_duration_ns: if small {
-            u64::from(kani::any::<u16>())
-        } else {
-            kani::any()
-        },
+        max_ring_bytes: u64::from(kani::any::<u16>()),
+        max_ring_duration_ns: u64::from(kani::any::<u16>()),
         min_free_disk_bytes: kani::any(),
     };
     let (incoming, free): (u64, u64) = (kani::any(), kani::any());
@@ -1368,125 +1294,12 @@ fn check_plan_safety(c: &K4Case) {
     }
 }
 
-/// Ordering half of K4 (reachable only with two or more chunks): evicted IDs are strictly
-/// increasing in planner order and older than every evictable chunk kept. For distinct keys
-/// this is "oldest-first prefix of the evictable chunks", checked without re-sorting a
-/// symbolic-length `Vec`.
-fn check_plan_order(c: &K4Case) {
-    if let RingWriteDecision::Allow { evict_chunk_ids } = &c.decision {
-        let n = c.chunks.len();
-        let mut evicted = [false; IDS.len()];
-        let mut prev: Option<usize> = None;
-        for id in evict_chunk_ids {
-            let i = chunk_index(&c.chunks, id);
-            if let Some(p) = prev {
-                assert!(older(&c.chunks, p, i), "oldest-first order");
-            }
-            prev = Some(i);
-            evicted[i] = true;
-        }
-        let mut kept = 0;
-        while kept < n {
-            if k4_eligible(&c.chunks[kept]) && !evicted[kept] {
-                let mut e = 0;
-                while e < n {
-                    if evicted[e] {
-                        assert!(older(&c.chunks, e, kept), "oldest-first prefix");
-                    }
-                    e += 1;
-                }
-            }
-            kept += 1;
-        }
-    }
-}
-
-fn check_plan(n: usize, small: bool) {
-    let c = k4_case(n, small);
-    check_plan_safety(&c);
-    check_plan_order(&c);
-}
-
 /// One chunk: the safety half only, since the ordering obligations need two chunks.
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::stub(alloc::slice::stable_sort, stable_sort_stub)]
 fn k4_ring_eviction_plan_realistic_sizes_n1() {
-    check_plan_safety(&k4_case(1, true));
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_realistic_sizes_n2() {
-    check_plan(2, true);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_realistic_sizes_n3() {
-    check_plan(3, true);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_realistic_sizes_n4() {
-    check_plan(4, true);
-}
-
-/// Same one-chunk safety half over full-`u64` sizes. Kept `kani-extended` conservatively: it took
-/// 24 s locally but 68 s on the CI Linux runner (docs/proofs/tcb-axioms.md §3.1). Splitting it per
-/// `(status, pin)` or per evictable/protected chunk, or switching to MiniSat or Kissat, did not
-/// bring a single harness below 17 s locally (one SAT call dominates).
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n1() {
-    check_plan_safety(&k4_case(1, false));
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n2() {
-    check_plan(2, false);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n3() {
-    check_plan(3, false);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n4() {
-    check_plan(4, false);
+    check_plan_safety(&k4_case(1));
 }
 
 // K4 slice level: the real `plan_refs` core that `RingEvictionPlanner::plan` calls, run on a
@@ -1737,8 +1550,9 @@ fn k4_slice_plan_n2_pinned_pinned() {
     );
 }
 
-/// Full-`u64` sizes, one chunk: the slice core replaces the `Vec`/`String` path of
-/// `k4_ring_eviction_plan_extreme_u64_n1` and proves the full contract, not only safety.
+/// Full-`u64` sizes, one chunk: the full contract, not only safety. Arbitrary chunk counts and
+/// the full `u64`/`u128` domain are proved unboundedly by `arb_verified::ring` (Verus); this
+/// harness stays as a lightweight CBMC cross-check of that kernel (X1 seam).
 #[kani::proof]
 #[kani::unwind(2)]
 #[kani::stub(alloc::slice::stable_sort, stable_sort_stub)]
@@ -1750,20 +1564,6 @@ fn k4_slice_plan_extreme_u64_n1() {
         "full-u64 chunk evicted"
     );
     k4_cover_pin_blocks(plan);
-}
-
-/// Full-`u64` sizes, two chunks. Kept `kani-extended`: 18 s locally, too little margin for the
-/// ~2.8x slower CI runner.
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(3),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_slice_plan_extreme_u64_n2() {
-    let chunks = [any_chunk(0, None, false), any_chunk(1, None, false)];
-    let plan = k4_slice_case(&chunks, false);
-    k4_cover_order(&chunks, plan);
 }
 
 // ---------------------------------------------------------------- K5
