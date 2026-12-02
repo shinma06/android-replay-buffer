@@ -143,13 +143,17 @@ def production_sources():
 LITERAL = re.compile(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)'")
 
 
-# Same literals, but raw strings and escaped newlines may span lines (RS-7 matches whole files).
-LITERAL_ML = re.compile(r'r(#*)(?s:".*?")\1|"(?:[^"\\]|(?s:\\.))*"' + r"|'(?:[^'\\]|\\.)'")
+# RS-7 reads whole files, so comments and literals are recognised in one left-to-right pass
+# (a `//` inside "https://..." is not a comment, a quote inside a comment is not a string; raw
+# strings and escaped newlines may span lines). Their text goes, their newlines stay.
+COMMENT_OR_LITERAL = re.compile(
+    r'//[^\n]*|/\*(?s:.*?)\*/|r(#*)(?s:".*?")\1|"(?:[^"\\]|(?s:\\.))*"' + r"|'(?:[^'\\]|\\.)'")
 
 
-def blank_literals(src: str) -> str:
-    """Removes every literal's text but keeps its newlines, so line numbers stay put."""
-    return LITERAL_ML.sub(lambda m: "\n" * m.group().count("\n"), src)
+def rs7_text(raw: str) -> str:
+    """Production view for RS-7: no comments, no literal text, no `#[cfg(test)]`/`#[cfg(kani)]` items."""
+    blanked = COMMENT_OR_LITERAL.sub(lambda m: "\n" * m.group().count("\n"), raw)
+    return join_cfg_predicates(strip_test_items(blanked))
 
 
 def grep(src: str, pattern: re.Pattern[str]):
@@ -204,7 +208,7 @@ def delegates_to_kernel(src: str, kernel: str) -> bool:
     An import, a re-export, a type or a string alone does not count: the decision must actually
     run in the kernel.
     """
-    code = blank_literals(src)
+    code = src
     call = r"\s*(?:::\s*<[^>]*>\s*)?\("
     if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
         return True
@@ -215,14 +219,14 @@ def delegates_to_kernel(src: str, kernel: str) -> bool:
 
 
 def rs7_violations(rel: str, src: str) -> list[str]:
-    """RS-7 for one delegated wrapper; `src` is its production view (`production_text`)."""
+    """RS-7 for one delegated wrapper; `src` is its production view (`rs7_text`)."""
     kernel, forbidden = S2C_WRAPPERS[rel]
     out: list[str] = []
     if not delegates_to_kernel(src, kernel):
         out.append(f"{rel} no longer calls a function of `arb_verified::{kernel}` in production code; "
                    "the verified kernel must make this decision (S2C=0)")
-    # Whole-source match (strings blanked), so line breaks inside the expression do not hide it.
-    code = blank_literals(src)
+    # Whole-source match, so line breaks inside the expression do not hide it.
+    code = src
     for pattern in forbidden:
         for m in re.finditer(pattern, code):
             n = code.count("\n", 0, m.start()) + 1
@@ -237,7 +241,7 @@ def rs7_wrappers() -> None:
         if not path.is_file():
             fail("RS-7", f"{rel} is missing; update S2C_WRAPPERS if the wrapper moved")
             continue
-        for msg in rs7_violations(rel, production_text(path.read_text(encoding="utf-8"))):
+        for msg in rs7_violations(rel, rs7_text(path.read_text(encoding="utf-8"))):
             fail("RS-7", msg)
 
 
@@ -246,7 +250,7 @@ def self_test() -> int:
     problems: list[str] = []
 
     def expect(label: str, rel: str, raw: str, violations: bool) -> None:
-        got = rs7_violations(rel, production_text(raw))
+        got = rs7_violations(rel, rs7_text(raw))
         if bool(got) != violations:
             problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
 
@@ -263,6 +267,7 @@ def self_test() -> int:
             "grouped crate import": f"use arb_verified::{{{k}, other}};\nfn f() {{ {k}::go(); }}\n",
             "function import": f"use arb_verified::{k}::{{Type, go}};\nfn f() {{ go(1); }}\n",
             "full path": f"fn f() {{ arb_verified::{k}::go(1); }}\n",
+            "call after a URL literal": f'use arb_verified::{k} as kernel;\nconst U: &str = "https://example.test";\nfn f() {{ kernel::go(); }}\nconst V: &str = "x";\n',
         }
         for label, raw in clean.items():
             expect(f"{rel}: delegating wrapper ({label}) is clean", rel, raw, False)
@@ -278,6 +283,7 @@ def self_test() -> int:
             "call only under cfg(test)": f"#[cfg(test)]\nmod tests {{ fn t() {{ arb_verified::{k}::go(1); }} }}\n",
             "kernel function only re-exported": f"pub use arb_verified::{k}::{{Type, go}};\nfn f() {{ local_copy(); }}\n",
             "call only in a multi-line raw string": f'const S: &str = r#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
+            "call only between URL literals": f'const U: &str = "https://example.test";\nconst S: &str = "a // b arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
             "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
         }
         for label, raw in bad.items():
@@ -290,6 +296,8 @@ def self_test() -> int:
                        f"{base}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
                 expect(f"{rel}: `{tag}` in a comment", rel, f"{base}/* {literal} */\n", False)
                 expect(f"{rel}: `{tag}` in a string", rel, f'{base}const S: &str = "{literal}";\n', False)
+                expect(f"{rel}: `{tag}` between URL literals", rel,
+                       f'{base}const U: &str = "https://example.test";\nfn g() {{ let _ = {literal}; }}\nconst V: &str = "x";\n', True)
                 expect(f"{rel}: `{tag}` in a multi-line raw string", rel,
                        f'{base}const S: &str = r#"\n" {literal}\n"#;\n', False)
     # The real wrappers pass today, fail once the delegated arithmetic comes back, and fail once
@@ -305,8 +313,8 @@ def self_test() -> int:
             for literal in snippets[pattern]:
                 expect(f"{rel}: real wrapper + injected `{literal.replace(chr(10), '⏎')}`", rel,
                        raw + f"\nfn injected() {{ let _ = {literal}; }}\n", True)
-        prod = production_text(raw)
-        modules, functions = kernel_bindings(blank_literals(prod), k)
+        prod = rs7_text(raw)
+        modules, functions = kernel_bindings(prod, k)
         names = sorted(modules | functions)
         stripped = prod
         for name in names:
