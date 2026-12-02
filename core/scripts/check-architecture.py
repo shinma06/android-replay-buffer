@@ -143,23 +143,87 @@ def production_sources():
 LITERAL = re.compile(r'r(#*)".*?"\1|"(?:[^"\\]|\\.)*"' + r"|'(?:[^'\\]|\\.)'")
 
 
-# RS-7 reads whole files, so comments and literals are recognised in one left-to-right pass
-# (a `//` inside "https://..." is not a comment, a quote inside a comment is not a string; raw
-# strings and escaped newlines may span lines). Their text goes, their newlines stay.
-COMMENT_OR_LITERAL = re.compile(
-    r'//[^\n]*|/\*(?s:.*?)\*/|r(#*)(?s:".*?")\1|"(?:[^"\\]|(?s:\\.))*"' + r"|'(?:[^'\\]|\\.)'")
+# RS-7 reads whole files, so comments and literals are recognised together in one left-to-right
+# scan (a `//` inside "https://..." is not a comment, a quote inside a comment is not a string;
+# block comments nest; raw strings and escaped newlines may span lines).
+LITERAL_AT = re.compile(r'r(#*)(?s:".*?")\1|"(?:[^"\\]|(?s:\\.))*"' + r"|'(?:[^'\\]|\\.)'")
+
+
+def blank_comments_and_literals(src: str) -> str:
+    """Removes comments and literal text, keeping every newline so line numbers stay put."""
+    out: list[str] = []
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            end = src.find("\n", i)
+            i = n if end < 0 else end
+        elif src.startswith("/*", i):
+            depth, j = 0, i
+            while j < n:
+                if src.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif src.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                    if depth == 0:
+                        break
+                else:
+                    j += 1
+            out.append("\n" * src.count("\n", i, j))
+            i = j
+        else:
+            raw_prefix = c != "r" or i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_") or src[i - 1] == "b"
+            m = LITERAL_AT.match(src, i) if c in "\"'r" and raw_prefix else None
+            if m:
+                out.append("\n" * m.group().count("\n"))
+                i = m.end()
+            else:
+                out.append(c)
+                i += 1
+    return "".join(out)
 
 
 def rs7_text(raw: str) -> str:
     """Production view for RS-7: no comments, no literal text, no `#[cfg(test)]`/`#[cfg(kani)]` items."""
-    blanked = COMMENT_OR_LITERAL.sub(lambda m: "\n" * m.group().count("\n"), raw)
-    return join_cfg_predicates(strip_test_items(blanked))
+    return join_cfg_predicates(strip_test_items(blank_comments_and_literals(raw)))
 
 
 def grep(src: str, pattern: re.Pattern[str]):
     for n, line in enumerate(src.split("\n"), 1):
         if pattern.search(LITERAL.sub("_", line)):
             yield n, line.strip()
+
+
+def split_top(text: str) -> list[str]:
+    """Splits on commas outside braces."""
+    parts, depth, start = [], 0, 0
+    for k, ch in enumerate(text):
+        depth += (ch == "{") - (ch == "}")
+        if ch == "," and depth == 0:
+            parts.append(text[start:k])
+            start = k + 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def flatten_use(tree: str, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], str]]:
+    """Flattens a `use` tree (`a::{b::{self as c, d}, e}`) to (full path, bound name) pairs."""
+    out: list[tuple[tuple[str, ...], str]] = []
+    for item in split_top(tree):
+        brace = item.find("{")
+        if brace >= 0 and item.endswith("}"):
+            head = tuple(p.strip() for p in item[:brace].split("::") if p.strip())
+            out += flatten_use(item[brace + 1:-1], prefix + head)
+            continue
+        leaf = re.fullmatch(r"([\w\s:]*?)(?:\s+as\s+(\w+))?", item)
+        if not leaf:
+            continue
+        parts = tuple(p.strip() for p in leaf.group(1).split("::") if p.strip())
+        if not parts:
+            continue
+        path = prefix + (parts[:-1] if parts[-1] == "self" else parts)
+        out.append((path, leaf.group(2) or path[-1]))
+    return out
 
 
 def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
@@ -170,35 +234,14 @@ def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
     """
     modules: set[str] = set()
     functions: set[str] = set()
-    stmt = re.compile(r"\buse\s+arb_verified\s*::\s*([^;]*);")
-    for m in stmt.finditer(src):
-        rest = m.group(1).strip()
-        if rest.startswith("{"):  # use arb_verified::{ring, select as s};
-            for item in re.split(r"\s*,\s*", rest.strip("{} \n")):
-                parts = re.fullmatch(r"(\w+)(?:\s+as\s+(\w+))?", item.strip())
-                if parts and parts.group(1) == kernel:
-                    modules.add(parts.group(2) or kernel)
-            continue
-        head = re.match(rf"{kernel}\b\s*(.*)", rest, re.S)
-        if not head:
-            continue
-        tail = head.group(1).strip()
-        alias = re.fullmatch(r"as\s+(\w+)", tail)
-        if not tail or alias:
-            modules.add(alias.group(1) if alias else kernel)
-            continue
-        if not tail.startswith("::"):
-            continue
-        tail = tail[2:].strip().strip("{} \n")
-        for item in filter(None, re.split(r"\s*,\s*", tail)):
-            parts = re.fullmatch(r"(\w+)(?:\s+as\s+(\w+))?", item.strip())
-            if not parts:
+    for m in re.finditer(r"\buse\s+(arb_verified\s*::[^;]*);", src):
+        for path, bound in flatten_use(m.group(1)):
+            if path[:2] != ("arb_verified", kernel):
                 continue
-            name, alias_name = parts.group(1), parts.group(2)
-            if name == "self":
-                modules.add(alias_name or kernel)
-            elif name[:1].islower():
-                functions.add(alias_name or name)
+            if len(path) == 2:
+                modules.add(bound)
+            elif len(path) == 3 and path[2][:1].islower():
+                functions.add(bound)
     return modules, functions
 
 
@@ -208,7 +251,7 @@ def delegates_to_kernel(src: str, kernel: str) -> bool:
     An import, a re-export, a type or a string alone does not count: the decision must actually
     run in the kernel.
     """
-    code = src
+    code = re.sub(r"\bfn\s+\w+", "fn", src)  # a declaration is not a call
     call = r"\s*(?:::\s*<[^>]*>\s*)?\("
     if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
         return True
@@ -267,6 +310,8 @@ def self_test() -> int:
             "grouped crate import": f"use arb_verified::{{{k}, other}};\nfn f() {{ {k}::go(); }}\n",
             "function import": f"use arb_verified::{k}::{{Type, go}};\nfn f() {{ go(1); }}\n",
             "full path": f"fn f() {{ arb_verified::{k}::go(1); }}\n",
+            "nested use group": f"use arb_verified::{{{k}::{{self as kernel, Type}}, other}};\nfn f() {{ kernel::go(); }}\n",
+            "nested block comment around code": f"/* a /* b */ c */\nuse arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\n",
             "call after a URL literal": f'use arb_verified::{k} as kernel;\nconst U: &str = "https://example.test";\nfn f() {{ kernel::go(); }}\nconst V: &str = "x";\n',
         }
         for label, raw in clean.items():
@@ -284,6 +329,8 @@ def self_test() -> int:
             "kernel function only re-exported": f"pub use arb_verified::{k}::{{Type, go}};\nfn f() {{ local_copy(); }}\n",
             "call only in a multi-line raw string": f'const S: &str = r#"\n"\narb_verified::{k}::go(1)\n"#;\nfn f() {{ local_copy(); }}\n',
             "call only between URL literals": f'const U: &str = "https://example.test";\nconst S: &str = "a // b arb_verified::{k}::go(1)";\nfn f() {{ local_copy(); }}\n',
+            "call only in a nested block comment": f"/* a /* b */ arb_verified::{k}::go(1) */\nfn f() {{ local_copy(); }}\n",
+            "function imported, same-named fn declared": f"pub use arb_verified::{k}::go;\nimpl Local {{ pub fn go() {{}} }}\n",
             "other kernel called": "fn f() { arb_verified::other::go(1); }\n",
         }
         for label, raw in bad.items():
@@ -295,6 +342,7 @@ def self_test() -> int:
                 expect(f"{rel}: `{tag}` in cfg(test)", rel,
                        f"{base}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
                 expect(f"{rel}: `{tag}` in a comment", rel, f"{base}/* {literal} */\n", False)
+                expect(f"{rel}: `{tag}` in a nested block comment", rel, f"{base}/* a /* b */ {literal} */\n", False)
                 expect(f"{rel}: `{tag}` in a string", rel, f'{base}const S: &str = "{literal}";\n', False)
                 expect(f"{rel}: `{tag}` between URL literals", rel,
                        f'{base}const U: &str = "https://example.test";\nfn g() {{ let _ = {literal}; }}\nconst V: &str = "x";\n', True)
