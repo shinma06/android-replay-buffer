@@ -96,9 +96,9 @@ class ArchitectureKonsistTest {
         assertNone("KON-4 (branching)", main().filter { it.name !in branchAllowed && branch.containsMatchIn(it.code()) }.map { it.rel() })
     }
 
-    /** KON-5: `client-core` is IDE/UI-free and the legacy v1 migrator stays one deletable file. */
+    /** KON-5: `client-core` is IDE/UI-free and legacy IDE settings migration stays retired. */
     @Test
-    fun kon5ClientCorePurityAndLegacyMigratorIsolation() {
+    fun kon5ClientCorePurityAndNoLegacySettingsMigration() {
         val clientCore = main().filter { it.rel().startsWith("client-core/") }
         assertTrue(clientCore.isNotEmpty())
         val impure = listOf("com.intellij", "org.jetbrains.jewel", "androidx.compose", "javax.swing")
@@ -109,9 +109,9 @@ class ArchitectureKonsistTest {
         val legacyUsers = scope.files
             .filter { it.name != "ArchitectureKonsistTest" }
             .filter { Regex("""\b(LegacyV1SettingsMigrator|ReplaySettingsStore)\b""").containsMatchIn(it.code()) }
-            .map { it.name }
+            .map { it.rel() }
             .toSet()
-        assertEquals(setOf("LegacyV1SettingsMigrator", "ArbStartupActivity", "LegacyV1SettingsMigratorTest"), legacyUsers)
+        assertEquals(emptySet(), legacyUsers)
     }
 
     /**

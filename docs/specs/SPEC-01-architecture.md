@@ -30,7 +30,7 @@ Android Replay Buffer（ARB）は Android Studio、CLI、MCP、トレイから�
 - **RS-1〜3** は純粋コアの依存、ストレージ・ADB・メディア間の横依存、CLI／トレイのエンジン依存を検査する。OS 分岐は OS 層・コーデック・ネイティブトレイ境界に限定。unsafe の許容範囲をクレート別に固定する。
 - **RS-4〜5** は直接の `fs::rename` を OS 層に限定し、ライブラリ本番の `unwrap`／`expect` と RPC の呼び出し先を検査する。同義名を含む全 46 RPC に少なくとも一つのクライアント経路が必要で、GC と forget は GUI・CLI の各入口で必要。人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの一覧・再試行・出力先変更・破棄）は MCP の実装から呼ばない（人間とエージェントの非干渉、[SPEC-06](SPEC-06-mcp-cli-contracts.md)）。基準版の RS-5 の名前抽出は英小文字と `_` に限られ、報告値は 45。数字を含む `export.share_mp4` はディスパッチと CLI／MCP 呼び出しも照合する。[全 RPC 一覧](SPEC-03-protocol-media.md)
 - **KON-1〜3** は UI のファイル書込み・プロセス起動・DB 操作、アクションの更新や Compose 本文のブロッキング操作、本番の Swing ウィジェット／UI DSL を制限する。IDE の子プロセス所有はアプリケーションサービスとプロセスマネージャーに集約する。
-- **KON-4〜7** は OS 判定を `HostOs` に集約し、client-core を IDE/UI 非依存に保つ。旧設定移行の呼び出し元を限定し、音声ラベルと構造化操作結果の解釈を共有ポリシーに委ねる。[Rust 構造ガード](../../core/scripts/check-architecture.py)・[Kotlin 構造ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ArchitectureKonsistTest.kt)
+- **KON-4〜7** は OS 判定を `HostOs` に集約し、client-core を IDE/UI 非依存に保つ。旧設定移行器・旧設定ストアへの参照を禁止し、音声ラベルと構造化操作結果の解釈を共有ポリシーに委ねる。[Rust 構造ガード](../../core/scripts/check-architecture.py)・[Kotlin 構造ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ArchitectureKonsistTest.kt)
 
 同じ RPC を使う入口は、同じ引数に対して同じ結果を解釈する。Studio の選択範囲書き出しはカタログに残す `export.trim`、CLI／MCP の単独動画は `export.share_mp4` を選ぶ。公開・カタログ登録の所有者はいずれも `arbd`。[責務所有権と変更影響](README.md)
 
@@ -56,7 +56,9 @@ Linux x86_64、macOS arm64、Windows x86_64 で保存結果と元データ保護
 
 チェックポイントは専用の非公開リモートにだけ同期する。録画・logcat・生の診断・認証情報を成果物や公開リポジトリへ含めてはならない。
 
-[移行方針] 現行の IDE は旧設定を一度だけ読み込む。正式版 v1.0.0 への昇格時に移行器と起動時呼び出しを撤去する方針。設定移行器の撤去後も旧保存形式 schema 3/4 の閲覧は REQ-07 の対象である。[移行器](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ide/LegacyV1SettingsMigrator.kt)・[保存物の互換](SPEC-02-time-selection-bundle.md)
+CLI ランチャーは、稼働中の `arbd` と同梱版の SHA-256 が一致すればそのまま使う。版の比較では、初回正式版より前に配布した `early` の `2.0.0-dev` 系列を、1.0.0 以降の版（`1.0.0-rc.1` などのプレリリースを含む）より古いものとして扱う。それ以外は通常の SemVer 優先順位に従い、稼働中の正式版を古い版に置き換えない。
+
+1.0.0 で旧 IDE 設定の自動移行を終了した。v0.2.0 から直接更新する場合、以前の設定は必要に応じて設定画面で指定する。保存済みの schema 3/4 バンドルは REQ-07 に従って引き続き読み取り専用で開ける。[保存物の互換](SPEC-02-time-selection-bundle.md)
 
 ## 仕様 vs バグ
 

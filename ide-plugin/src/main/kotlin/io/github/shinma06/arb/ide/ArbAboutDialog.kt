@@ -177,7 +177,7 @@ class ArbAboutAction : DumbAwareAction() {
 
     override fun actionPerformed(e: AnActionEvent) {
         val pluginVersion = (javaClass.classLoader as? PluginAwareClassLoader)?.pluginDescriptor?.version
-            ?: "2.0.0-SNAPSHOT"
+            ?: "1.0.0-SNAPSHOT"
         val service = ArbdDaemonService.getInstance()
         val info = ArbAboutInfo.fromDaemonService(
             pluginVersion = pluginVersion,

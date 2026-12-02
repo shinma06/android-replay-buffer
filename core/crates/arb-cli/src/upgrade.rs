@@ -9,6 +9,11 @@ use sha2::{Digest, Sha256};
 
 use crate::{CliError, RpcClient, auto_start_timeout, rpc, wait_for_daemon};
 
+fn is_retired_early(version: &Version) -> bool {
+    (version.major, version.minor, version.patch) == (2, 0, 0)
+        && version.pre.as_str().starts_with("dev")
+}
+
 fn should_replace(
     build_id: Option<&str>,
     daemon_version: &str,
@@ -19,7 +24,7 @@ fn should_replace(
     if fingerprint.is_some_and(|(_, sha)| sha.eq_ignore_ascii_case(local_sha)) {
         return false;
     }
-    // Older v2 builds used size and timestamp. Only a strictly newer version
+    // Older builds used size and timestamp. Only a strictly newer version
     // justifies replacement when the running binary has no content digest.
     let running_version = fingerprint.map_or(daemon_version, |(ver, _)| ver);
     let (Ok(local), Ok(old)) = (
@@ -28,6 +33,10 @@ fn should_replace(
     ) else {
         return false;
     };
+    // The early channel used 2.0.0-dev before the first 1.0.0 release.
+    if is_retired_early(&old) && local.major >= 1 && !is_retired_early(&local) {
+        return true;
+    }
     match local.cmp_precedence(&old) {
         std::cmp::Ordering::Equal => fingerprint.is_some_and(|(_, sha)| !sha.is_empty()),
         order => order.is_gt(),
@@ -153,6 +162,20 @@ mod tests {
     #[test]
     fn launcher_upgrade_uses_semver_precedence_and_binary_identity() {
         for (old, new, expected) in [
+            ("2.0.0-dev", "1.0.0", true),
+            ("2.0.0-dev.6621fe2", "1.0.0", true),
+            ("2.0.0-dev", "1.0.0-rc.1", true),
+            ("2.0.0-dev", "1.1.0-dev", true),
+            ("2.0.0-dev", "1.2.0", true),
+            ("2.0.0-dev", "0.9.0", false),
+            ("2.0.0-dev.10", "2.0.0-dev.2", false),
+            ("2.0.0", "1.0.0", false),
+            ("2.0.0-rc.1", "1.0.0", false),
+            ("2.0.1-dev", "1.0.0", false),
+            ("2.1.0-dev", "1.0.0", false),
+            ("1.0.0", "1.0.0", true),
+            ("1.1.0", "1.0.0", false),
+            ("1.0.0", "1.0.0-rc.1", false),
             ("2.0.0-rc.2", "2.0.0-rc.10+build", true),
             ("2.0.0-rc.10", "2.0.0-rc.2", false),
             ("2.0.0-alpha.1", "2.0.0-rc.1", true),

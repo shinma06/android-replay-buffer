@@ -106,7 +106,7 @@ Miri の隔離環境ではファイルシステムと mmap を使えないため
 | KON-2 | 具象アクションは `ActionUpdateThread.BGT`、`*Content.kt` と `update` は RPC・プロセス・ブロッキング待ちを参照しない、子プロセス所有は `ArbdDaemonService`（アプリケーションレベル）と `ArbdProcessManager` のみ | 同上 |
 | KON-3 | Swing ウィジェット（`JButton` など）と Swing UI DSL を本番コードで使わない | 同上 |
 | KON-4 | OS 検出は `HostOs.kt` のみ、`HostOs.*` 分岐は `HostOs`/`ArbPaths`/`LocalIpcTransport`/`Win32NamedPipes` のみ | 同上 |
-| KON-5 | `client-core` は IntelliJ/Jewel/Compose/Swing を import しない、`LegacyV1SettingsMigrator` の参照は `ArbStartupActivity` と自身のテストのみ | 同上 |
+| KON-5 | `client-core` は IntelliJ/Jewel/Compose/Swing を import しない。プラグインと client-core の本番・テストコードで、旧設定移行器・旧設定ストアを参照するファイルは 0 件 | 同上 |
 | KON-6 | 音声の「非対応」表示（`音声キャプチャ非対応` / `音声: 非対応`）を書けるのは `AudioPolicyTable` だけ。`AudioPolicyTable.classOf` は `else` のない網羅 `when`（PDD G8-7） | 同上 |
 | RS-1 | `arb-core` の通常依存 ⊆ {serde, serde_json, thiserror}、`arb-cli`/`arb-tray` はエンジン crate に依存しない、`arb-storage`/`arb-media`/`arb-adb` 間の横依存なし、`arb-core` 本番コードに FS・ネット・プロセス・スレッド・時計・OS cfg なし | `core/scripts/check-architecture.py` |
 | RS-2 | OS `cfg` は `arb-os`、`arb-media/src/codec/`、`arb-tray/src/native_tray.rs` のみ | 同上 |
