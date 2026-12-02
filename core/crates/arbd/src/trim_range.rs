@@ -1,8 +1,13 @@
 //! Resolve wire bounds once on the exact media timeline used by the trimmer.
+//!
+//! The closed device-time window of a real-time trim is derived by the Verus-verified kernel
+//! `arb_verified::select::realtime_closed_window` (T1/T2 of
+//! `docs/pdd/INTENT-002-time-selection-and-window-identity.md`).
 use crate::error::DaemonError;
 use arb_core::bundle::FrameRecord;
 use arb_core::selection::WindowSpec;
 use arb_media::mp4::Mp4VideoTrack;
+use arb_verified::select::{ClosedWindowError, realtime_closed_window};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TrimRange {
@@ -13,7 +18,20 @@ pub(super) struct TrimRange {
     pub reaches_end: bool,
     pub realtime: bool,
     pub head_offset: i64,
-    tail_offset: i64,
+    /// Media-timeline start of the first selected frame.
+    pts_first: u64,
+    /// Media-timeline start of the last selected frame.
+    pts_last: u64,
+}
+
+fn closed_window_error(error: ClosedWindowError) -> DaemonError {
+    DaemonError::InvalidParams(
+        match error {
+            ClosedWindowError::EmptyRange => "選択区間が動画の範囲外です",
+            ClosedWindowError::Overflow => "選択区間の時刻が表現できる範囲を超えています",
+        }
+        .into(),
+    )
 }
 
 pub(super) fn time_pair(
@@ -60,6 +78,15 @@ impl TrimRange {
                 pts.get(last + 1).copied().unwrap_or(duration),
             )
         };
+        // Offsets of the selection from its first and last frames: the closed-window arithmetic
+        // of the kernel with both frame times at zero. A negative offset means the selection does
+        // not lie on those frames.
+        let (head_offset, tail_offset) =
+            realtime_closed_window(0, 0, pts[first], pts[last], start, end)
+                .map_err(|_| invalid())?;
+        if head_offset < 0 || tail_offset < 0 {
+            return Err(invalid());
+        }
         Ok(Self {
             first: u64::try_from(first).map_err(|_| invalid())?,
             last: u64::try_from(last).map_err(|_| invalid())?,
@@ -67,8 +94,9 @@ impl TrimRange {
             end,
             reaches_end: end == duration,
             realtime: times.is_some(),
-            head_offset: i64::try_from(start - pts[first]).map_err(|_| invalid())?,
-            tail_offset: i64::try_from(end - pts[last] - 1).map_err(|_| invalid())?,
+            head_offset,
+            pts_first: pts[first],
+            pts_last: pts[last],
         })
     }
 
@@ -103,15 +131,30 @@ impl TrimRange {
         if !self.realtime {
             return Ok(window);
         }
-        // SelectionPolicy uses closed integer intervals. OUT - 1 is the last selected ns.
+        // SelectionPolicy uses closed integer intervals: OUT - 1 is the last selected ns. The
+        // kernel derives both endpoints on each clock axis and reports an endpoint outside `i64`
+        // as an error; it is never clamped.
+        let closed = |first_frame_ns: i64, last_frame_ns: i64| {
+            realtime_closed_window(
+                first_frame_ns,
+                last_frame_ns,
+                self.pts_first,
+                self.pts_last,
+                self.start,
+                self.end,
+            )
+            .map_err(closed_window_error)
+        };
+        let (start_boottime_ns, end_boottime_ns) =
+            closed(window.start_boottime_ns(), window.end_boottime_ns())?;
+        let (ingest_start_cont_ns, ingest_end_cont_ns) =
+            closed(window.ingest_start_cont_ns(), window.ingest_end_cont_ns())?;
         Ok(WindowSpec::RealElapsed {
             boot_id: window.boot_id().to_owned(),
-            start_boottime_ns: window.start_boottime_ns().saturating_add(self.head_offset),
-            end_boottime_ns: window.end_boottime_ns().saturating_add(self.tail_offset),
-            ingest_start_cont_ns: window
-                .ingest_start_cont_ns()
-                .saturating_add(self.head_offset),
-            ingest_end_cont_ns: window.ingest_end_cont_ns().saturating_add(self.tail_offset),
+            start_boottime_ns,
+            end_boottime_ns,
+            ingest_start_cont_ns,
+            ingest_end_cont_ns,
         })
     }
 
@@ -259,5 +302,117 @@ fn sample_path(
         x: a.x + (b.x - a.x) * f,
         y: a.y + (b.y - a.y) * f,
         t_offset_ns: time,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrimRange;
+    use crate::error::DaemonError;
+    use arb_core::bundle::FrameRecord;
+    use arb_core::selection::WindowSpec;
+    use arb_core::time::{TimeAlignment, TimestampSemantics};
+
+    fn frame(frame_index: u64, boottime_ns: i64, pc_ingest_cont_ns: i64) -> FrameRecord {
+        FrameRecord {
+            frame_index,
+            boot_id: "boot-1".into(),
+            pts_device_mono_ns: boottime_ns,
+            pc_ingest_cont_ns,
+            alignment: TimeAlignment::Anchored {
+                boot_id: "boot-1".into(),
+                boottime_ns,
+                half_width_ns: 0,
+                semantics: TimestampSemantics::VideoEncoderInputEstimate,
+            },
+            is_keyframe: frame_index == 0,
+            gop_id: 0,
+            mp4_sample_offset: 0,
+            mp4_sample_size: 1,
+        }
+    }
+
+    /// Real-time selection `[5, 15)` whose first and last frames start at media time 0 and 10.
+    fn realtime_range() -> TrimRange {
+        TrimRange {
+            first: 0,
+            last: 1,
+            start: 5,
+            end: 15,
+            reaches_end: false,
+            realtime: true,
+            head_offset: 5,
+            pts_first: 0,
+            pts_last: 10,
+        }
+    }
+
+    fn bounds(window: &WindowSpec) -> [i64; 4] {
+        [
+            window.start_boottime_ns(),
+            window.end_boottime_ns(),
+            window.ingest_start_cont_ns(),
+            window.ingest_end_cont_ns(),
+        ]
+    }
+
+    #[test]
+    fn realtime_window_is_closed_and_ends_one_nanosecond_before_out() {
+        let window = realtime_range()
+            .window(&[frame(0, 100, 1_000), frame(1, 110, 1_010)])
+            .expect("the window fits i64");
+        assert!(
+            matches!(window, WindowSpec::RealElapsed { .. }),
+            "a real-time trim selects by time"
+        );
+        assert_eq!(
+            bounds(&window),
+            [105, 114, 1_005, 1_014],
+            "[IN, OUT) = [5, 15) is the closed window [first + 5, last + 4] on both axes"
+        );
+    }
+
+    #[test]
+    fn realtime_window_overflow_is_an_error_not_a_clamped_endpoint() {
+        // OUT - 1 lies 4 ns after the last frame, so `i64::MAX - 4` is the last frame time that
+        // still has a window.
+        let at_limit = realtime_range()
+            .window(&[frame(0, 100, 1_000), frame(1, i64::MAX - 4, 1_010)])
+            .expect("an endpoint exactly at i64::MAX is representable");
+        assert_eq!(
+            at_limit.end_boottime_ns(),
+            i64::MAX,
+            "the endpoint is exact at the limit"
+        );
+
+        for (axis, first, last) in [
+            (
+                "device start",
+                frame(0, i64::MAX - 4, 1_000),
+                frame(1, 110, 1_010),
+            ),
+            (
+                "device end",
+                frame(0, 100, 1_000),
+                frame(1, i64::MAX - 3, 1_010),
+            ),
+            (
+                "ingest start",
+                frame(0, 100, i64::MAX - 4),
+                frame(1, 110, 1_010),
+            ),
+            (
+                "ingest end",
+                frame(0, 100, 1_000),
+                frame(1, 110, i64::MAX - 3),
+            ),
+        ] {
+            let error = realtime_range().window(&[first, last]).expect_err(axis);
+            assert!(
+                matches!(error, DaemonError::InvalidParams(_)),
+                "{axis}: {error}"
+            );
+            assert_eq!(error.rpc_code(), -32_602, "{axis} overflow RPC code");
+        }
     }
 }

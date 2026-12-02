@@ -1,0 +1,356 @@
+{
+  "schema": 1,
+  "kernel": "select",
+  "mutants": [
+    {
+      "id": "select-m1-01-anchored-overlap-strict",
+      "file": "select.rs",
+      "find": "if center - half <= i128::from(w_hi) && center + half >= i128::from(w_lo) {",
+      "replace": "if center - half < i128::from(w_hi) && center + half > i128::from(w_lo) {",
+      "why": "M1-1 (C1)。Anchored の重なり判定を両端とも狭義にする。区間が窓の端にちょうど接する記録が OutOfRange になり、点集合で定義した `spec_meets` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-02-half-width-ignored",
+      "file": "select.rs",
+      "find": "let half = i128::from(half_width_ns);",
+      "replace": "let half: i128 = 0;",
+      "why": "M1-2 (C1)。half_width_ns を無視して中心だけで判定する。不確かさ区間が窓に届く記録を取りこぼし、`spec_classify_alignment` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-03-bounded-and-to-or",
+      "file": "select.rs",
+      "find": "if lo >= w_lo && hi <= w_hi {",
+      "replace": "if lo >= w_lo || hi <= w_hi {",
+      "why": "M1-3 (C1/C4)。Bounded の包含判定を && から || にする。片側だけ窓に入る区間が InRange になり、`spec_within` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-04-centre-override-strict",
+      "file": "select.rs",
+      "find": "let centre_inside = w_lo <= boottime_ns && boottime_ns <= w_hi;",
+      "replace": "let centre_inside = w_lo <= boottime_ns && boottime_ns < w_hi;",
+      "why": "M1-4 (C2)。RealElapsed の中心判定の上端を狭義にする。トリガー時刻ちょうどの事象が保存から落ち、`spec_classify_record` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-05-frame-out-exclusive",
+      "file": "select.rs",
+      "find": "let index_inside = in_idx <= index && index <= out_idx;",
+      "replace": "let index_inside = in_idx <= index && index < out_idx;",
+      "why": "M1-5 (C2)。FrameRange の OUT フレームを含めない。トリムの最終フレームが欠け、番号だけで決まる仕様との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-06-main-before-prior",
+      "file": "select.rs",
+      "find": "    let (after_prior, decisions) = run_pass(prior, Source::Prior, w, policy, start, Vec::new());\n    let (end, decisions) = run_pass(main, Source::Main, w, policy, after_prior, decisions);\n",
+      "replace": "    let (after_prior, decisions) = run_pass(main, Source::Main, w, policy, start, Vec::new());\n    let (end, decisions) = run_pass(prior, Source::Prior, w, policy, after_prior, decisions);\n",
+      "why": "M1-6 (P3/P5)。既存サイドカーより先に main を処理する。新しい不確実な記録が上限を先に使い、`spec_items` が定める「サイドカーが先」の順序との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-07-excluded-not-counted",
+      "file": "select.rs",
+      "find": "            Decision::Excluded => {\n                st.excluded = st.excluded.saturating_add(1);\n            },",
+      "replace": "            Decision::Excluded => {},",
+      "why": "M1-7 (P1/P4)。除外した記録(窓の外、または取り込み時刻が近傍の外)を数えない。保存則 main + quarantine + truncated + excluded = 入力件数 が崩れ、逐次遷移の事後条件で落ちる。"
+    },
+    {
+      "id": "select-m1-08-record-cap-off-by-one",
+      "file": "select.rs",
+      "find": "kept_records < policy.max_records && rec_bytes",
+      "replace": "kept_records <= policy.max_records && rec_bytes",
+      "why": "M1-8 (P5)。件数上限の比較を 1 つずらす。上限より 1 件多く隔離でき、`spec_fits` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-09-save-window-off-by-one",
+      "file": "select.rs",
+      "find": "        None => (i64::MIN, end_ns),",
+      "replace": "        None => (i64::MIN + 1, end_ns),",
+      "why": "M1-9 (W1)。開始が i64::MIN を下回るときの保持値を 1 ns ずらす。`spec_save_window_start` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-10-closed-window-keeps-out",
+      "file": "select.rs",
+      "find": "let end = i128::from(last_frame_ns) + i128::from(out_ns) - 1 - i128::from(pts_last_ns);",
+      "replace": "let end = i128::from(last_frame_ns) + i128::from(out_ns) - i128::from(pts_last_ns);",
+      "why": "M1-10 (T1)。OUT の `- 1` を落とす。半開区間 [IN, OUT) の外にある OUT 自身の 1 ns が閉区間に入り、`spec_realtime_closed_window` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-11-drain-heartbeat-strict",
+      "file": "select.rs",
+      "find": "Some(heartbeat_ns) => heartbeat_ns >= trigger_boottime_ns,",
+      "replace": "Some(heartbeat_ns) => heartbeat_ns > trigger_boottime_ns,",
+      "why": "M1-11 (W3)。ハートビートの到達判定を狭義にする。トリガー時刻ちょうどに到達した排出が完了扱いにならず、`spec_drained` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-12-anchored-upper-bound-strict",
+      "file": "select.rs",
+      "find": "if center - half <= i128::from(w_hi) && center + half >= i128::from(w_lo) {",
+      "replace": "if center - half < i128::from(w_hi) && center + half >= i128::from(w_lo) {",
+      "why": "C1。Anchored の判定を窓の終端側だけ狭義にする。M1-1 を片側ずつに分けたもの。"
+    },
+    {
+      "id": "select-m1-13-anchored-lower-bound-strict",
+      "file": "select.rs",
+      "find": "if center - half <= i128::from(w_hi) && center + half >= i128::from(w_lo) {",
+      "replace": "if center - half <= i128::from(w_hi) && center + half > i128::from(w_lo) {",
+      "why": "C1。Anchored の判定を窓の始端側だけ狭義にする。M1-1 を片側ずつに分けたもの。"
+    },
+    {
+      "id": "select-m1-14-bounded-touching-is-out",
+      "file": "select.rs",
+      "find": "} else if hi < w_lo || lo > w_hi {",
+      "replace": "} else if hi <= w_lo || lo > w_hi {",
+      "why": "C1/C4。窓の始端にちょうど接する Bounded を OutOfRange にする。部分重なりは UncertainPartial のはずで、`spec_meets` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-15-cross-boot-anchored-dropped",
+      "file": "select.rs",
+      "find": "            } else {\n                Mem::UncertainProximity\n            }\n        },\n        AlignMeta::Bounded { same_boot, lo_ns, hi_ns } => {\n            if same_boot {",
+      "replace": "            } else {\n                Mem::OutOfRange\n            }\n        },\n        AlignMeta::Bounded { same_boot, lo_ns, hi_ns } => {\n            if same_boot {",
+      "why": "C3。別ブートの Anchored を OutOfRange と確定して捨てる。別ブートは確定できず必ず UncertainProximity になる仕様で落ちる。"
+    },
+    {
+      "id": "select-m1-16-cross-boot-frame-dropped",
+      "file": "select.rs",
+      "find": "                        Mem::UncertainProximity\n                    } else if index_inside {",
+      "replace": "                        Mem::OutOfRange\n                    } else if index_inside {",
+      "why": "C3。FrameRange で別ブートのフレームを OutOfRange と確定する。`spec_classify_record` の番号経路で落ちる。"
+    },
+    {
+      "id": "select-m1-17-centre-override-lower-strict",
+      "file": "select.rs",
+      "find": "let centre_inside = w_lo <= boottime_ns && boottime_ns <= w_hi;",
+      "replace": "let centre_inside = w_lo < boottime_ns && boottime_ns <= w_hi;",
+      "why": "C2。RealElapsed の中心判定の下端を狭義にする。窓の開始時刻ちょうどの事象が落ちる。"
+    },
+    {
+      "id": "select-m1-18-frame-in-exclusive",
+      "file": "select.rs",
+      "find": "let index_inside = in_idx <= index && index <= out_idx;",
+      "replace": "let index_inside = in_idx < index && index <= out_idx;",
+      "why": "C2。FrameRange の IN フレームを含めない。トリムの先頭フレームが欠ける。"
+    },
+    {
+      "id": "select-m1-19-proximity-late-margin-dropped",
+      "file": "select.rs",
+      "find": "let not_after = ingest <= i128::from(ingest_hi) + margin;",
+      "replace": "let not_after = ingest <= i128::from(ingest_hi);",
+      "why": "P4。取り込み近傍の終端側のマージンを無視する。トリガー直後に届いた不確実な記録が隔離されずに除外され、`spec_in_proximity` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-20-proximity-ignored",
+      "file": "select.rs",
+      "find": "            if in_proximity(r.ingest_ns, w, policy) {\n                Route::Candidate\n            } else {\n                Route::Excluded\n            }",
+      "replace": "            if in_proximity(r.ingest_ns, w, policy) {\n                Route::Candidate\n            } else {\n                Route::Candidate\n            }",
+      "why": "P4。取り込み時刻が近傍の外にある不確実な記録も隔離候補にする。137 秒前の Unanchored が流入する不具合の再現で、`spec_route` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-21-prior-sidecar-classified",
+      "file": "select.rs",
+      "find": "            Source::Prior => Route::Candidate,",
+      "replace": "            Source::Prior => route_record(rec, w, policy),",
+      "why": "P3。既存サイドカーの記録も時刻で分類する。サイドカーが main に昇格したり除外されたりし、`spec_prior_items`(常に隔離候補)との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-22-byte-cap-off-by-one",
+      "file": "select.rs",
+      "find": "&& rec_bytes <= policy.max_bytes - kept_bytes",
+      "replace": "&& rec_bytes < policy.max_bytes - kept_bytes",
+      "why": "P5。バイト上限をちょうど使い切る記録を拒否する。収まる記録を打ち切ることになり、`spec_fits` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-23-quarantine-bytes-not-accumulated",
+      "file": "select.rs",
+      "find": "                st.kept_bytes += rec.bytes;\n",
+      "replace": "",
+      "why": "P5。隔離した記録のバイト数を積算しない。バイト上限が効かなくなり、逐次遷移の占有量を表す `spec_step` との一致 で落ちる。"
+    },
+    {
+      "id": "select-m1-24-prior-truncated-dropped",
+      "file": "select.rs",
+      "find": "prior_truncated + self.newly_truncated\n",
+      "replace": "self.newly_truncated\n",
+      "why": "P1。元バンドルの打ち切り件数を引き継がない。再トリムのたびに過去の欠落件数が消え、`spec_truncated_total` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-25-save-window-collapses-on-underflow",
+      "file": "select.rs",
+      "find": "        None => (i64::MIN, end_ns),",
+      "replace": "        None => (end_ns, end_ns),",
+      "why": "W1。開始が i64::MIN を下回るときに窓を 1 点へ潰す。K24 が定める i64::MIN での保持との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-26-stopped-anchor-after-host-time",
+      "file": "select.rs",
+      "find": "                let anchor_ns = if retained <= now {\n                    retained\n                } else {\n                    now\n                };",
+      "replace": "                let anchor_ns = if retained <= now {\n                    retained\n                } else {\n                    retained\n                };",
+      "why": "W2。停止中のアンカーをホスト時刻より後に置く。経過時間が負になり、`elapsed_since` の事前条件と `spec_resolve_anchor` の両方で落ちる。"
+    },
+    {
+      "id": "select-m1-27-live-anchor-takes-earlier-time",
+      "file": "select.rs",
+      "find": "            (Some(now), Some(observed)) => if now >= observed {",
+      "replace": "            (Some(now), Some(observed)) => if now <= observed {",
+      "why": "W2。取得中のアンカーに、ホスト時刻と観測時刻の早い方を選ぶ。直近の証拠が窓から外れ、`spec_live_anchor` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-28-retained-age-not-held",
+      "file": "select.rs",
+      "find": "    let held: u64 = u64::MAX / 2;",
+      "replace": "    let held: u64 = u64::MAX;",
+      "why": "W2。保持バッファの経過時間を i64::MAX で止めない。K24 が定める上限との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-29-drain-timeout-strict",
+      "file": "select.rs",
+      "find": "} else if elapsed_ms >= timeout_ms {",
+      "replace": "} else if elapsed_ms > timeout_ms {",
+      "why": "W3。タイムアウトの判定を狭義にする。ちょうどタイムアウトの時点でも待ち続け、三状態の排他的な事後条件で落ちる。"
+    },
+    {
+      "id": "select-m1-30-closed-window-start-from-last-frame",
+      "file": "select.rs",
+      "find": "- i128::from(pts_first_ns);",
+      "replace": "- i128::from(pts_last_ns);",
+      "why": "T1。窓の始端を最終フレームの位置から測る。`spec_closed_start` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-31-closed-window-empty-range-accepted",
+      "file": "select.rs",
+      "find": "    if in_ns >= out_ns {\n        return Err(ClosedWindowError::EmptyRange);",
+      "replace": "    if in_ns > out_ns {\n        return Err(ClosedWindowError::EmptyRange);",
+      "why": "T2。IN == OUT の空区間を受け入れる。1 ns も含まない区間から逆転した窓を返すことになり、`spec_realtime_closed_window` との一致で落ちる。"
+    },
+    {
+      "id": "select-m1-32-closed-window-overflow-clamped",
+      "file": "select.rs",
+      "find": "        _ => Err(ClosedWindowError::Overflow),",
+      "replace": "        _ => Ok((i64::MAX, i64::MAX)),",
+      "why": "T2。i64 に収まらない端点をエラーにせず飽和させる。今回やめた黙った飽和の再現で、`Err(Overflow)` を定める仕様で落ちる。"
+    },
+    {
+      "id": "select-m1-33-spec-interval-half-open",
+      "file": "select.rs",
+      "find": "    lo <= p <= hi\n",
+      "replace": "    lo < p <= hi\n",
+      "why": "仕様側 (C1)。閉区間の定義を左開にする。比較式との同値を示す `lemma_meets_iff` / `lemma_within_iff` が落ち、点集合の定義が補題に縛られていることを確かめる。"
+    },
+    {
+      "id": "select-m1-34-spec-containment-ignores-indices",
+      "file": "select.rs",
+      "find": "        ) => outer_in <= inner_in && inner_out <= outer_out,",
+      "replace": "        ) => true,",
+      "why": "仕様側 (C5)。窓の包含からフレーム番号の包含を外す。番号範囲が広がらないのに単調性を主張することになり、`lemma_classify_record_monotone` が落ちる。"
+    },
+    {
+      "id": "select-m1-35-spec-main-before-prior",
+      "file": "select.rs",
+      "find": "    spec_prior_items(prior) + spec_main_items(main, w, p)\n",
+      "replace": "    spec_main_items(main, w, p) + spec_prior_items(prior)\n",
+      "why": "仕様側 (P3/P5)。仕様の処理順を main 先にする。`partition` の実装と、サイドカーが必ず隔離か打ち切りになる補題 `lemma_prior_is_quarantined_or_truncated` の両方が落ちる。"
+    },
+    {
+      "id": "select-m1-36-spec-record-cap-off-by-one",
+      "file": "select.rs",
+      "find": "    kept.0 < p.max_records && kept.1 + bytes <= p.max_bytes\n",
+      "replace": "    kept.0 <= p.max_records && kept.1 + bytes <= p.max_bytes\n",
+      "why": "仕様側 (P5)。仕様の件数上限を 1 つ緩める。上限を守り続けることを示す `lemma_kept_within_caps` が落ちる。"
+    },
+    {
+      "id": "select-m1-37-retrim-without-covering-window",
+      "file": "select.rs",
+      "find": "    requires\n        spec_keeps_confirmed(main, w_save, w_trim),\n    ensures\n        ({\n            let items1 = spec_items(prior, main, w_save, p);",
+      "replace": "    requires\n        true,\n    ensures\n        ({\n            let items1 = spec_items(prior, main, w_save, p);",
+      "why": "補題側 (P7)。全範囲再トリムの無損失から「トリム窓が確定記録を保つ」前提を外す。狭い窓での再トリムは記録を落とし得るので証明できない。前提が飾りでないことを確かめる。"
+    },
+    {
+      "id": "select-m1-38-spec-closed-end-keeps-out",
+      "file": "select.rs",
+      "find": "    last_frame_ns + (out_ns - 1 - pts_last_ns)\n",
+      "replace": "    last_frame_ns + (out_ns - pts_last_ns)\n",
+      "why": "仕様側 (T1)。仕様から `- 1` を落とす。実装との一致に加えて、窓の長さが OUT - IN に等しいことを示す `lemma_closed_window_keeps_duration` と具体例が落ちる。"
+    },
+    {
+      "id": "select-m1-39-spec-drain-strict",
+      "file": "select.rs",
+      "find": "    latest_heartbeat_ns matches Some(heartbeat) && heartbeat >= trigger_boottime_ns\n",
+      "replace": "    latest_heartbeat_ns matches Some(heartbeat) && heartbeat > trigger_boottime_ns\n",
+      "why": "仕様側 (W3)。仕様の到達判定を狭義にする。実装との一致と、トリガー時刻ちょうどで完了する具体例 `example_windows` が落ちる。"
+    },
+    {
+      "id": "select-m1-40-frame-trim-without-time-containment",
+      "file": "select.rs",
+      "find": "        w_trim.lo() <= w_save.lo(),\n        w_save.hi() <= w_trim.hi(),\n        forall|i: int|",
+      "replace": "        w_trim.lo() <= w_save.lo(),\n        forall|i: int|",
+      "why": "補題側 (P7)。保存物のフレーム指定トリムで、トリム窓の終端が保存窓を覆う前提を外す。最終フレームより後の確定ログは窓外になるので証明できない。"
+    },
+    {
+      "id": "select-m1-41-frame-trim-without-index-bound",
+      "file": "select.rs",
+      "find": "                &&& main[i].frame_index->Some_0 <= w_trim.kind->out_idx\n",
+      "replace": "                &&& true\n",
+      "why": "補題側 (P7)。保存物のフレーム指定トリムで、フレーム番号が OUT 以下である前提を外す。番号が範囲外のフレームは落ちるので証明できない。"
+    },
+    {
+      "id": "select-m1-42-partition-contract",
+      "file": "select.rs",
+      "find": "        spec_partition_ok(prior@, main@, prior_truncated, w, policy, out),",
+      "replace": "        true,",
+      "why": "P1〜P7。件数と上限だけを残し、本番から返る判定列と各件数の対応を外す。"
+    },
+    {
+      "id": "select-m1-43-save-start-contract",
+      "file": "select.rs",
+      "find": "        bounds.0 as int == spec_save_window_start(end_ns, duration_ns),",
+      "replace": "        true,",
+      "why": "W1。始端と要求長の対応を外すと、終端以前の任意の時刻を返せる。"
+    },
+    {
+      "id": "select-m1-44-anchor-contract",
+      "file": "select.rs",
+      "find": "        anchor == spec_resolve_anchor(active, host_now_ns, observed_latest_ns, retained_newest_ns),",
+      "replace": "        active ==> anchor == spec_resolve_anchor(active, host_now_ns, observed_latest_ns, retained_newest_ns),",
+      "why": "W2。停止中のアンカーの契約を外す。"
+    },
+    {
+      "id": "select-m1-45-closed-contract",
+      "file": "select.rs",
+      "find": "        window == spec_realtime_closed_window(",
+      "replace": "        in_ns >= out_ns ==> window == spec_realtime_closed_window(",
+      "why": "T1・T2。空区間だけを規定し、通常値と溢れで何を返してもよい契約にする。"
+    },
+    {
+      "id": "select-m1-46-containment-vacuous",
+      "file": "select.rs",
+      "find": "    &&& outer.lo() <= inner.lo()",
+      "replace": "    &&& false\n    &&& outer.lo() <= inner.lo()",
+      "why": "C5。包含する窓が存在しないことにして単調性の前提を空にする。"
+    },
+    {
+      "id": "select-m1-47-swap-identity",
+      "file": "select.rs",
+      "find": "            start_ns: self.end_ns,\n            end_ns: self.start_ns,",
+      "replace": "            start_ns: self.start_ns,\n            end_ns: self.end_ns,",
+      "why": "C6。窓の端点を同じ順のまま返して入れ替え不変性を自明にする。"
+    },
+    {
+      "id": "select-m1-48-truncation-u16",
+      "file": "select.rs",
+      "find": "prior_truncated + self.newly_truncated\n",
+      "replace": "(prior_truncated + self.newly_truncated) % 65_536\n",
+      "why": "P1。累計が 65,536 件に達したとき 0 件に戻る。"
+    },
+    {
+      "id": "select-m1-49-drain-contract",
+      "file": "select.rs",
+      "find": "        outcome == DrainOutcome::TimedOutTailIncomplete <==> !spec_drained(\n            trigger_boottime_ns,\n            latest_heartbeat_ns,\n        ) && elapsed_ms >= timeout_ms,\n        outcome == DrainOutcome::Waiting <==> !spec_drained(\n            trigger_boottime_ns,\n            latest_heartbeat_ns,\n        ) && elapsed_ms < timeout_ms,",
+      "replace": "",
+      "why": "W3。完了だけを保証し、タイムアウトと待機の区別を契約から外す。"
+    },
+    {
+      "id": "select-m1-50-empty-only",
+      "file": "select.rs",
+      "find": ") -> (out: Partition)\n    ensures",
+      "replace": ") -> (out: Partition)\n    requires main.len() == 0,\n    ensures",
+      "why": "任意件数を扱う公開関数に空入力だけを許す前提を加え、証明する入力域を縮小する。"
+    }
+  ]
+}
