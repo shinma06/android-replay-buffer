@@ -7,112 +7,792 @@
       "file": "timeline.rs",
       "find": "Some(start + (end - start).min(2_147_483_647))",
       "replace": "Some(end)",
-      "why": "hold を一括出力すると u32 上限も超える。hold_step の正確な分割幅と i32 上限が破れる。"
+      "why": "hold を一括出力すると u32 上限も超える。hold_step の正確な分割幅と i32 上限が破れる。",
+      "witness": "overlay_hold_end"
     },
     {
       "id": "timeline-hold-signed",
       "file": "timeline.rs",
       "find": "(end - start).min(2_147_483_647)",
       "replace": "(end - start).min(4_294_967_295)",
-      "why": "符号付きプレーヤーで負になる差分を許すと K25 の最大幅を超える。"
+      "why": "符号付きプレーヤーで負になる差分を許すと K25 の最大幅を超える。",
+      "witness": "overlay_hold_end"
     },
     {
       "id": "timeline-overlay-drop-out",
       "file": "timeline.rs",
       "find": "let target = if self.index == self.starts.len() {\n            self.end",
       "replace": "let target = if self.index == self.starts.len() {\n            prev",
-      "why": "最後の画像で終了すると、OUT に到達したときだけ終了できる契約が破れる。"
+      "why": "最後の画像で終了すると、OUT に到達したときだけ終了できる契約が破れる。",
+      "witness": "next_boundary"
     },
     {
       "id": "timeline-overlay-skip-picture",
       "file": "timeline.rs",
       "find": "{\n            self.starts[self.index]\n        };",
       "replace": "{\n            self.end\n        };",
-      "why": "途中の画像・ジェスチャー境界を飛ばすと、未出力の開始時刻をまたぐ。"
+      "why": "途中の画像・ジェスチャー境界を飛ばすと、未出力の開始時刻をまたぐ。",
+      "witness": "next_boundary"
     },
     {
       "id": "timeline-normalize-duplicate",
       "file": "timeline.rs",
       "find": "stamp.max(prev + 1)",
       "replace": "stamp.max(prev)",
-      "why": "同じ PTS で正規化後の時刻が重なり、狭義単調性を失う。"
+      "why": "同じ PTS で正規化後の時刻が重なり、狭義単調性を失う。",
+      "witness": "normalized_timestamps"
     },
     {
       "id": "timeline-normalize-no-tail-room",
       "file": "timeline.rs",
       "find": "stamp.max(prev + 1).min(i64::MAX - remaining)",
       "replace": "stamp.max(prev + 1)",
-      "why": "大きな時刻で後続フレームと終端の 1 ns を確保できなくなる。"
+      "why": "大きな時刻で後続フレームと終端の 1 ns を確保できなくなる。",
+      "witness": "normalized_timestamps"
     },
     {
       "id": "timeline-display-strict",
       "file": "timeline.rs",
       "find": "{ pts(i) <= time };",
       "replace": "{ pts(i) < time };",
-      "why": "開始時刻と一致した表示位置が前の絵になる。探索述語の等号を検査する。"
+      "why": "開始時刻と一致した表示位置が前の絵になる。探索述語の等号を検査する。",
+      "witness": "display_cut"
     },
     {
       "id": "timeline-out-inclusive",
       "file": "timeline.rs",
       "find": "{ pts[i] < time }",
       "replace": "{ pts[i] <= time }",
-      "why": "OUT と一致した開始を含めると、直前のフレームを返す契約が破れる。"
+      "why": "OUT と一致した開始を含めると、直前のフレームを返す契約が破れる。",
+      "witness": "out_frame"
     },
     {
       "id": "timeline-trim-missing-left-clip",
       "file": "timeline.rs",
       "find": "boundary.min(stop) - pts[k].max(start)",
       "replace": "boundary.min(stop) - pts[k]",
-      "why": "先頭フレームで IN より前の尺も数え、交差長と累積尺がずれる。"
+      "why": "先頭フレームで IN より前の尺も数え、交差長と累積尺がずれる。",
+      "witness": "trim_intervals"
     },
     {
       "id": "timeline-trim-missing-right-clip",
       "file": "timeline.rs",
       "find": "boundary.min(stop) - pts[k].max(start)",
       "replace": "boundary - pts[k].max(start)",
-      "why": "末尾を OUT で切らないと、元の表示終端までの余分な尺が入る。"
+      "why": "末尾を OUT で切らないと、元の表示終端までの余分な尺が入る。",
+      "witness": "trim_intervals"
     },
     {
       "id": "timeline-trim-zero-first",
       "file": "timeline.rs",
       "find": "ds.push(duration);",
       "replace": "ds.push(if k == first { 0 } else { duration });",
-      "why": "選択先頭を 0 ns のまま残すと、正の尺を要求する不変条件が破れる。"
+      "why": "選択先頭を 0 ns のまま残すと、正の尺を要求する不変条件が破れる。",
+      "witness": "trim_intervals"
     },
     {
       "id": "timeline-trim-short-total",
       "file": "timeline.rs",
       "find": "ds.push(duration);",
       "replace": "ds.push(if k == last && duration > 1 { duration - 1 } else { duration });",
-      "why": "全フレームを正に保っても、最後を 1 ns 縮めると OUT − IN と一致しない。"
+      "why": "全フレームを正に保っても、最後を 1 ns 縮めると OUT − IN と一致しない。",
+      "witness": "trim_intervals"
     },
     {
       "id": "timeline-quantize-zero",
       "file": "timeline.rs",
       "find": "rounded_ticks(elapsed, scale).max(prev + 1)",
       "replace": "rounded_ticks(elapsed, scale).max(prev)",
-      "why": "サブ tick 入力で現在と直前の境界が一致し、正の tick 差分を失う。"
+      "why": "サブ tick 入力で現在と直前の境界が一致し、正の tick 差分を失う。",
+      "witness": "quantize_durations_ns_to_ticks"
     },
     {
       "id": "timeline-quantize-no-reservation",
       "file": "timeline.rs",
       "find": ".max(prev + 1).min(target - u128::from(remaining))",
       "replace": ".max(prev + 1)",
-      "why": "末尾用の tick を使い切り、接頭辞の境界と最終合計の保証が破れる。"
+      "why": "末尾用の tick を使い切り、接頭辞の境界と最終合計の保証が破れる。",
+      "witness": "quantize_durations_ns_to_ticks"
     },
     {
       "id": "timeline-quantize-round-down",
       "file": "timeline.rs",
       "find": "u128::from(scale) + 500_000_000",
       "replace": "u128::from(scale) + 0",
-      "why": "半 tick を切り捨てると累積の四捨五入式が破れる。"
+      "why": "半 tick を切り捨てると累積の四捨五入式が破れる。",
+      "witness": "rounded_ticks"
     },
     {
       "id": "timeline-quantize-wrap-stts",
       "file": "timeline.rs",
       "find": "u32::try_from(end - prev)",
       "replace": "u32::try_from((end - prev) % 4_294_967_296u128)",
-      "why": "u32 上限超過を下位 32 bit に折り返すと拒否判定と出力差分の厳密性が破れる。"
+      "why": "u32 上限超過を下位 32 bit に折り返すと拒否判定と出力差分の厳密性が破れる。",
+      "witness": "quantize_durations_ns_to_ticks"
+    },
+    {
+      "id": "timeline-spec-hold-uncapped",
+      "file": "timeline.rs",
+      "find": "Some((start + vstd::math::min(end - start, 2_147_483_647)) as u64)",
+      "replace": "Some(end)",
+      "why": "仕様側の hold 分割から上限を外す。i32::MAX の前進幅を定める定義が、本体と実例の両方で検査されていることを確かめる。",
+      "witness": "example_overlay_boundaries"
+    },
+    {
+      "id": "timeline-spec-ordered-vacuous",
+      "file": "timeline.rs",
+      "find": "    &&& forall|i: int| 0 <= i < starts.len() ==> starts[i] <= end\n}",
+      "replace": "    &&& forall|i: int| 0 <= i < starts.len() ==> starts[i] <= end\n    &&& false\n}",
+      "why": "境界列の前提を偽にすると K25 の定理が空虚に成立する。呼び出し側から見た定理が前提を自前で書いていることを確かめる。",
+      "witness": "lemma_overlay_result"
+    },
+    {
+      "id": "timeline-spec-ordered-strict",
+      "file": "timeline.rs",
+      "find": "0 <= i < j < starts.len() ==> starts[i] <= starts[j]\n    &&& forall|i: int| 0 <= i < starts.len() ==> starts[i] <= end",
+      "replace": "0 <= i < j < starts.len() ==> starts[i] < starts[j]\n    &&& forall|i: int| 0 <= i < starts.len() ==> starts[i] <= end",
+      "why": "重複する開始時刻を前提から除くと、同時刻の画像とジェスチャーを保証しなくなる。",
+      "witness": "example_overlay_boundaries"
+    },
+    {
+      "id": "timeline-spec-ordered-below-out",
+      "file": "timeline.rs",
+      "find": "    &&& forall|i: int| 0 <= i < starts.len() ==> starts[i] <= end\n}",
+      "replace": "    &&& forall|i: int| 0 <= i < starts.len() ==> starts[i] < end\n}",
+      "why": "OUT と同時刻の開始を前提から除くと、終端ちょうどの境界を保証しなくなる。",
+      "witness": "example_overlay_boundaries"
+    },
+    {
+      "id": "timeline-spec-target-skips-starts",
+      "file": "timeline.rs",
+      "find": "    if 0 <= k < starts.len() {\n        starts[k]\n    } else {\n        end\n    }",
+      "replace": "    if 0 <= k < starts.len() {\n        end\n    } else {\n        end\n    }",
+      "why": "仕様の目標から途中の開始時刻を外すと、画像・ジェスチャー境界をまたぐサンプルを認めてしまう。",
+      "witness": "example_overlay_boundaries"
+    },
+    {
+      "id": "timeline-spec-stream-no-zero",
+      "file": "timeline.rs",
+      "find": "        None => Some(0u64),",
+      "replace": "        None => None,",
+      "why": "最初の境界 0 を仕様から落とすと、空のトラックを正しいとみなしてしまう。",
+      "witness": "example_overlay_boundaries"
+    },
+    {
+      "id": "timeline-spec-stream-never-ends",
+      "file": "timeline.rs",
+      "find": "            Some(p) => boundary_after(starts, end, Some(p)),\n            None => None,",
+      "replace": "            Some(p) => boundary_after(starts, end, Some(p)),\n            None => Some(end),",
+      "why": "終了後も OUT を返し続ける流れを仕様にすると、トラックが有限で OUT が 1 回だけという性質が消える。",
+      "witness": "lemma_boundary_order"
+    },
+    {
+      "id": "timeline-spec-schedule-may-stop-early",
+      "file": "timeline.rs",
+      "find": "    &&& boundary_at(starts, end, v.len()) is None\n}",
+      "replace": "}",
+      "why": "列が流れの途中で終わってもよいことにすると、OUT への到達と合計尺が保証されなくなる。",
+      "witness": "lemma_schedule_ends_at_out"
+    },
+    {
+      "id": "timeline-spec-step-sum-drops-last",
+      "file": "timeline.rs",
+      "find": "        step_sum(v.drop_last()) + (v.last() - v[v.len() - 2])",
+      "replace": "        step_sum(v.drop_last())",
+      "why": "合計尺の定義から最後のサンプルを落とす。差分の総和が OUT に一致するという主張が定義に依存していることを確かめる。",
+      "witness": "lemma_step_sum"
+    },
+    {
+      "id": "timeline-spec-normalize-allows-duplicate",
+      "file": "timeline.rs",
+      "find": "vstd::math::max(normalized_entry(raw, i - 1) + 1, raw[i] - raw[0]),",
+      "replace": "vstd::math::max(normalized_entry(raw, i - 1), raw[i] - raw[0]),",
+      "why": "正規化の式から +1 を外すと、重複した時刻をそのまま通す仕様になる。",
+      "witness": "example_normalization_and_end"
+    },
+    {
+      "id": "timeline-spec-normalize-no-tail-room",
+      "file": "timeline.rs",
+      "find": "            i64::MAX - (raw.len() - i),\n",
+      "replace": "            i64::MAX as int,\n",
+      "why": "正規化の式から後続サンプルと終端の予約を外すと、整数端で 1 ns を確保しない仕様になる。",
+      "witness": "example_normalization_and_end"
+    },
+    {
+      "id": "timeline-spec-tail-accepts-zero",
+      "file": "timeline.rs",
+      "find": "    if last is Some && last->Some_0 > 0 {",
+      "replace": "    if last is Some && last->Some_0 >= 0 {",
+      "why": "尺 0 の明示値を採用する仕様にすると、終端が最後の開始と重なる。",
+      "witness": "lemma_end_result"
+    },
+    {
+      "id": "timeline-spec-selected-display-strict",
+      "file": "timeline.rs",
+      "find": "                s[k as int] <= t\n",
+      "replace": "                s[k as int] < t\n",
+      "why": "表示位置の仕様で開始時刻との等号を前の絵に割り当てると、境界ちょうどの絵が 1 枚ずれる。",
+      "witness": "example_frame_lookup"
+    },
+    {
+      "id": "timeline-spec-selected-out-inclusive",
+      "file": "timeline.rs",
+      "find": "                s[k + 1] >= t\n",
+      "replace": "                s[k + 1] > t\n",
+      "why": "inclusive OUT の仕様で右隣の開始と等しい時刻を右隣に割り当てると、OUT フレームが 1 枚ずれる。",
+      "witness": "example_frame_lookup"
+    },
+    {
+      "id": "timeline-spec-selected-none-any",
+      "file": "timeline.rs",
+      "find": "        None => s.len() == 0,",
+      "replace": "        None => true,",
+      "why": "空でない列でも「該当なし」を許す仕様にすると、検索が常に失敗しても契約を満たす。",
+      "witness": "lemma_frame_lookup_result"
+    },
+    {
+      "id": "timeline-spec-sorted-vacuous",
+      "file": "timeline.rs",
+      "find": "    forall|i: int, j: int| 0 <= i < j < s.len() ==> s[i] <= s[j]\n}",
+      "replace": "    false && forall|i: int, j: int| 0 <= i < j < s.len() ==> s[i] <= s[j]\n}",
+      "why": "検索の前提を偽にすると、検索の契約が何も言わなくなる。",
+      "witness": "lemma_frame_lookup_result"
+    },
+    {
+      "id": "timeline-spec-track-duplicates",
+      "file": "timeline.rs",
+      "find": "    &&& forall|i: int, j: int| 0 <= i < j < s.len() ==> s[i] < s[j]\n}\n\nfn valid_track",
+      "replace": "    &&& forall|i: int, j: int| 0 <= i < j < s.len() ==> s[i] <= s[j]\n}\n\nfn valid_track",
+      "why": "重複する開始時刻を認めると、尺 0 のフレームを含む仕様になる。",
+      "witness": "lemma_trim_result"
+    },
+    {
+      "id": "timeline-spec-clipped-end-ignores-out",
+      "file": "timeline.rs",
+      "find": "    vstd::math::min(right_edge(s, end, k), stop as int)\n",
+      "replace": "    right_edge(s, end, k)\n",
+      "why": "右側の切り詰めを仕様から外すと、OUT を越えた尺を正しいとみなす。",
+      "witness": "lemma_trim_result"
+    },
+    {
+      "id": "timeline-spec-clip-ignores-in",
+      "file": "timeline.rs",
+      "find": "    clipped_end(s, end, stop, k) - vstd::math::max(start as int, s[k] as int)\n}",
+      "replace": "    clipped_end(s, end, stop, k) - s[k] as int\n}",
+      "why": "左側の切り詰めを仕様から外すと、IN より前の尺を正しいとみなす。",
+      "witness": "example_trim"
+    },
+    {
+      "id": "timeline-spec-same-picture-any-source",
+      "file": "timeline.rs",
+      "find": "            &&& #[trigger] ns_sum(ds.take(i)) <= t < ns_sum(ds.take(i + 1))\n            &&& s[first + i] <= start + t < right_edge(s, end, first + i)\n        }\n}\n\n/// Selected length",
+      "replace": "            &&& #[trigger] ns_sum(ds.take(i)) <= t < ns_sum(ds.take(i + 1))\n            &&& s[first + i] <= start + t\n        }\n}\n\n/// Selected length",
+      "why": "元映像の右境界を仕様から外すと、後続フレームの時間帯に前の絵を出しても同じ絵とみなす。",
+      "witness": "lemma_floor_from_picture"
+    },
+    {
+      "id": "timeline-spec-rounded-floor",
+      "file": "timeline.rs",
+      "find": "    (ns * scale + 500_000_000) / 1_000_000_000\n}",
+      "replace": "    (ns * scale) / 1_000_000_000\n}",
+      "why": "仕様の丸めを切り捨てにすると、最近接丸めと半 tick の誤差上限が消える。",
+      "witness": "lemma_trim_quantize_result"
+    },
+    {
+      "id": "timeline-spec-boundary-no-reservation",
+      "file": "timeline.rs",
+      "find": "            tick_target(s, scale) - (s.len() - k),\n",
+      "replace": "            tick_target(s, scale),\n",
+      "why": "累積境界から残りサンプルの予約を外すと、後続サンプルの tick が足りなくなる仕様になる。",
+      "witness": "example_quantization"
+    },
+    {
+      "id": "timeline-spec-fit-too-few-ticks",
+      "file": "timeline.rs",
+      "find": "    &&& s.len() <= tick_target(s, scale) <= u64::MAX\n",
+      "replace": "    &&& tick_target(s, scale) <= u64::MAX\n",
+      "why": "成功条件から「総 tick ≥ 枚数」を外すと、各サンプルに 1 tick を配れない入力を受理すべきとみなす。",
+      "witness": "lemma_quantize_result"
+    },
+    {
+      "id": "timeline-spec-fit-any-delta",
+      "file": "timeline.rs",
+      "find": "            <= u32::MAX\n}",
+      "replace": "            <= u64::MAX\n}",
+      "why": "成功条件の差分上限を u32 から広げると、stts に入らない差分を受理すべきとみなす。",
+      "witness": "example_quantization"
+    },
+    {
+      "id": "timeline-spec-bound-one-tick",
+      "file": "timeline.rs",
+      "find": "    } else {\n        -500_000_000 < error <= 500_000_000\n    }\n}\n\n/// Nearest rounding",
+      "replace": "    } else {\n        -1_000_000_000 < error <= 1_000_000_000\n    }\n}\n\n/// Nearest rounding",
+      "why": "最終誤差の上限を 1 tick に緩める。半 tick 以内という INTENT-003 の主張が独立した定理で固定されていることを確かめる。",
+      "witness": "example_quantization"
+    },
+    {
+      "id": "timeline-spec-bound-raised-loose",
+      "file": "timeline.rs",
+      "find": "    if rounded(ns, scale) == 0 {\n        500_000_000 < error < 1_000_000_000\n    } else {\n        -500_000_000 < error <= 500_000_000\n    }\n}\n\n/// Nearest rounding",
+      "replace": "    if rounded(ns, scale) == 0 {\n        0 < error < 2_000_000_000\n    } else {\n        -500_000_000 < error <= 500_000_000\n    }\n}\n\n/// Nearest rounding",
+      "why": "0 を 1 tick に引き上げた場合の誤差上限を緩める。1 tick 未満という主張を確かめる。",
+      "witness": "lemma_quantize_result"
+    },
+    {
+      "id": "timeline-spec-raised-scale-floor",
+      "file": "timeline.rs",
+      "find": "    wanted / total + if wanted % total == 0 {\n        0int\n    } else {\n        1int\n    }",
+      "replace": "    wanted / total",
+      "why": "引き上げる timescale を切り捨てで求めると、総 tick が枚数に 1 足りなくなる。",
+      "witness": "lemma_raised_scale_suffices"
+    },
+    {
+      "id": "timeline-spec-trim-scale-always-source",
+      "file": "timeline.rs",
+      "find": "    if s.len() > 1 && rounded(ns_sum(s), source) < s.len() {\n        raised_scale(ns_sum(s), s.len() as int)",
+      "replace": "    if s.len() > 1 && rounded(ns_sum(s), source) < s.len() {\n        source as int",
+      "why": "粗い時計でも元の timescale を使う仕様にすると、サブフレームの切り出しが必ず失敗する。",
+      "witness": "example_quantization"
+    },
+    {
+      "id": "timeline-contract-hold-only-some",
+      "file": "timeline.rs",
+      "find": "        r == hold_step(start, end),\n",
+      "replace": "        r is Some ==> r == hold_step(start, end),\n",
+      "why": "hold の終了条件を契約から外すと、到達前に None を返して止まる実装を通す。",
+      "witness": "next_boundary"
+    },
+    {
+      "id": "timeline-contract-schedule-may-refuse",
+      "file": "timeline.rs",
+      "find": "        r is None <==> boundary_at(starts@, end, limit as nat) is Some,\n        r matches Some(v) ==> v.len() <= limit && is_schedule",
+      "replace": "        boundary_at(starts@, end, limit as nat) is Some ==> r is None,\n        r matches Some(v) ==> v.len() <= limit && is_schedule",
+      "why": "上限内に収まるトラックでも None を返してよい契約にすると、常に失敗する実装を通す。",
+      "witness": "lemma_overlay_result"
+    },
+    {
+      "id": "timeline-contract-schedule-any-track",
+      "file": "timeline.rs",
+      "find": "        r matches Some(v) ==> v.len() <= limit && is_schedule(starts@, end, v@),\n",
+      "replace": "        r matches Some(v) ==> v.len() <= limit,\n",
+      "why": "返す列が流れ全体と一致するという契約を外すと、任意の列を通す。",
+      "witness": "lemma_overlay_result"
+    },
+    {
+      "id": "timeline-contract-viewport-any",
+      "file": "timeline.rs",
+      "find": "        fits == (count <= 100_000),\n",
+      "replace": "        true,\n",
+      "why": "viewport の 100,000 枚の境界を契約から外すと、常に空の表を選ぶ実装を通す。",
+      "witness": "lemma_viewport_result"
+    },
+    {
+      "id": "timeline-contract-normalize-drop-formula",
+      "file": "timeline.rs",
+      "find": "        forall|j: int|\n            0 <= j < table.len() ==> #[trigger] table@[j] == normalized_entry(stamps@, j),\n{",
+      "replace": "{",
+      "why": "正規化の各値を定める式を契約から外すと、0 から 1 ns ずつ並べるだけの実装を通す。",
+      "witness": "lemma_normalized_result"
+    },
+    {
+      "id": "timeline-contract-end-empty-only",
+      "file": "timeline.rs",
+      "find": "        r == (if pts.len() == 0 {\n            0\n        } else {\n            vstd::math::min(\n                i64::MAX as int,\n                pts@.last() + tail_duration(pts@, last_duration, fallback),\n            )\n        }),\n",
+      "replace": "        pts.len() == 0 ==> r == 0,\n",
+      "why": "空でない列の終端を契約から外すと、任意の終端を返す実装を通す。",
+      "witness": "lemma_end_result"
+    },
+    {
+      "id": "timeline-contract-display-any",
+      "file": "timeline.rs",
+      "find": "        sorted(pts@) ==> selected(pts@, time, true, r),\n",
+      "replace": "        true,\n",
+      "why": "表示フレームの契約を外すと、任意の添字を返す実装を通す。",
+      "witness": "lemma_frame_lookup_result"
+    },
+    {
+      "id": "timeline-contract-out-frame-any",
+      "file": "timeline.rs",
+      "find": "        sorted(pts@) ==> selected(pts@, time, false, r),\n",
+      "replace": "        true,\n",
+      "why": "inclusive OUT の契約を外すと、任意の添字を返す実装を通す。",
+      "witness": "lemma_frame_lookup_result"
+    },
+    {
+      "id": "timeline-contract-out-time-any",
+      "file": "timeline.rs",
+      "find": "        r == (if index + 1 < pts.len() {\n            pts@[index + 1]\n        } else {\n            end\n        }),\n",
+      "replace": "        true,\n",
+      "why": "右境界の契約を外すと、往復の恒等式が成り立たなくなる。",
+      "witness": "lemma_out_round_trip_result"
+    },
+    {
+      "id": "timeline-contract-picture-any-floor",
+      "file": "timeline.rs",
+      "find": "                &&& (k == 0 || pts@[k as int] <= time)\n",
+      "replace": "",
+      "why": "焼き込み元の絵が「開始 ≤ 時刻」の最後であるという契約を外すと、未来の絵を指す実装を通す。",
+      "witness": "lemma_picture_result"
+    },
+    {
+      "id": "timeline-contract-picture-may-refuse",
+      "file": "timeline.rs",
+      "find": "pub fn picture_at(pts: &[u64], time: u64) -> (r: Option<usize>)\n    ensures\n        r is None <==> pts.len() == 0,\n",
+      "replace": "pub fn picture_at(pts: &[u64], time: u64) -> (r: Option<usize>)\n    ensures\n        pts.len() == 0 ==> r is None,\n",
+      "why": "絵があるのに None を返してよい契約にすると、焼き込みが黙って先頭の絵に落ちる実装を通す。",
+      "witness": "lemma_picture_result"
+    },
+    {
+      "id": "timeline-contract-trim-may-reject",
+      "file": "timeline.rs",
+      "find": "        r is Ok <==> track_ok(pts@, end) && start < stop <= end,\n",
+      "replace": "        r is Ok ==> track_ok(pts@, end) && start < stop <= end,\n",
+      "why": "妥当な選択を拒否してよい契約にすると、常に失敗する実装を通す。",
+      "witness": "lemma_trim_result"
+    },
+    {
+      "id": "timeline-contract-trim-drop-same-picture",
+      "file": "timeline.rs",
+      "find": "            &&& forall|t: int|\n                0 <= t < stop - start ==> same_picture(pts@, end, start, first, ds@, t)\n",
+      "replace": "",
+      "why": "相対時刻ごとに元映像と同じ絵が出るという契約を外す。尺の式から同じ結論を独立に導けることも確かめる。",
+      "witness": "lemma_trim_result"
+    },
+    {
+      "id": "timeline-contract-trim-drop-exact-length",
+      "file": "timeline.rs",
+      "find": "                    &&& ds@[i] == clipped_end(pts@, end, stop, k) - vstd::math::max(\n                        start as int,\n                        pts@[k] as int,\n                    )\n",
+      "replace": "",
+      "why": "各尺が交差長に等しいという契約を外すと、合計だけ合わせて配分を変える実装を通す。",
+      "witness": "lemma_trim_result"
+    },
+    {
+      "id": "timeline-contract-quantize-may-reject",
+      "file": "timeline.rs",
+      "find": "        r is Ok <==> ticks_fit(ds@, scale),\n        r matches Ok(ts) ==> {\n            &&& ts.len() == ds.len()\n            &&& tick_sum(ts@) == tick_target(ds@, scale)",
+      "replace": "        r is Ok ==> ticks_fit(ds@, scale),\n        r matches Ok(ts) ==> {\n            &&& ts.len() == ds.len()\n            &&& tick_sum(ts@) == tick_target(ds@, scale)",
+      "why": "表現できる入力を拒否してよい契約にすると、常に失敗する実装を通す。",
+      "witness": "lemma_quantize_result"
+    },
+    {
+      "id": "timeline-contract-quantize-drop-boundaries",
+      "file": "timeline.rs",
+      "find": "                    &&& ts@[i] == tick_boundary(ds@, scale, i + 1) - tick_boundary(ds@, scale, i)\n                    &&& tick_sum(ts@.take(i + 1)) == tick_boundary(ds@, scale, i + 1)\n                }\n        },\n{\n    if scale == 0",
+      "replace": "                }\n        },\n{\n    if scale == 0",
+      "why": "各累積境界の式を契約から外すと、合計だけ合わせて途中の境界をずらす実装を通す。",
+      "witness": "lemma_quantize_result"
+    },
+    {
+      "id": "timeline-contract-trim-quantize-any-scale",
+      "file": "timeline.rs",
+      "find": "        r matches Ok((scale, ts)) ==> scale == trim_scale(ds@, source) && quantized(",
+      "replace": "        r matches Ok((scale, ts)) ==> quantized(",
+      "why": "選んだ timescale の契約を外すと、不要に時計を変える実装を通す。",
+      "witness": "lemma_trim_quantize_result"
+    },
+    {
+      "id": "timeline-contract-valid-track-one-way",
+      "file": "timeline.rs",
+      "find": "        ok == track_ok(pts@, end),\n",
+      "replace": "        ok ==> track_ok(pts@, end),\n",
+      "why": "妥当なトラックを不正と判定してよい契約にすると、トリムが常に失敗する実装を通す。",
+      "witness": "trim_intervals"
+    },
+    {
+      "id": "timeline-contract-search-drop-rejected-side",
+      "file": "timeline.rs",
+      "find": "        cut < n ==> call_ensures(accepts, (cut,), false),\n",
+      "replace": "",
+      "why": "二分探索の切れ目の右側が不採用であるという契約を外すと、最後の採用要素を返す保証が消える。",
+      "witness": "display_cut"
+    },
+    {
+      "id": "timeline-domain-hold-ordered-only",
+      "file": "timeline.rs",
+      "find": "pub fn overlay_hold_end(start: u64, end: u64) -> (r: Option<u64>)\n    ensures",
+      "replace": "pub fn overlay_hold_end(start: u64, end: u64) -> (r: Option<u64>)\n    requires\n        start <= end,\n    ensures",
+      "why": "hold の分割が逆順の入力を前提で除外すると、呼び出し側に未検査の義務が生まれる。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-schedule-ordered-only",
+      "file": "timeline.rs",
+      "find": "pub fn overlay_schedule(starts: &[u64], end: u64, limit: usize) -> (r: Option<Vec<u64>>)\n    ensures",
+      "replace": "pub fn overlay_schedule(starts: &[u64], end: u64, limit: usize) -> (r: Option<Vec<u64>>)\n    requires\n        ordered_boundaries(starts@, end),\n    ensures",
+      "why": "境界列の整列を前提にすると、焼き込み側が検査していない義務が生まれる。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-viewport-small-only",
+      "file": "timeline.rs",
+      "find": "pub fn viewport_table_fits(count: usize) -> (fits: bool)\n    ensures",
+      "replace": "pub fn viewport_table_fits(count: usize) -> (fits: bool)\n    requires\n        count <= 100_000,\n    ensures",
+      "why": "上限を超える枚数を前提で除外すると、長い録画での判定が保証の外に出る。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-normalize-small-only",
+      "file": "timeline.rs",
+      "find": "pub fn normalized_timestamps(mut stamps: Vec<i64>) -> (table: Vec<i64>)\n    ensures",
+      "replace": "pub fn normalized_timestamps(mut stamps: Vec<i64>) -> (table: Vec<i64>)\n    requires\n        stamps.len() <= 3,\n    ensures",
+      "why": "証明を小さな入力に限ると、Kani の有界検査と同じ範囲しか保証しない。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-end-nonempty-only",
+      "file": "timeline.rs",
+      "find": "pub fn end_ns(pts: &[i64], last_duration: Option<i64>, fallback: i64) -> (r: i64)\n    ensures",
+      "replace": "pub fn end_ns(pts: &[i64], last_duration: Option<i64>, fallback: i64) -> (r: i64)\n    requires\n        pts.len() > 0,\n    ensures",
+      "why": "空の列を前提で除外すると、空のトラックでの終端 0 が保証の外に出る。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-display-sorted-only",
+      "file": "timeline.rs",
+      "find": "pub fn frame_at_time_ns(pts: &[i64], time: i64) -> (r: Option<usize>)\n    ensures",
+      "replace": "pub fn frame_at_time_ns(pts: &[i64], time: i64) -> (r: Option<usize>)\n    requires\n        sorted(pts@),\n    ensures",
+      "why": "整列を前提にすると、旧形式の未整列の表で呼ぶ既存の経路に未検査の義務が生まれる。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-out-frame-nonempty-only",
+      "file": "timeline.rs",
+      "find": "pub fn out_frame(pts: &[i64], time: i64) -> (r: Option<usize>)\n    ensures",
+      "replace": "pub fn out_frame(pts: &[i64], time: i64) -> (r: Option<usize>)\n    requires\n        pts.len() > 0,\n    ensures",
+      "why": "空の列を前提で除外すると、空のトラックでの None が保証の外に出る。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-out-time-in-range-only",
+      "file": "timeline.rs",
+      "find": "pub fn out_time(pts: &[i64], end: i64, index: usize) -> (r: i64)\n    ensures",
+      "replace": "pub fn out_time(pts: &[i64], end: i64, index: usize) -> (r: i64)\n    requires\n        index < pts.len(),\n    ensures",
+      "why": "範囲外の添字を前提で除外すると、呼び出し側に未検査の義務が生まれる。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-picture-nonempty-only",
+      "file": "timeline.rs",
+      "find": "pub fn picture_at(pts: &[u64], time: u64) -> (r: Option<usize>)\n    ensures",
+      "replace": "pub fn picture_at(pts: &[u64], time: u64) -> (r: Option<usize>)\n    requires\n        pts.len() > 0,\n    ensures",
+      "why": "空の表を前提で除外すると、呼び出し側に未検査の義務が生まれる。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-trim-small-only",
+      "file": "timeline.rs",
+      "find": ">)\n    ensures\n        r is Ok <==> track_ok(pts@, end) && start < stop <= end,",
+      "replace": ">)\n    requires\n        pts.len() <= 3,\n    ensures\n        r is Ok <==> track_ok(pts@, end) && start < stop <= end,",
+      "why": "証明を小さな入力に限ると、Kani の有界検査と同じ範囲しか保証しない。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-quantize-small-only",
+      "file": "timeline.rs",
+      "find": "pub fn quantize_durations_ns_to_ticks(ds: &[u64], scale: u32) -> (r: Result<Vec<u32>, &'static str>)\n    ensures",
+      "replace": "pub fn quantize_durations_ns_to_ticks(ds: &[u64], scale: u32) -> (r: Result<Vec<u32>, &'static str>)\n    requires\n        ds.len() <= 3,\n    ensures",
+      "why": "証明を小さな入力に限ると、Kani の有界検査と同じ範囲しか保証しない。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-domain-trim-quantize-positive-only",
+      "file": "timeline.rs",
+      "find": ">)\n    ensures\n        r is Ok <==> trim_scale(ds@, source) <= u32::MAX && ticks_fit(",
+      "replace": ">)\n    requires\n        source > 0,\n    ensures\n        r is Ok <==> trim_scale(ds@, source) <= u32::MAX && ticks_fit(",
+      "why": "timescale 0 を前提で除外すると、壊れたコンテナを開いたときの拒否が保証の外に出る。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    },
+    {
+      "id": "timeline-hold-standstill",
+      "file": "timeline.rs",
+      "find": "    if start < end {\n        Some(start + (end - start).min(2_147_483_647))",
+      "replace": "    if start <= end {\n        Some(start + (end - start).min(2_147_483_647))",
+      "why": "到達後も同じ境界を返すと、トラックが終わらない。",
+      "witness": "overlay_hold_end"
+    },
+    {
+      "id": "timeline-overlay-repeat-start",
+      "file": "timeline.rs",
+      "find": "        while self.index < self.starts.len() && self.starts[self.index] <= prev\n",
+      "replace": "        while self.index < self.starts.len() && self.starts[self.index] < prev\n",
+      "why": "現位置と同じ開始を飛ばさないと、同じ境界で止まり OUT に届かない。",
+      "witness": "next_boundary"
+    },
+    {
+      "id": "timeline-overlay-first-not-zero",
+      "file": "timeline.rs",
+      "find": "            self.cursor = Some(0);\n            return Some(0);",
+      "replace": "            self.cursor = Some(0);\n            return Some(self.end);",
+      "why": "最初の境界が 0 でないと、最初のサンプルの開始が失われる。",
+      "witness": "next_boundary"
+    },
+    {
+      "id": "timeline-schedule-limit-off-by-one",
+      "file": "timeline.rs",
+      "find": "        if out.len() >= limit {\n            return None;",
+      "replace": "        if out.len() > limit {\n            return None;",
+      "why": "上限を 1 件超えて格納すると、トラックのサンプル数上限を破る。",
+      "witness": "overlay_schedule"
+    },
+    {
+      "id": "timeline-schedule-silent-truncation",
+      "file": "timeline.rs",
+      "find": "        if out.len() >= limit {\n            return None;\n        }",
+      "replace": "        if out.len() >= limit {\n            return Some(out);\n        }",
+      "why": "上限で黙って打ち切ると、OUT に届かない短いトラックを成功として返す。",
+      "witness": "overlay_schedule"
+    },
+    {
+      "id": "timeline-viewport-limit-exclusive",
+      "file": "timeline.rs",
+      "find": "    count <= 100_000\n",
+      "replace": "    count < 100_000\n",
+      "why": "ちょうど 100,000 枚の表を落とすと、wire の上限が 1 枚ずれる。",
+      "witness": "viewport_table_fits"
+    },
+    {
+      "id": "timeline-normalize-keep-origin",
+      "file": "timeline.rs",
+      "find": "    stamps[0] = 0;\n",
+      "replace": "",
+      "why": "先頭を 0 にしないと、相対時刻の原点がずれる。",
+      "witness": "normalized_timestamps"
+    },
+    {
+      "id": "timeline-end-zero-tail",
+      "file": "timeline.rs",
+      "find": "        Some(d) if d > 0 => d,",
+      "replace": "        Some(d) if d >= 0 => d,",
+      "why": "尺 0 の明示値を採用すると、終端が最後の開始と重なる。",
+      "witness": "end_ns"
+    },
+    {
+      "id": "timeline-end-negative-gap",
+      "file": "timeline.rs",
+      "find": "signed_difference(last, pts[n - 2]).max(1),",
+      "replace": "signed_difference(last, pts[n - 2]),",
+      "why": "逆行した直前との差をそのまま使うと、終端が最後の開始より前になる。",
+      "witness": "end_ns"
+    },
+    {
+      "id": "timeline-end-wraps-to-last",
+      "file": "timeline.rs",
+      "find": "last.checked_add(duration).unwrap_or(i64::MAX)",
+      "replace": "last.checked_add(duration).unwrap_or(last)",
+      "why": "整数端で終端を最後の開始に戻すと、最後のフレームの尺が 0 になる。",
+      "witness": "end_ns"
+    },
+    {
+      "id": "timeline-search-wrong-half",
+      "file": "timeline.rs",
+      "find": "        if accepted {\n            base = mid;\n        }",
+      "replace": "        if !accepted {\n            base = mid;\n        }",
+      "why": "二分探索が逆の半分へ進むと、切れ目が採用・不採用の境界でなくなる。",
+      "witness": "partition_point"
+    },
+    {
+      "id": "timeline-preceding-off-by-one",
+      "file": "timeline.rs",
+      "find": "        Some(cut.saturating_sub(1))",
+      "replace": "        Some(cut)",
+      "why": "切れ目そのものを返すと、次のフレームか範囲外を指す。",
+      "witness": "preceding_frame"
+    },
+    {
+      "id": "timeline-track-duplicate",
+      "file": "timeline.rs",
+      "find": "        if pts[j - 1] >= pts[j] {",
+      "replace": "        if pts[j - 1] > pts[j] {",
+      "why": "重複する開始時刻を通すと、尺 0 のフレームを切り出す。",
+      "witness": "valid_track"
+    },
+    {
+      "id": "timeline-track-nonzero-origin",
+      "file": "timeline.rs",
+      "find": "    if n == 0 || pts[0] != 0 || pts[n - 1] >= end {",
+      "replace": "    if n == 0 || pts[n - 1] >= end {",
+      "why": "先頭が 0 でないトラックを通すと、IN が先頭より前のときに範囲外を参照する。",
+      "witness": "valid_track"
+    },
+    {
+      "id": "timeline-track-end-equal",
+      "file": "timeline.rs",
+      "find": "pts[0] != 0 || pts[n - 1] >= end {",
+      "replace": "pts[0] != 0 || pts[n - 1] > end {",
+      "why": "最後の開始が終端と等しいトラックを通すと、尺 0 のフレームを切り出す。",
+      "witness": "valid_track"
+    },
+    {
+      "id": "timeline-picture-strict",
+      "file": "timeline.rs",
+      "find": "            { pts[i] <= time },",
+      "replace": "            { pts[i] < time },",
+      "why": "焼き込み元の探索で等号を落とすと、開始時刻ちょうどのサンプルが前の絵になる。",
+      "witness": "picture_at"
+    },
+    {
+      "id": "timeline-trim-empty-selection",
+      "file": "timeline.rs",
+      "find": "    if start >= stop || stop > end {",
+      "replace": "    if start > stop || stop > end {",
+      "why": "IN = OUT を通すと、サンプルのないトラックを書き出す。",
+      "witness": "trim_intervals"
+    },
+    {
+      "id": "timeline-trim-in-boundary-previous",
+      "file": "timeline.rs",
+      "find": "            { pts[i] <= start },",
+      "replace": "            { pts[i] < start },",
+      "why": "IN と一致した開始を前のフレームに割り当てると、尺 0 のフレームが先頭に入る。",
+      "witness": "trim_intervals"
+    },
+    {
+      "id": "timeline-trim-out-boundary-next",
+      "file": "timeline.rs",
+      "find": "            { pts[i] < stop },",
+      "replace": "            { pts[i] <= stop },",
+      "why": "OUT と一致した開始を含めると、尺 0 のフレームが末尾に入る。",
+      "witness": "trim_intervals"
+    },
+    {
+      "id": "timeline-quantize-admit-too-few",
+      "file": "timeline.rs",
+      "find": "    if target < u128::from(count) || target > u128::from(u64::MAX) {",
+      "replace": "    if target + 1 < u128::from(count) || target > u128::from(u64::MAX) {",
+      "why": "総 tick が枚数に 1 足りない入力を通すと、最後のサンプルに tick を配れない。",
+      "witness": "quantize_durations_ns_to_ticks"
+    },
+    {
+      "id": "timeline-quantize-accept-zero-duration",
+      "file": "timeline.rs",
+      "find": "    if scale == 0 || ds.is_empty() || ds.contains(&0) {",
+      "replace": "    if scale == 0 || ds.is_empty() {",
+      "why": "尺 0 のサンプルを受理すると、正の尺だけを扱う契約の外に出る。",
+      "witness": "quantize_durations_ns_to_ticks"
+    },
+    {
+      "id": "timeline-trim-scale-eager-raise",
+      "file": "timeline.rs",
+      "find": "    if count > 1 && rounded_ticks(total, source) < u128::from(count) {",
+      "replace": "    if count > 1 && rounded_ticks(total, source) <= u128::from(count) {",
+      "why": "足りているのに timescale を引き上げると、元の時計を保つ約束が破れる。",
+      "witness": "quantize_trim_durations"
+    },
+    {
+      "id": "timeline-trim-scale-round-down",
+      "file": "timeline.rs",
+      "find": "        if wanted % span != 0 {\n            raised += 1;\n        }\n",
+      "replace": "",
+      "why": "引き上げる timescale を切り捨てると、総 tick が枚数に 1 足りなくなる。",
+      "witness": "quantize_trim_durations"
+    },
+    {
+      "id": "timeline-trim-scale-keeps-source",
+      "file": "timeline.rs",
+      "find": "        scale = raised;\n",
+      "replace": "        scale = source;\n",
+      "why": "計算した timescale を使わないと、粗い時計のまま量子化して失敗する。",
+      "witness": "quantize_trim_durations"
     }
   ]
 }
