@@ -676,13 +676,18 @@ fn t2b_export_share_mp4_full_trimmed_trash_original_and_legacy_refusal() {
     let _ = rpc.call("bundle.close", &json!({ "lease_id": lease_id }));
 
     // 1. Full bundle export (no trim).
-    let full_mp4 = tmp.path().join("full-share.mp4");
+    let full_mp4 = tmp.path().join("shares").join("full-share.mp4");
     let full_resp = rpc.call(
         "export.share_mp4",
         &json!({
             "bundle_id": src_id,
             "output_path": full_mp4,
         }),
+    );
+    assert_eq!(
+        full_resp["info_codes"],
+        json!(["created_dest_dir"]),
+        "new MP4 parent: {full_resp}"
     );
     assert_eq!(
         full_resp["audio_included"], true,
@@ -716,7 +721,7 @@ fn t2b_export_share_mp4_full_trimmed_trash_original_and_legacy_refusal() {
     );
 
     // 2. Failing export (`AlreadyExists`) with `trash_original: true` MUST NOT trash source!
-    let (_code, _msg) = rpc.call_err(
+    let (code, msg) = rpc.call_err(
         "export.share_mp4",
         &json!({
             "bundle_id": src_id,
@@ -724,6 +729,7 @@ fn t2b_export_share_mp4_full_trimmed_trash_original_and_legacy_refusal() {
             "trash_original": true,
         }),
     );
+    assert_eq!(code, i64::from(RPC_ERR_CONFLICT), "existing MP4: {msg}");
     let list_after_err = rpc.call("bundle.list", &json!({ "state": "active" }));
     assert!(
         list_after_err["bundles"]

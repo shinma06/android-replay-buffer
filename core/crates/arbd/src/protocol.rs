@@ -1409,6 +1409,9 @@ impl ExportDurations {
 /// Response payload for `export.trim`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportTrimResponse {
+    /// Reports a destination directory created by this export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub info_codes: Vec<String>,
     /// Requested and measured durations.
     #[serde(flatten, default)]
     pub durations: ExportDurations,
@@ -1486,6 +1489,9 @@ pub struct ExportPngParams {
 /// Response payload for `export.png`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportPngResponse {
+    /// Reports a destination directory created by this export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub info_codes: Vec<String>,
     /// Written PNG file path.
     pub output_path: PathBuf,
     /// PNG export dimensions, backend, and size report.
@@ -1698,6 +1704,9 @@ pub struct ExportShareMp4Params {
 /// Response payload for `export.share_mp4`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportShareMp4Response {
+    /// Reports a destination directory created by this export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub info_codes: Vec<String>,
     /// Requested and measured durations.
     #[serde(flatten, default)]
     pub durations: ExportDurations,

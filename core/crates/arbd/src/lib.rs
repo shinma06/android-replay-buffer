@@ -2146,7 +2146,7 @@ impl DaemonState {
         trim_range::time_pair(parsed.in_time_ns, parsed.out_time_ns)?;
         let (path, existing) = self.resolve_bundle_path(&parsed.bundle_id_or_path)?;
         let user_cfg = self.lock(&self.user_config, "user config")?.clone();
-        let (dest_parent, mut created) = self.resolve_output_dir(
+        let dest_parent = self.export_output_dir(
             parsed.dest_dir.as_deref(),
             user_cfg.output_dir_override.as_deref(),
             self.catalog.managed_bundles_root(),
@@ -2161,7 +2161,7 @@ impl DaemonState {
                     "共有 MP4 の出力先を作成できません".into(),
                 ));
             }
-            created |= save_policy::probe_output_parent(output)?;
+            save_policy::check_export_dir(save_policy::output_parent(output)?)?;
         }
         // R3 S9: exports run outside the media mutex `M` with their own codec backend.
         let backend = default_codec_backend();
@@ -2173,7 +2173,21 @@ impl DaemonState {
         };
         let mut resp = media_engine::export_trim(&ctx, &path, source_id, &dest_parent, &parsed)?;
         resp.share_mp4_path = resp.share_mp4_path.as_deref().map(public_path);
-        save_policy::export_result(resp, created.then_some("created_dest_dir"))
+        Ok(serde_json::to_value(resp)?)
+    }
+
+    fn export_output_dir(
+        &self,
+        explicit: Option<&Path>,
+        configured: Option<&Path>,
+        fallback: &Path,
+        source: Option<&Path>,
+    ) -> Result<PathBuf, DaemonError> {
+        let dir = self
+            .validate_output_dir(explicit, configured, source)?
+            .unwrap_or(fallback);
+        save_policy::check_export_dir(dir)?;
+        Ok(public_path(dir))
     }
 
     fn handle_export_png(&self, params: Value) -> Result<Value, DaemonError> {
@@ -2190,7 +2204,7 @@ impl DaemonState {
             parsed.output_dir.as_deref(),
             Some(&path),
         )?;
-        let created = save_policy::probe_output_parent(&output_path)?;
+        save_policy::check_export_dir(save_policy::output_parent(&output_path)?)?;
         let source_id = existing.as_ref().map(|e| e.bundle_id.as_str());
         let backend = default_codec_backend();
         let ctx = ExportContext {
@@ -2201,7 +2215,7 @@ impl DaemonState {
         };
         let resp =
             media_engine::export_png(&ctx, &path, source_id, parsed.frame_index, &output_path)?;
-        save_policy::export_result(resp, created.then_some("created_dest_dir"))
+        Ok(serde_json::to_value(resp)?)
     }
 
     fn handle_export_share_mp4(&self, params: Value) -> Result<Value, DaemonError> {
@@ -2214,29 +2228,28 @@ impl DaemonState {
         let (path, existing) = self.resolve_bundle_path(&parsed.bundle_id)?;
         let user_cfg = self.lock(&self.user_config, "user config")?.clone();
 
-        let (dest_parent, mut created) = if parsed.keep_bundle {
-            self.resolve_output_dir(
+        let dest_parent = if parsed.keep_bundle {
+            self.export_output_dir(
                 parsed.dest_dir.as_deref(),
                 user_cfg.output_dir_override.as_deref(),
                 self.catalog.managed_bundles_root(),
                 Some(&path),
             )?
         } else {
-            (self.catalog.managed_bundles_root().to_owned(), false)
+            self.catalog.managed_bundles_root().to_owned()
         };
         let share_mp4_path = if let Some(explicit) = &parsed.output_path {
             self.validate_output_location(explicit, "output_path", Some(&path))?;
             self.reject_data_dir_state_file(explicit, "output_path")?;
-            created |= save_policy::probe_output_parent(explicit)?;
+            save_policy::check_export_dir(save_policy::output_parent(explicit)?)?;
             explicit.clone()
         } else {
-            let (base_dir, created_base) = self.resolve_output_dir(
+            let base_dir = self.export_output_dir(
                 parsed.dest_dir.as_deref(),
                 user_cfg.output_dir_override.as_deref(),
                 &std::path::absolute(self.paths.data_dir.join("exports"))?,
                 Some(&path),
             )?;
-            created |= created_base;
             let stem = next_id("share");
             let file_name = if parsed.burn_taps {
                 format!("{stem}-taps.mp4")
@@ -2245,9 +2258,6 @@ impl DaemonState {
             };
             let output = base_dir.join(file_name);
             self.reject_data_dir_state_file(&output, "dest_dir")?;
-            if parsed.dest_dir.is_none() && user_cfg.output_dir_override.is_none() {
-                created |= save_policy::probe_output_parent(&output)?;
-            }
             output
         };
 
@@ -2267,7 +2277,7 @@ impl DaemonState {
             &parsed,
         )?;
         resp.share_mp4_path = public_path(&resp.share_mp4_path);
-        save_policy::export_result(resp, created.then_some("created_dest_dir"))
+        Ok(serde_json::to_value(resp)?)
     }
 
     fn handle_media_decode_audio_pcm(&self, params: Value) -> Result<Value, DaemonError> {

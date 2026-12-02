@@ -319,21 +319,59 @@ pub fn export_frame_png_with_metadata(
     let input_path = input_mp4.as_ref();
     let out_path = output_png.as_ref();
     ensure_output_is_not_input(input_path, out_path)?;
-    let track = Mp4VideoTrack::open(input_path)?;
-    track.require_no_b_frames("export_frame_png")?;
-    let decoded = backend.decode_frame(&track, frame_index, PixelFormat::Rgb24)?;
-    let rgb = decoded.to_rgb24()?;
+    PreparedFramePng::decode(input_path, frame_index, backend)?.write(out_path, metadata)
+}
 
-    let output_bytes = write_atomically(out_path, Publish::NoReplace, |writer| {
-        write_png(writer, &rgb, frame_index, metadata)
-    })?;
-    Ok(PngExportReport {
-        frame_index,
-        width: rgb.width,
-        height: rgb.height,
-        backend_name: backend.name().to_owned(),
-        output_bytes,
-    })
+/// A decoded frame that can be published after the caller prepares its destination.
+#[derive(Debug)]
+pub struct PreparedFramePng {
+    rgb: crate::codec::RgbImage,
+    frame_index: u64,
+    backend_name: String,
+}
+
+impl PreparedFramePng {
+    /// Decodes the requested frame without accessing an output path.
+    ///
+    /// # Errors
+    /// Returns an error if the track, frame index or decoded pixels are invalid.
+    pub fn decode(
+        input: &Path,
+        frame_index: u64,
+        backend: &dyn VideoCodecBackend,
+    ) -> Result<Self, MediaError> {
+        let track = Mp4VideoTrack::open(input)?;
+        track.require_no_b_frames("export_frame_png")?;
+        let rgb = backend
+            .decode_frame(&track, frame_index, PixelFormat::Rgb24)?
+            .to_rgb24()?;
+        Ok(Self {
+            rgb,
+            frame_index,
+            backend_name: backend.name().to_owned(),
+        })
+    }
+
+    /// Encodes and atomically publishes the PNG without replacing an existing file.
+    ///
+    /// # Errors
+    /// Returns an error if encoding or publication fails.
+    pub fn write(
+        self,
+        path: &Path,
+        metadata: &PngExportMetadata,
+    ) -> Result<PngExportReport, MediaError> {
+        let output_bytes = write_atomically(path, Publish::NoReplace, |writer| {
+            write_png(writer, &self.rgb, self.frame_index, metadata)
+        })?;
+        Ok(PngExportReport {
+            frame_index: self.frame_index,
+            width: self.rgb.width,
+            height: self.rgb.height,
+            backend_name: self.backend_name,
+            output_bytes,
+        })
+    }
 }
 
 fn write_png(

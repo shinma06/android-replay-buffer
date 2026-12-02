@@ -738,14 +738,20 @@ fn verify_frame_png_destinations(
     );
 }
 
-fn verify_mid_gop_trim_and_png(client: &mut TestIpcClient, bundle_id: &str, tmp: &TempDir) {
+fn verify_mid_gop_trim(client: &mut TestIpcClient, bundle_id: &str, tmp: &TempDir) {
     let trim_res = client.call(
         "export.trim",
         &json!({
             "bundle_id_or_path": bundle_id,
             "in_frame_index": 17,
             "out_frame_index": 49,
+            "dest_dir": tmp.path().join("external-trims"),
         }),
+    );
+    assert_eq!(
+        trim_res["info_codes"],
+        json!(["created_dest_dir"]),
+        "new bundle parent: {trim_res}"
     );
     assert_eq!(
         trim_res["trim_report"]["output_frame_count"], 33,
@@ -800,8 +806,10 @@ fn verify_mid_gop_trim_and_png(client: &mut TestIpcClient, bundle_id: &str, tmp:
         Some(49),
         "trimmed last frame 32 must carry exact barcode 49"
     );
+}
 
-    let png_path = tmp.path().join("frame43.png");
+fn verify_png_export(client: &mut TestIpcClient, bundle_id: &str, tmp: &TempDir) {
+    let png_path = tmp.path().join("frames").join("frame43.png");
     let png_res = client.call(
         "export.png",
         &json!({
@@ -809,6 +817,11 @@ fn verify_mid_gop_trim_and_png(client: &mut TestIpcClient, bundle_id: &str, tmp:
             "frame_index": 43,
             "output_path": png_path,
         }),
+    );
+    assert_eq!(
+        png_res["info_codes"],
+        json!(["created_dest_dir"]),
+        "new PNG parent: {png_res}"
     );
     assert_eq!(
         png_res["report"]["frame_index"], 43,
@@ -883,7 +896,8 @@ fn scenario_01_normal_capture_save_inspect_shm_scrub_mid_gop_trim_png() {
     assert_eq!(summary["tap_main_count"], 1, "must contain 1 main tap");
 
     verify_shm_scrub_and_seek(&mut client, &bundle_id, &paths.cache_dir);
-    verify_mid_gop_trim_and_png(&mut client, &bundle_id, &tmp);
+    verify_mid_gop_trim(&mut client, &bundle_id, &tmp);
+    verify_png_export(&mut client, &bundle_id, &tmp);
 
     assert_eq!(
         snapshot_directory(&bundle_path),
@@ -1300,6 +1314,66 @@ fn scenario_07_device_reboot_boot_id_hard_boundary() {
         );
     }
 
+    server.shutdown();
+}
+
+#[test]
+fn refused_exports_leave_missing_destination_directories_absent() {
+    let tmp = TempDir::new().expect("tempdir");
+    let server = DaemonServer::start(DaemonConfig::new(isolated_paths(&tmp))).expect("start arbd");
+    let mut rpc = TestIpcClient::connect(server.endpoint());
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fixtures/legacy-schema4/replay-trim-parity/replay-20240101-000000-manual-feedface");
+    let bundle = tmp.path().join("legacy");
+    copy_dir_recursive(&fixture, &bundle);
+    let trim = tmp.path().join("trim");
+    let share = tmp.path().join("share");
+    let keep = tmp.path().join("keep");
+    let copy = tmp.path().join("copy");
+    let png = tmp.path().join("png");
+    for (method, params) in [
+        (
+            "export.trim",
+            json!({"bundle_id_or_path": bundle, "in_frame_index": 2, "out_frame_index": 9,
+            "dest_dir": trim.join("nested")}),
+        ),
+        (
+            "export.share_mp4",
+            json!({"bundle_id": bundle, "in_frame_index": 2, "out_frame_index": 99999,
+            "output_path": share.join("clip.mp4")}),
+        ),
+        (
+            "export.share_mp4",
+            json!({"bundle_id": bundle, "in_frame_index": 2, "out_frame_index": 9,
+            "keep_bundle": true, "dest_dir": keep, "output_path": copy.join("clip.mp4")}),
+        ),
+        (
+            "export.frame_png",
+            json!({"bundle_id_or_path": bundle, "frame_index": 99999,
+            "output_path": png.join("frame.png")}),
+        ),
+    ] {
+        let error = rpc.call_error_object(method, &params);
+        assert_eq!(error["code"], -32602, "{method}: {error}");
+        assert_eq!(
+            error["data"]["error_code"], "INVALID_PARAMS",
+            "{method}: {error}"
+        );
+        if method == "export.trim" {
+            assert!(
+                error.to_string().contains("boundary frame 2 is unanchored"),
+                "{error}"
+            );
+        }
+    }
+    let leftovers: Vec<_> = [trim, share, keep, copy, png]
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "refused exports created {leftovers:?}"
+    );
     server.shutdown();
 }
 
