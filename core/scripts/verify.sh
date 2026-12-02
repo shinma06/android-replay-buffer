@@ -26,7 +26,8 @@ cargo test --manifest-path "${CORE_DIR}/Cargo.toml" --workspace
 echo "==> [4/10] license check (GPL/AGPL-free guard)"
 python3 "${CORE_DIR}/scripts/check-licenses.py" --manifest-path "${CORE_DIR}/Cargo.toml"
 
-echo "==> [5/10] architecture structural guards (RS-1..RS-6)"
+echo "==> [5/10] architecture structural guards (RS-1..RS-7, RS-7 self-test)"
+python3 "${CORE_DIR}/scripts/check-architecture.py" --self-test
 python3 "${CORE_DIR}/scripts/check-architecture.py"
 
 echo "==> [6/10] PDD Kit anti-cheat self-test (every rule catches its bypass)"

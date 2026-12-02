@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Layer-4 PDD Rust structural guards (RS-1..RS-6).
+"""Layer-4 PDD Rust structural guards (RS-1..RS-7).
 
 Pure stdlib + `cargo metadata`. Scans non-test production Rust only: `#[cfg(test)]` /
 `#[cfg(kani)]` items and `*tests.rs` files are stripped before matching.
+
+`--self-test` proves RS-7 (S2C wrapper purity) on synthetic sources and on the real wrappers
+with an injected regression, without touching the working tree.
 """
 
 from __future__ import annotations
@@ -35,6 +38,21 @@ CLIENT_NON_RPC = {"timeline.sqlite"}
 HUMAN_MANAGED_RPC = {
     "capture.start", "capture.stop", "config.update", "bundle.trash", "bundle.restore",
     "bundle.gc", "bundle.forget", "save.list_jobs", "save.retry", "save.retarget", "save.discard",
+}
+
+# RS-7 (X1 seam, docs/proofs/tcb-axioms.md): production wrappers that delegate their decision or
+# accounting arithmetic to the Verus-verified `arb-verified` kernel. Each must still call its kernel
+# (a comment does not count) and must not grow a hand-rolled copy of the delegated arithmetic.
+# rel path -> (kernel module, forbidden production patterns)
+RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\(\s*u128::from\b", r"\bhost_free_bytes\s*\.\s*saturating_sub\(")
+S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "arb-storage/src/ring.rs": ("ring", RING_ARITHMETIC),
+    "arb-core/src/state.rs": ("ring", (RING_ARITHMETIC[1],)),
+    "arb-core/src/selection.rs": ("select", ()),
+    "arb-core/src/save_window.rs": ("select", ()),
+    "arb-core/src/video_commit.rs": ("video_commit", ()),
+    "arb-media/src/timeline.rs": ("timeline", ()),
+    "arbd/src/trim_range.rs": ("select", ()),
 }
 
 OS_CFG = re.compile(r"\bcfg(?:_attr)?!?\(.*\b(?:target_os|target_family|unix|windows)\b")
@@ -107,13 +125,17 @@ def join_cfg_predicates(src: str) -> str:
     return "".join(out)
 
 
+def production_text(raw: str) -> str:
+    """Production view of one Rust file: no comments, no `#[cfg(test)]`/`#[cfg(kani)]` items."""
+    return join_cfg_predicates(strip_test_items(strip_comments(raw)))
+
+
 def production_sources():
     for path in sorted(CRATES.glob("*/src/**/*.rs")):
         rel = path.relative_to(CRATES).as_posix()
         if path.name.endswith("tests.rs") or "/tests/" in rel or path.name == "kani_proofs.rs":
             continue
-        src = join_cfg_predicates(strip_test_items(strip_comments(path.read_text(encoding="utf-8"))))
-        yield rel, src
+        yield rel, production_text(path.read_text(encoding="utf-8"))
 
 
 # Raw strings, strings and char literals, matched left to right so a quote inside one
@@ -125,6 +147,79 @@ def grep(src: str, pattern: re.Pattern[str]):
     for n, line in enumerate(src.split("\n"), 1):
         if pattern.search(LITERAL.sub("_", line)):
             yield n, line.strip()
+
+
+def rs7_violations(rel: str, src: str) -> list[str]:
+    """RS-7 for one delegated wrapper; `src` is its production view (`production_text`)."""
+    kernel, forbidden = S2C_WRAPPERS[rel]
+    out: list[str] = []
+    call = re.compile(rf"\barb_verified\s*::\s*(?:{kernel}\b|\{{[^}}]*\b{kernel}\b)")
+    if not call.search(src):
+        out.append(f"{rel} no longer calls `arb_verified::{kernel}` in production code; "
+                   "the verified kernel must make this decision (S2C=0)")
+    for pattern in forbidden:
+        for n, line in grep(src, re.compile(pattern)):
+            out.append(f"{rel}:{n}: hand-rolled arithmetic duplicates `arb_verified::{kernel}`: {line}")
+    return out
+
+
+def rs7_wrappers() -> None:
+    for rel in S2C_WRAPPERS:
+        path = CRATES / rel
+        if not path.is_file():
+            fail("RS-7", f"{rel} is missing; update S2C_WRAPPERS if the wrapper moved")
+            continue
+        for msg in rs7_violations(rel, production_text(path.read_text(encoding="utf-8"))):
+            fail("RS-7", msg)
+
+
+def self_test() -> int:
+    """RS-7 negative and positive cases. Needs no cargo and never writes to the working tree."""
+    problems: list[str] = []
+
+    def expect(label: str, rel: str, raw: str, violations: bool) -> None:
+        got = rs7_violations(rel, production_text(raw))
+        if bool(got) != violations:
+            problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
+
+    for rel, (kernel, forbidden) in S2C_WRAPPERS.items():
+        ok = "use arb_verified::ring::{self, Meta};\nfn f() { ring::plan(); }\n" if kernel == "ring" else \
+            f"use arb_verified::{kernel} as kernel;\nfn f() {{ kernel::go(); }}\n"
+        expect(f"{rel}: delegating wrapper is clean", rel, ok, False)
+        expect(f"{rel}: grouped import counts as a call", rel,
+               f"use arb_verified::{{{kernel}, other}};\n", False)
+        expect(f"{rel}: kernel never called", rel, "fn f() { local_copy(); }\n", True)
+        expect(f"{rel}: kernel named only in a comment", rel, f"// arb_verified::{kernel}\nfn f() {{}}\n", True)
+        expect(f"{rel}: kernel called only under cfg(test)", rel,
+               f"#[cfg(test)]\nmod tests {{ use arb_verified::{kernel}; }}\n", True)
+        for pattern in forbidden:
+            literal = {RING_ARITHMETIC[0]: "total.saturating_add(u128::from(x))",
+                       RING_ARITHMETIC[1]: "host_free_bytes.saturating_sub(incoming)"}[pattern]
+            expect(f"{rel}: `{literal}` in production", rel, f"{ok}fn g() {{ let _ = {literal}; }}\n", True)
+            expect(f"{rel}: `{literal}` in cfg(test)", rel,
+                   f"{ok}#[cfg(test)]\nmod tests {{ fn g() {{ let _ = {literal}; }} }}\n", False)
+            expect(f"{rel}: `{literal}` in a comment", rel, f"{ok}// {literal}\n", False)
+            expect(f"{rel}: `{literal}` in a string", rel, f'{ok}const S: &str = "{literal}";\n', False)
+    # The real wrappers pass today and fail once the delegated arithmetic comes back.
+    for rel, (_, forbidden) in S2C_WRAPPERS.items():
+        path = CRATES / rel
+        if not path.is_file():
+            problems.append(f"{rel}: wrapper file is missing")
+            continue
+        raw = path.read_text(encoding="utf-8")
+        expect(f"{rel}: real wrapper", rel, raw, False)
+        for literal in ("host_free_bytes.saturating_sub(x)", "t.saturating_add(u128::from(x))",
+                        "t.saturating_sub(u128::from(x))"):
+            if any(re.search(p, literal) for p in forbidden):
+                expect(f"{rel}: real wrapper + injected `{literal}`", rel,
+                       raw + f"\nfn injected() {{ let _ = {literal}; }}\n", True)
+    for p in problems:
+        print(f"check-architecture self-test: {p}", file=sys.stderr)
+    if problems:
+        print(f"check-architecture self-test: FAILED ({len(problems)} case(s))", file=sys.stderr)
+        return 1
+    print("check-architecture self-test: OK (RS-7)")
+    return 0
 
 
 def rs1_dag() -> None:
@@ -157,7 +252,10 @@ def rs1_dag() -> None:
 
 
 def main() -> int:
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
     rs1_dag()
+    rs7_wrappers()
     rpc_dispatched: set[str] = set()
     for rel, src in production_sources():
         crate = rel.split("/", 1)[0]
@@ -227,7 +325,7 @@ def main() -> int:
             print(f"check-architecture: {f}", file=sys.stderr)
         print(f"check-architecture: FAILED ({len(failures)} violation(s))", file=sys.stderr)
         return 1
-    print(f"check-architecture: OK (RS-1..RS-6; {len(rpc_dispatched)} RPC methods in parity)")
+    print(f"check-architecture: OK (RS-1..RS-7; {len(rpc_dispatched)} RPC methods in parity)")
     return 0
 
 
