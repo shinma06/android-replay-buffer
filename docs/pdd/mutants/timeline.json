@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "kernel": "timeline",
+  "mutants": [
+    {
+      "id": "timeline-hold-wide",
+      "file": "timeline.rs",
+      "find": "Some(start + (end - start).min(2_147_483_647))",
+      "replace": "Some(end)",
+      "why": "hold を一括出力すると u32 上限も超える。hold_step の正確な分割幅と i32 上限が破れる。"
+    },
+    {
+      "id": "timeline-hold-signed",
+      "file": "timeline.rs",
+      "find": "(end - start).min(2_147_483_647)",
+      "replace": "(end - start).min(4_294_967_295)",
+      "why": "符号付きプレーヤーで負になる差分を許すと K25 の最大幅を超える。"
+    },
+    {
+      "id": "timeline-overlay-drop-out",
+      "file": "timeline.rs",
+      "find": "let target = if self.index == self.starts.len() {\n            self.end",
+      "replace": "let target = if self.index == self.starts.len() {\n            prev",
+      "why": "最後の画像で終了すると、OUT に到達したときだけ終了できる契約が破れる。"
+    },
+    {
+      "id": "timeline-overlay-skip-picture",
+      "file": "timeline.rs",
+      "find": "{\n            self.starts[self.index]\n        };",
+      "replace": "{\n            self.end\n        };",
+      "why": "途中の画像・ジェスチャー境界を飛ばすと、未出力の開始時刻をまたぐ。"
+    },
+    {
+      "id": "timeline-normalize-duplicate",
+      "file": "timeline.rs",
+      "find": "stamp.max(prev + 1)",
+      "replace": "stamp.max(prev)",
+      "why": "同じ PTS で正規化後の時刻が重なり、狭義単調性を失う。"
+    },
+    {
+      "id": "timeline-normalize-no-tail-room",
+      "file": "timeline.rs",
+      "find": "stamp.max(prev + 1).min(i64::MAX - remaining)",
+      "replace": "stamp.max(prev + 1)",
+      "why": "大きな時刻で後続フレームと終端の 1 ns を確保できなくなる。"
+    },
+    {
+      "id": "timeline-display-strict",
+      "file": "timeline.rs",
+      "find": "{ pts(i) <= time };",
+      "replace": "{ pts(i) < time };",
+      "why": "開始時刻と一致した表示位置が前の絵になる。探索述語の等号を検査する。"
+    },
+    {
+      "id": "timeline-out-inclusive",
+      "file": "timeline.rs",
+      "find": "{ pts[i] < time }",
+      "replace": "{ pts[i] <= time }",
+      "why": "OUT と一致した開始を含めると、直前のフレームを返す契約が破れる。"
+    },
+    {
+      "id": "timeline-trim-missing-left-clip",
+      "file": "timeline.rs",
+      "find": "boundary.min(stop) - pts[k].max(start)",
+      "replace": "boundary.min(stop) - pts[k]",
+      "why": "先頭フレームで IN より前の尺も数え、交差長と累積尺がずれる。"
+    },
+    {
+      "id": "timeline-trim-missing-right-clip",
+      "file": "timeline.rs",
+      "find": "boundary.min(stop) - pts[k].max(start)",
+      "replace": "boundary - pts[k].max(start)",
+      "why": "末尾を OUT で切らないと、元の表示終端までの余分な尺が入る。"
+    },
+    {
+      "id": "timeline-trim-zero-first",
+      "file": "timeline.rs",
+      "find": "ds.push(duration);",
+      "replace": "ds.push(if k == first { 0 } else { duration });",
+      "why": "選択先頭を 0 ns のまま残すと、正の尺を要求する不変条件が破れる。"
+    },
+    {
+      "id": "timeline-trim-short-total",
+      "file": "timeline.rs",
+      "find": "ds.push(duration);",
+      "replace": "ds.push(if k == last && duration > 1 { duration - 1 } else { duration });",
+      "why": "全フレームを正に保っても、最後を 1 ns 縮めると OUT − IN と一致しない。"
+    },
+    {
+      "id": "timeline-quantize-zero",
+      "file": "timeline.rs",
+      "find": "rounded_ticks(elapsed, scale).max(prev + 1)",
+      "replace": "rounded_ticks(elapsed, scale).max(prev)",
+      "why": "サブ tick 入力で現在と直前の境界が一致し、正の tick 差分を失う。"
+    },
+    {
+      "id": "timeline-quantize-no-reservation",
+      "file": "timeline.rs",
+      "find": ".max(prev + 1).min(target - u128::from(remaining))",
+      "replace": ".max(prev + 1)",
+      "why": "末尾用の tick を使い切り、接頭辞の境界と最終合計の保証が破れる。"
+    },
+    {
+      "id": "timeline-quantize-round-down",
+      "file": "timeline.rs",
+      "find": "u128::from(scale) + 500_000_000",
+      "replace": "u128::from(scale) + 0",
+      "why": "半 tick を切り捨てると累積の四捨五入式が破れる。"
+    },
+    {
+      "id": "timeline-quantize-wrap-stts",
+      "file": "timeline.rs",
+      "find": "u32::try_from(end - prev)",
+      "replace": "u32::try_from((end - prev) % 4_294_967_296u128)",
+      "why": "u32 上限超過を下位 32 bit に折り返すと拒否判定と出力差分の厳密性が破れる。"
+    }
+  ]
+}
