@@ -5,14 +5,12 @@
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); unwinding assertions stay enabled.
 //!
-//! Harnesses gated by `cfg_attr(feature = "kani-extended", kani::proof, ...)` did not verify
-//! within five minutes locally (Kani 0.68 / CBMC 6.11). They run only with
-//! `cargo kani -p <crate> --features kani-extended` and in the non-blocking `kani-extended`
-//! job of `.github/workflows/pdd-kani.yml`; `docs/proofs/tcb-axioms.md` §2.6 and §3.2 list them
-//! and the plan to retire the job. K2 and K4 do not keep an extended set: `arb_verified::select`
-//! and `arb_verified::ring` prove them for arbitrary lengths, so the required harnesses here are
-//! lightweight CBMC cross-checks of those kernels (X1 seam).
-#![cfg_attr(not(feature = "kani-extended"), allow(dead_code))]
+//! Every harness here is required: none is gated by `kani-extended`. `arb_verified::select`,
+//! `arb_verified::clock`, `arb_verified::ring` and `arb_verified::stride` prove K2, K3, K4 and
+//! the K7 decimation for arbitrary lengths, so their harnesses here are lightweight CBMC
+//! cross-checks of those kernels and their wrappers (X1 seam). K6 monotonicity on displays that
+//! are not a power of two rests on the IEEE 754 rounding axiom TCB-29
+//! (`docs/proofs/tcb-axioms.md`).
 
 // K11 (PDD G8): live audio policy harnesses, kept in their own file.
 mod k11_audio_policy;
@@ -38,9 +36,10 @@ use crate::state::{
     RingEvictionPlanner, RingWriteDecision, SaveJob, SaveJobEvent, SaveJobState,
 };
 use crate::time::{
-    ClockTimeline, ClockTimelineConfig, DeviceClockTriple, PcSyncProbe, TimeAlignment,
-    TimestampSemantics, UncertaintyReason,
+    ClockTimeline, ClockTimelineConfig, PcSyncProbe, TimeAlignment, TimestampSemantics,
+    UncertaintyReason,
 };
+use arb_verified::clock::Triple;
 use arb_verified::select::{AlignMeta, RecMeta, WinKind, WinMeta};
 
 fn any_boot() -> String {
@@ -708,22 +707,6 @@ fn k3_elapsed_same_boot() {
     }
 }
 
-fn timeline_with_triples(n: usize) -> ClockTimeline {
-    let mut tl = ClockTimeline::new(ClockTimelineConfig::new());
-    let mut i = 0;
-    while i < n {
-        let t = DeviceClockTriple {
-            boot_id: "a".to_owned(),
-            boottime_ns: kani::any(),
-            monotonic_ns: kani::any(),
-            realtime_ns: kani::any(),
-        };
-        let _ = tl.ingest_device_triple(t, kani::any());
-        i += 1;
-    }
-    tl
-}
-
 fn assert_well_formed(al: &TimeAlignment) {
     if let TimeAlignment::Bounded {
         min_boottime_ns,
@@ -735,79 +718,13 @@ fn assert_well_formed(al: &TimeAlignment) {
     }
 }
 
-/// Split per concrete triple count: the symbolic-count variant exceeded the 15-minute CBMC
-/// timebox (three fully symbolic `ingest_device_triple` calls). Even one triple stays
-/// `kani-extended`: building any `ClockTimeline` goes through `ingest_device_triple`, whose
-/// `BTreeMap<String, BootEpochState>` entry, `String` clone and `Vec<DiscontinuityEvent>`
-/// drop glue exhaust CBMC memory (> 30 GB), with or without a `std::fmt::format` stub; a
-/// single concrete-key `BTreeMap` insert alone takes ~31 s.
-fn k3_map_device_boot_isolated(n: usize) {
-    let tl = timeline_with_triples(n);
-    let mono: i64 = kani::any();
-    let al = tl.map_device_monotonic("a", mono, TimestampSemantics::InputEventTime, 7);
-    assert_well_formed(&al);
-    let cross = tl.map_device_monotonic("b", mono, TimestampSemantics::InputEventTime, 7);
-    assert!(
-        matches!(cross, TimeAlignment::Unanchored { .. }),
-        "cross-boot never anchored"
-    );
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k3_map_device_one_triple_no_panic_and_boot_isolated() {
-    k3_map_device_boot_isolated(1);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k3_map_device_two_triples_no_panic_and_boot_isolated() {
-    k3_map_device_boot_isolated(2);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k3_map_device_monotonic_monotone_on_two_triples() {
-    let tl = timeline_with_triples(2);
-    let (m1, m2): (i64, i64) = (kani::any(), kani::any());
-    kani::assume(m1 <= m2);
-    let a1 = tl.map_device_monotonic("a", m1, TimestampSemantics::InputEventTime, 0);
-    let a2 = tl.map_device_monotonic("a", m2, TimestampSemantics::InputEventTime, 0);
-    if let (
-        TimeAlignment::Anchored {
-            boottime_ns: b1, ..
-        },
-        TimeAlignment::Anchored {
-            boottime_ns: b2, ..
-        },
-    ) = (&a1, &a2)
-    {
-        assert!(b1 <= b2, "anchored monotonic mapping is order preserving");
-    }
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(5))]
-fn k3_map_logcat_wall_no_panic_and_causal_ceiling() {
-    let n = usize::from(kani::any::<u8>() % 3) + 1;
-    let tl = timeline_with_triples(n);
-    let header: i64 = kani::any();
-    let read: Option<i64> = if kani::any() { Some(kani::any()) } else { None };
-    let al = tl.map_logcat_wall("a", header, read, 3);
-    assert_well_formed(&al);
-    if let (TimeAlignment::Anchored { boottime_ns, .. }, Some(read_bt)) = (&al, read) {
-        let tol = i128::from(tl.config().wall_jump_threshold_ns);
-        assert!(
-            i128::from(*boottime_ns) <= i128::from(read_bt) + tol,
-            "never after read ceiling"
-        );
-    }
-    let cross = tl.map_logcat_wall("b", header, read, 3);
-    assert!(matches!(cross, TimeAlignment::Unanchored { .. }));
-}
-
-// K3 slice level: the real `map_*_in_epoch` bodies that `map_device_monotonic` /
-// `map_logcat_wall` call once `epochs.get(boot_id)` has selected a boot epoch, run on fixed
-// stack arrays instead of a `ClockTimeline` built through `ingest_device_triple`.
-fn any_triple() -> DeviceClockTriple {
-    DeviceClockTriple {
-        boot_id: "a".to_owned(),
+// K3 slice level: the real `map_*_in_epoch` wrappers that `map_device_monotonic` /
+// `map_logcat_wall` call once `epochs.get(boot_id)` has selected a boot epoch (TCB-15), run on
+// fixed stack arrays. `arb_verified::clock` proves the placement for arbitrary lengths
+// (`docs/pdd/INTENT-007-clock-mapping.md`); these cross-check the kernel together with the
+// lifting to `TimeAlignment` on up to three triples.
+fn any_triple() -> Triple {
+    Triple {
         boottime_ns: kani::any(),
         monotonic_ns: kani::any(),
         realtime_ns: kani::any(),
@@ -838,7 +755,7 @@ fn assert_tagged(al: &TimeAlignment, boot_id: &str, pc_ingest_cont_ns: i64) {
     }
 }
 
-fn k3_slice_monotonic_no_panic(triples: &[DeviceClockTriple], mono: i64) -> TimeAlignment {
+fn k3_slice_monotonic_no_panic(triples: &[Triple], mono: i64) -> TimeAlignment {
     let cfg = any_config();
     let al = ClockTimeline::map_monotonic_in_epoch(
         &cfg,
@@ -887,6 +804,9 @@ fn k3_slice_map_monotonic_two_triples_no_panic_and_boot_tagged() {
 
 /// Domain: the ingest invariant. `ingest_device_triple` drops a triple whose `monotonic_ns` or
 /// `boottime_ns` is below the previous one, so an epoch's triples are non-decreasing in both.
+/// Two triples form one pair, inside which anchors keep the order of their timestamps. Across
+/// three or more triples only `b1 - half_width_1 <= b2` holds (finding F1, proved as
+/// `arb_verified::clock::lemma_monotonic_order`).
 #[kani::proof]
 #[kani::unwind(4)]
 fn k3_slice_map_monotonic_monotone_on_two_ingest_ordered_triples() {
@@ -915,15 +835,14 @@ fn k3_slice_map_monotonic_monotone_on_two_ingest_ordered_triples() {
         },
     ) = (map(m1), map(m2))
     {
-        assert!(b1 <= b2, "anchored monotonic mapping is order preserving");
+        assert!(b1 <= b2, "anchors inside one pair keep the timestamp order");
     }
 }
 
-/// `wall_jump_indices` ranges over every strictly increasing index set with `idx + 1 < n`
-/// (what `ingest_device_triple` can record), independent of the triples: a superset of the
-/// reachable epochs.
+/// `wall_jump_indices` must be strictly increasing with `idx + 1 < n`, which is what
+/// `arb_verified::clock::ingest_triple` records (C-1).
 fn k3_slice_logcat_ceiling(
-    triples: &[DeviceClockTriple],
+    triples: &[Triple],
     wall_jump_indices: &[usize],
     read: Option<i64>,
     cfg: &ClockTimelineConfig,
@@ -1019,7 +938,8 @@ fn k3_slice_logcat_jump_between(
     let (jump_start, jump_end) = (t0.boottime_ns, t1.boottime_ns);
     kani::assume(jump_start <= jump_end);
     if let Some(forward) = forward_jump {
-        kani::assume((t0.wall_offset_ns() <= t1.wall_offset_ns()) == forward);
+        let wall_offset = |t: &Triple| i128::from(t.realtime_ns) - i128::from(t.boottime_ns);
+        kani::assume((wall_offset(t0) <= wall_offset(t1)) == forward);
     }
     let read = region.map(|r| {
         let read_bt: i64 = kani::any();
@@ -1135,22 +1055,6 @@ fn k3_slice_map_logcat_wall_two_triples_jump_between_read_after_jump_wall_rollba
 fn k3_slice_map_logcat_wall_two_triples_jump_between_without_read() {
     let (al, ..) = k3_slice_logcat_jump_between(None, None);
     assert_tagged(&al, "a", 3);
-}
-
-/// Three triples, every reachable wall-jump index set (`idx + 1 < 3`).
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(5))]
-fn k3_slice_map_logcat_wall_three_triples_with_jumps_causal_ceiling() {
-    let jumps: &[usize] = match kani::any::<u8>() % 3 {
-        0 => &[0],
-        1 => &[1],
-        _ => &[0, 1],
-    };
-    k3_slice_logcat_ceiling(
-        &[any_triple(), any_triple(), any_triple()],
-        jumps,
-        any_read(),
-        &any_config(),
-    );
 }
 
 // ---------------------------------------------------------------- K4
@@ -1837,34 +1741,6 @@ fn k5_bundle_lifecycle() {
 }
 
 // ---------------------------------------------------------------- K6 (arb-core half)
-/// The bounds half is promoted as `k6_map_touch_to_frame_bounds_and_domain`. Monotonicity
-/// compares two symbolic `f64` divisions and stays `kani-extended`: it did not finish within
-/// 250 s even with fixed `1080 -> 460` dimensions.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_map_touch_to_frame_bounds_and_monotonic() {
-    let dw: u32 = kani::any();
-    let dh: u32 = kani::any();
-    let fw: u32 = kani::any();
-    let fh: u32 = kani::any();
-    kani::assume(dw > 0 && dh > 0 && fw > 0 && fh > 0);
-    kani::assume(dw <= 1 << 14 && dh <= 1 << 14 && fw <= 1 << 14 && fh <= 1 << 14);
-    let x1: f64 = kani::any();
-    let x2: f64 = kani::any();
-    let y: f64 = kani::any();
-    let r1 = map_touch_to_frame(x1, y, Some(dw), Some(dh), fw, fh);
-    let r2 = map_touch_to_frame(x2, y, Some(dw), Some(dh), fw, fh);
-    if let Some((px, py)) = r1 {
-        assert!(px >= 0.0 && px <= f64::from(fw - 1) && py >= 0.0 && py <= f64::from(fh - 1));
-    } else {
-        assert!(!(x1 >= 0.0 && x1 <= f64::from(dw) && y >= 0.0 && y <= f64::from(dh)));
-    }
-    if let (Some((p1, _)), Some((p2, _))) = (r1, r2) {
-        if x1 <= x2 {
-            assert!(p1 <= p2, "monotonic non-decreasing");
-        }
-    }
-}
-
 /// Bounds half of K6 with symbolic display/frame dimensions (`<= 2^14`, including `0`), every
 /// display-geometry shape and arbitrary `f64` coordinates (including NaN and infinities).
 #[kani::proof]
@@ -1943,7 +1819,7 @@ fn k6_axis_monotone_on_integer_pixels(axis_x: bool, display: u32, frame: u32) {
 }
 
 /// Domain: every `f64` in `0.0..=display` (`NaN` / out of range map to `None`, covered by
-/// `k6_map_touch_to_frame_bounds_and_monotonic`'s bounds half), concrete dimensions.
+/// `k6_map_touch_to_frame_bounds_and_domain`), concrete dimensions.
 fn k6_axis_monotone_on_any_f64(axis_x: bool, display: u32, frame: u32) {
     let (c1, c2): (f64, f64) = (kani::any(), kani::any());
     let d = f64::from(display);
@@ -1981,17 +1857,6 @@ fn k6_monotonic_y_integer_pixels_2160_to_1080() {
     k6_axis_monotone_on_integer_pixels(false, 2160, 1080);
 }
 
-/// Domain: integer pixels, symbolic dimensions up to 4096. CBMC ceiling: symbolic divisor
-/// exceeded five minutes.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_monotonic_x_integer_pixels_symbolic_dims_le_4096() {
-    let (display, frame): (u32, u32) = (kani::any(), kani::any());
-    kani::assume(0 < display && display <= 4096 && 0 < frame && frame <= 4096);
-    let (u1, u2): (u32, u32) = (kani::any(), kani::any());
-    kani::assume(u1 <= u2 && u2 <= display);
-    k6_axis_monotone(true, f64::from(u1), f64::from(u2), display, frame);
-}
-
 /// Power-of-two dimensions: `/ 1024` and `* 512` only shift the exponent. (A `1 -> 1` frame
 /// is not a monotonicity check: `min(frame - 1)` clamps every output to `0`.)
 #[kani::proof]
@@ -2010,17 +1875,10 @@ fn k6_monotonic_x_any_f64_pow2_1_to_1024() {
     k6_axis_monotone_on_any_f64(true, 1, 1024);
 }
 
-/// CBMC ceiling: symbolic `f64` division by a non-power-of-two constant (`/ 1080`) alone
-/// exceeded five minutes.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_monotonic_x_any_f64_1080_to_460() {
-    k6_axis_monotone_on_any_f64(true, 1080, 460);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_monotonic_y_any_f64_2400_to_1024() {
-    k6_axis_monotone_on_any_f64(false, 2400, 1024);
-}
+// Every `f64` on a display that is not a power of two is out of CBMC's reach: one symbolic
+// division by such a constant (`/ 1080`) did not finish. Monotonicity there follows from IEEE 754
+// round-to-nearest being monotone (TCB-29) and is sampled by the proptest
+// `gesture::tests::map_touch_to_frame_is_monotone`.
 
 // ---------------------------------------------------------------- K7
 fn any_finite_point() -> TouchPoint {

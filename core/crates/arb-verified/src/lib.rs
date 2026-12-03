@@ -9,9 +9,11 @@
 #![cfg_attr(verus_keep_ghost, allow(missing_docs))]
 
 pub mod axis;
+pub mod clock;
 pub mod ring;
 pub mod select;
 pub mod smoke;
+pub mod stride;
 pub mod ticks;
 pub mod tile;
 pub mod timeline;

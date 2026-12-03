@@ -54,12 +54,29 @@ _NS = rf"(?:NANOS_PER_SEC(?:\s+as\s+[iu]\d+)?|{_NS_LITERAL})"
 _DIVIDE = r"(?:/|\.\s*(?:div_euclid|div_floor|div_ceil|checked_div|wrapping_div|saturating_div)\s*\()"
 TICK_ARITHMETIC = (rf"(?:\*\s*{_NS}\s*\)?|\b{_NS}\s*\)|\b{_NS_LITERAL})\s*{_DIVIDE}",
                    rf"\b{_NS}\s*\*[^;]*?{_DIVIDE}")
+# K3 (`clock`): the suspend and wall offsets every mapping starts from, a binary search keyed on
+# the monotonic clock (`partition_point` or `binary_search*`), and direct writes (mutating calls
+# and assignments) to the epoch state whose order and jump indices `clock::ingest_triple` /
+# `clock::drain_oldest` keep (INTENT-007 C-1). A search on another key stays legal: K22 picks the
+# triple nearest to a sync probe in boottime.
+CLOCK_ARITHMETIC = (
+    r"\.\s*sleep_offset_ns\s*\(\s*\)",
+    r"\.\s*wall_offset_ns\s*\(\s*\)",
+    r"\b(?:partition_point|binary_search\w*)\s*\([^;)]*?\bmonotonic_ns\b",
+    r"\.\s*(?:triples|wall_jump_indices)\s*\.\s*(?:push|pop|insert|remove|swap_remove|drain|retain|retain_mut"
+    r"|clear|truncate|extend|append|split_off|sort\w*|dedup\w*|reverse|swap)\s*\(",
+    r"\.\s*(?:triples|wall_jump_indices)\s*=(?!=)",
+)
+# K7 (`stride`): the widened even-stride quotient.
+STRIDE_ARITHMETIC = (r"as\s+u128\s*/",)
 S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-storage/src/ring.rs": ("ring", RING_ARITHMETIC),
     "arb-core/src/state.rs": ("ring", (RING_ARITHMETIC[1],)),
     "arb-core/src/selection.rs": ("select", ()),
     "arb-core/src/save_window.rs": ("select", ()),
     "arb-core/src/video_commit.rs": ("video_commit", ()),
+    "arb-core/src/time.rs": ("clock", CLOCK_ARITHMETIC),
+    "arb-core/src/gesture.rs": ("stride", STRIDE_ARITHMETIC),
     "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
     "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
     "arb-media/src/timeline.rs": ("timeline", ()),
@@ -482,7 +499,36 @@ def self_test() -> int:
         RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
                              "t.saturating_add\n    (u128\n    ::from(x))"],
         RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],
+        CLOCK_ARITHMETIC[0]: ["after.sleep_offset_ns() - before.sleep_offset_ns()", "t\n    .sleep_offset_ns\n    ()"],
+        CLOCK_ARITHMETIC[1]: ["header - before.wall_offset_ns()", "t . wall_offset_ns ( )"],
+        CLOCK_ARITHMETIC[2]: ["triples.partition_point(|t| t.monotonic_ns < monotonic_ns)",
+                              "triples\n    .partition_point(|t| {\n        i128::from(t.monotonic_ns) < m\n    })",
+                              "triples.binary_search_by_key(&m, |t| t.monotonic_ns)",
+                              "triples.binary_search_by(|t| t.monotonic_ns.cmp(&m))"],
+        CLOCK_ARITHMETIC[3]: ["epoch.triples.push(t)", "epoch.wall_jump_indices.retain_mut(|i| *i > 0)",
+                              "epoch\n    .triples\n    .drain(..n)", "self.triples.sort_by_key(|t| t.boottime_ns)"],
+        CLOCK_ARITHMETIC[4]: ["epoch.triples = Vec::new()", "epoch\n    .wall_jump_indices\n    = rebased"],
+        STRIDE_ARITHMETIC[0]: ["i as u128 * last as u128 / (cap - 1) as u128", "i as u128\n    / d"],
     }
+    # Look-alikes that stay legal in a wrapper: the K22 nearest-triple search on boottime, the PC
+    # sleep offset of a sync probe, reads of the epoch state, and writes to its sync probes.
+    allowed = {
+        "arb-core/src/time.rs": [
+            "times.partition_point(|t| t.boottime_ns < probe.dev_boottime_ns)",
+            "probe.pc_recv_sleep_offset_ns() - prev.pc_recv_sleep_offset_ns()",
+            "(epoch.triples.len(), epoch.triples.last(), epoch.wall_jump_indices.is_empty())",
+            "epoch.triples == other.triples",
+            "epoch.valid_probes.push(probe.clone())",
+            "times.partition_point(|t| t.boottime_ns < b); let monotonic_ns = 0",
+            "times.binary_search_by_key(&b, |t| t.boottime_ns)",
+        ],
+        "arb-core/src/gesture.rs": ["x / dw * f64::from(frame_w)", "u128::from(a) / u128::from(b)"],
+    }
+    for rel, literals in allowed.items():
+        k = S2C_WRAPPERS[rel][0]
+        for literal in literals:
+            expect(f"{rel}: `{literal}` stays legal", rel,
+                   f"use arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\nfn g() {{ let _ = {literal}; }}\n", False)
     for rel, (k, forbidden) in S2C_WRAPPERS.items():
         clean = {
             "module alias": f"use arb_verified::{k}::{{self as kernel, Type}};\nfn f() {{ kernel::go(); }}\n",

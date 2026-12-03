@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use arb_verified::clock;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -108,6 +109,16 @@ impl DeviceClockTriple {
     /// Wall-clock offset `realtime_ns - boottime_ns` using widening arithmetic.
     pub fn wall_offset_ns(&self) -> i128 {
         i128::from(self.realtime_ns) - i128::from(self.boottime_ns)
+    }
+
+    /// The three clock readings without the boot identifier, as the verified clock kernel
+    /// `arb_verified::clock` takes them.
+    pub(crate) const fn readings(&self) -> clock::Triple {
+        clock::Triple {
+            boottime_ns: self.boottime_ns,
+            monotonic_ns: self.monotonic_ns,
+            realtime_ns: self.realtime_ns,
+        }
     }
 }
 
@@ -332,6 +343,57 @@ impl RawTimestampObservation {
     }
 }
 
+/// Lifts a kernel placement onto the boot epoch it was computed in. `monotonic_semantics` labels
+/// an anchor that came from a monotonic timestamp.
+fn lift_placement(
+    placement: clock::Placement,
+    boot_id: &str,
+    monotonic_semantics: TimestampSemantics,
+    pc_ingest_cont_ns: i64,
+) -> TimeAlignment {
+    match placement {
+        clock::Placement::Anchored {
+            boottime_ns,
+            half_width_ns,
+            kind,
+        } => TimeAlignment::Anchored {
+            boot_id: boot_id.to_owned(),
+            boottime_ns,
+            half_width_ns,
+            semantics: match kind {
+                clock::AnchorKind::Monotonic => monotonic_semantics,
+                clock::AnchorKind::LogcatHeaderWall => TimestampSemantics::LogcatHeaderWall,
+            },
+        },
+        clock::Placement::Bounded {
+            min_boottime_ns,
+            max_boottime_ns,
+            reason,
+        } => TimeAlignment::Bounded {
+            boot_id: boot_id.to_owned(),
+            min_boottime_ns,
+            max_boottime_ns,
+            reason: lift_reason(reason),
+        },
+        clock::Placement::Unanchored { reason } => TimeAlignment::Unanchored {
+            pc_ingest_cont_ns,
+            reason: lift_reason(reason),
+        },
+    }
+}
+
+const fn lift_reason(reason: clock::Reason) -> UncertaintyReason {
+    match reason {
+        clock::Reason::NoClockAnchor => UncertaintyReason::NoClockAnchor,
+        clock::Reason::DeviceSleepSpanned => UncertaintyReason::DeviceSleepSpanned,
+        clock::Reason::DeviceWallJumpSpanned => UncertaintyReason::DeviceWallJumpSpanned,
+        clock::Reason::ClockSyncStale => UncertaintyReason::ClockSyncStale,
+        clock::Reason::UnbracketedMonotonicExtrapolation => {
+            UncertaintyReason::UnbracketedMonotonicExtrapolation
+        }
+    }
+}
+
 /// Errors returned by explicit clock arithmetic helpers.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -375,6 +437,15 @@ impl ClockTimelineConfig {
             max_anchor_age_ns: DEFAULT_MAX_ANCHOR_AGE_NS,
         }
     }
+
+    /// The thresholds the verified clock kernel reads.
+    const fn kernel(&self) -> clock::ClockCfg {
+        clock::ClockCfg {
+            sleep_threshold_ns: self.sleep_threshold_ns,
+            wall_jump_threshold_ns: self.wall_jump_threshold_ns,
+            max_anchor_age_ns: self.max_anchor_age_ns,
+        }
+    }
 }
 
 impl Default for ClockTimelineConfig {
@@ -383,9 +454,14 @@ impl Default for ClockTimelineConfig {
     }
 }
 
+/// Anchors of one boot epoch.
+///
+/// `triples` and `wall_jump_indices` are written only by `clock::ingest_triple` and
+/// `clock::drain_oldest`. Those keep both device clocks ordered and every jump index on a stored
+/// pair (`docs/pdd/INTENT-007-clock-mapping.md`, C-1), which the logcat mapping requires.
 #[derive(Debug, Clone)]
 struct BootEpochState {
-    triples: Vec<DeviceClockTriple>,
+    triples: Vec<clock::Triple>,
     valid_probes: Vec<PcSyncProbe>,
     wall_jump_indices: Vec<usize>,
 }
@@ -435,15 +511,7 @@ impl ClockTimeline {
             .retain(|id, _| Some(id) == self.current_boot_id.as_ref());
         for epoch in self.epochs.values_mut() {
             if epoch.triples.len() > CAP {
-                epoch.triples.drain(..CAP / 2);
-                epoch.wall_jump_indices.retain_mut(|idx| {
-                    if let Some(new) = idx.checked_sub(CAP / 2) {
-                        *idx = new;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                clock::drain_oldest(&mut epoch.triples, &mut epoch.wall_jump_indices, CAP / 2);
             }
             if epoch.valid_probes.len() > CAP {
                 epoch.valid_probes.drain(..CAP / 2);
@@ -523,47 +591,44 @@ impl ClockTimeline {
             .entry(triple.boot_id.clone())
             .or_insert_with(BootEpochState::new);
 
-        if let Some(prev) = epoch.triples.last() {
-            if triple.monotonic_ns < prev.monotonic_ns || triple.boottime_ns < prev.boottime_ns {
-                return Vec::new();
-            }
-            let sleep_delta = triple.sleep_offset_ns() - prev.sleep_offset_ns();
-            if sleep_delta > i128::from(self.config.sleep_threshold_ns) {
-                emitted.push(DiscontinuityEvent {
-                    kind: DiscontinuityKind::DeviceSleep,
-                    stream: None,
-                    boot_id: Some(triple.boot_id.clone()),
-                    start_boottime_ns: Some(prev.boottime_ns),
-                    end_boottime_ns: Some(triple.boottime_ns),
-                    pc_cont_start_ns: pc_cont_ns,
-                    pc_cont_end_ns: Some(pc_cont_ns),
-                    delta_ns: i64::try_from(sleep_delta).ok(),
-                    detail: Some("device deep sleep detected from boottime-monotonic delta".into()),
-                });
-            }
-
-            let wall_delta = triple.wall_offset_ns() - prev.wall_offset_ns();
-            if wall_delta.unsigned_abs() > u128::from(self.config.wall_jump_threshold_ns) {
-                let jump_idx = epoch.triples.len() - 1;
-                epoch.wall_jump_indices.push(jump_idx);
-                emitted.push(DiscontinuityEvent {
-                    kind: DiscontinuityKind::DeviceWallJump,
-                    stream: None,
-                    boot_id: Some(triple.boot_id.clone()),
-                    start_boottime_ns: Some(prev.boottime_ns),
-                    end_boottime_ns: Some(triple.boottime_ns),
-                    pc_cont_start_ns: pc_cont_ns,
-                    pc_cont_end_ns: Some(pc_cont_ns),
-                    delta_ns: i64::try_from(wall_delta).ok(),
-                    detail: Some(
-                        "device wall clock jump detected from realtime-boottime delta".into(),
-                    ),
-                });
-            }
+        let start_boottime_ns = epoch.triples.last().map(|prev| prev.boottime_ns);
+        let decision = clock::ingest_triple(
+            &mut epoch.triples,
+            &mut epoch.wall_jump_indices,
+            triple.readings(),
+            self.config.kernel(),
+        );
+        if !decision.accept {
+            return Vec::new();
+        }
+        if decision.sleep {
+            emitted.push(DiscontinuityEvent {
+                kind: DiscontinuityKind::DeviceSleep,
+                stream: None,
+                boot_id: Some(triple.boot_id.clone()),
+                start_boottime_ns,
+                end_boottime_ns: Some(triple.boottime_ns),
+                pc_cont_start_ns: pc_cont_ns,
+                pc_cont_end_ns: Some(pc_cont_ns),
+                delta_ns: i64::try_from(decision.sleep_delta_ns).ok(),
+                detail: Some("device deep sleep detected from boottime-monotonic delta".into()),
+            });
+        }
+        if decision.wall_jump {
+            emitted.push(DiscontinuityEvent {
+                kind: DiscontinuityKind::DeviceWallJump,
+                stream: None,
+                boot_id: Some(triple.boot_id.clone()),
+                start_boottime_ns,
+                end_boottime_ns: Some(triple.boottime_ns),
+                pc_cont_start_ns: pc_cont_ns,
+                pc_cont_end_ns: Some(pc_cont_ns),
+                delta_ns: i64::try_from(decision.wall_delta_ns).ok(),
+                detail: Some("device wall clock jump detected from realtime-boottime delta".into()),
+            });
         }
 
-        self.current_boot_id = Some(triple.boot_id.clone());
-        epoch.triples.push(triple);
+        self.current_boot_id = Some(triple.boot_id);
         self.discontinuities.extend(emitted.iter().cloned());
         emitted
     }
@@ -727,150 +792,26 @@ impl ClockTimeline {
 
     /// [`Self::map_device_monotonic`] after the `boot_id` lookup: maps `monotonic_ns` against
     /// the triples ingested for that one boot epoch.
+    ///
+    /// The verified kernel `clock::map_monotonic` decides the placement. Between two triples
+    /// it anchors on the earlier one with their whole offset change as the half-width, or
+    /// bounds the interval when a sleep lies between them. Outside every pair it never
+    /// extrapolates to a point: `boottime - monotonic` is the accumulated suspend time, so only
+    /// a one-sided bound is provable.
     pub(crate) fn map_monotonic_in_epoch(
         config: &ClockTimelineConfig,
-        triples: &[DeviceClockTriple],
+        triples: &[clock::Triple],
         boot_id: &str,
         monotonic_ns: i64,
         semantics: TimestampSemantics,
         pc_ingest_cont_ns: i64,
     ) -> TimeAlignment {
-        if triples.is_empty() {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        }
-
-        // Look for an adjacent pair bracketing `monotonic_ns` within the same boot epoch.
-        let idx = triples
-            .partition_point(|t| t.monotonic_ns < monotonic_ns)
-            .max(1);
-        if let Some(after) = triples.get(idx) {
-            let before = &triples[idx - 1];
-            if before.monotonic_ns <= monotonic_ns && monotonic_ns <= after.monotonic_ns {
-                let sleep_delta = after.sleep_offset_ns() - before.sleep_offset_ns();
-                if sleep_delta > i128::from(config.sleep_threshold_ns) {
-                    let min_bt = i128::from(before.boottime_ns)
-                        + (i128::from(monotonic_ns) - i128::from(before.monotonic_ns));
-                    let max_bt = i128::from(after.boottime_ns)
-                        - (i128::from(after.monotonic_ns) - i128::from(monotonic_ns));
-                    let (lo, hi) = if min_bt <= max_bt {
-                        (min_bt, max_bt)
-                    } else {
-                        (max_bt, min_bt)
-                    };
-                    if let (Ok(min_boottime_ns), Ok(max_boottime_ns)) =
-                        (i64::try_from(lo), i64::try_from(hi))
-                    {
-                        return TimeAlignment::Bounded {
-                            boot_id: boot_id.to_owned(),
-                            min_boottime_ns,
-                            max_boottime_ns,
-                            reason: UncertaintyReason::DeviceSleepSpanned,
-                        };
-                    }
-                    return TimeAlignment::Unanchored {
-                        pc_ingest_cont_ns,
-                        reason: UncertaintyReason::DeviceSleepSpanned,
-                    };
-                }
-
-                let mapped = i128::from(monotonic_ns) + before.sleep_offset_ns();
-                let drift = u64::try_from(sleep_delta.unsigned_abs()).unwrap_or(u64::MAX);
-                if let Ok(boottime_ns) = i64::try_from(mapped) {
-                    return TimeAlignment::Anchored {
-                        boot_id: boot_id.to_owned(),
-                        boottime_ns,
-                        half_width_ns: drift,
-                        semantics,
-                    };
-                }
-                return TimeAlignment::Unanchored {
-                    pc_ingest_cont_ns,
-                    reason: UncertaintyReason::NoClockAnchor,
-                };
-            }
-        }
-
-        // At an exact single-triple sample (no adjacent bracket exists),
-        // `boottime_ns` and `monotonic_ns` were sampled simultaneously.
-        if triples.len() == 1 && triples[0].monotonic_ns == monotonic_ns {
-            return TimeAlignment::Anchored {
-                boot_id: boot_id.to_owned(),
-                boottime_ns: triples[0].boottime_ns,
-                half_width_ns: 0,
-                semantics,
-            };
-        }
-
-        // Outside the bracketing triples (before the first triple or after the
-        // last triple), NEVER extrapolate with `half_width_ns: 0`: an
-        // undetected device deep sleep could have shifted `boottime - monotonic`
-        // by an unknown amount. Degrade honestly to `Bounded` using only what is
-        // provable: `boottime - monotonic` is the accumulated suspend time, so it
-        // is `>= 0` and never decreases within a boot.
-        let nearest = triples.iter().min_by_key(|triple| {
-            (i128::from(triple.monotonic_ns) - i128::from(monotonic_ns)).unsigned_abs()
-        });
-
-        let Some(anchor) = nearest else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        };
-
-        let distance = (i128::from(anchor.monotonic_ns) - i128::from(monotonic_ns)).unsigned_abs();
-        if distance > u128::from(config.max_anchor_age_ns) {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::ClockSyncStale,
-            };
-        }
-
-        Self::bound_unbracketed_monotonic(triples, boot_id, monotonic_ns, pc_ingest_cont_ns)
-    }
-
-    /// Provable `Bounded` placement for a monotonic timestamp outside every
-    /// bracketing triple pair of one boot epoch's `triples`.
-    fn bound_unbracketed_monotonic(
-        triples: &[DeviceClockTriple],
-        boot_id: &str,
-        monotonic_ns: i64,
-        pc_ingest_cont_ns: i64,
-    ) -> TimeAlignment {
-        let mono = i128::from(monotonic_ns);
-        let (lo, hi) = match (triples.first(), triples.last()) {
-            // After the last triple: at least the last observed suspend offset,
-            // with no provable upper bound until the next triple arrives.
-            (_, Some(last)) if monotonic_ns >= last.monotonic_ns => {
-                (mono + last.sleep_offset_ns(), i128::from(i64::MAX))
-            }
-            // Before the first triple: suspend offset was between 0 and the
-            // first observed offset.
-            (Some(first), _) => (mono, mono + first.sleep_offset_ns()),
-            _ => {
-                return TimeAlignment::Unanchored {
-                    pc_ingest_cont_ns,
-                    reason: UncertaintyReason::NoClockAnchor,
-                };
-            }
-        };
-        match (i64::try_from(lo), i64::try_from(hi)) {
-            (Ok(min_boottime_ns), Ok(max_boottime_ns)) if min_boottime_ns <= max_boottime_ns => {
-                TimeAlignment::Bounded {
-                    boot_id: boot_id.to_owned(),
-                    min_boottime_ns,
-                    max_boottime_ns,
-                    reason: UncertaintyReason::UnbracketedMonotonicExtrapolation,
-                }
-            }
-            _ => TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::UnbracketedMonotonicExtrapolation,
-            },
-        }
+        lift_placement(
+            clock::map_monotonic(triples, config.kernel(), monotonic_ns),
+            boot_id,
+            semantics,
+            pc_ingest_cont_ns,
+        )
     }
 
     /// Maps a logcat wall-clock header timestamp using device clock triples and
@@ -907,299 +848,30 @@ impl ClockTimeline {
     /// [`Self::map_logcat_wall`] after the `boot_id` lookup: maps `header_epoch_ns` against the
     /// triples ingested for that one boot epoch and its wall-jump indices (`idx` marks a jump
     /// between `triples[idx]` and `triples[idx + 1]`).
+    ///
+    /// The verified kernel `clock::map_logcat_wall` decides the placement. It never invents a
+    /// lower bound from the triples or the read: a delayed line can predate both.
     pub(crate) fn map_logcat_wall_in_epoch(
         config: &ClockTimelineConfig,
-        triples: &[DeviceClockTriple],
+        triples: &[clock::Triple],
         wall_jump_indices: &[usize],
         boot_id: &str,
         header_epoch_ns: i64,
         device_read_boottime_ns: Option<i64>,
         pc_ingest_cont_ns: i64,
     ) -> TimeAlignment {
-        if triples.is_empty() {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        }
-
-        let tolerance = i128::from(config.wall_jump_threshold_ns);
-
-        // Fast path: no wall-clock jumps occurred in this boot epoch.
-        if wall_jump_indices.is_empty() {
-            return Self::map_logcat_stable_epoch(
-                config,
-                boot_id,
+        lift_placement(
+            clock::map_logcat_wall(
                 triples,
+                wall_jump_indices,
+                config.kernel(),
                 header_epoch_ns,
                 device_read_boottime_ns,
-                pc_ingest_cont_ns,
-                tolerance,
-            );
-        }
-
-        // Check if `device_read_boottime_ns` lies inside an interval where a wall jump happened.
-        // Do NOT invent `before.boottime_ns` as a lower bound: a delayed logcat line
-        // could have been written arbitrarily earlier (e.g., logd buffering or replay).
-        if let Some(read_bt) = device_read_boottime_ns {
-            for &jump_idx in wall_jump_indices {
-                let before = &triples[jump_idx];
-                let after = &triples[jump_idx + 1];
-                if read_bt >= before.boottime_ns && read_bt <= after.boottime_ns {
-                    return TimeAlignment::Bounded {
-                        boot_id: boot_id.to_owned(),
-                        min_boottime_ns: i64::MIN,
-                        max_boottime_ns: read_bt,
-                        reason: UncertaintyReason::DeviceWallJumpSpanned,
-                    };
-                }
-            }
-        }
-
-        let candidates = Self::collect_wall_segment_candidates(
-            config,
-            triples,
-            wall_jump_indices,
-            header_epoch_ns,
-            device_read_boottime_ns,
-            tolerance,
-        );
-
-        if candidates.len() == 1 {
-            let (cand_bt, hw) = candidates[0];
-            let spans_jump = device_read_boottime_ns.is_some_and(|read_bt| {
-                wall_jump_indices.iter().any(|&idx| {
-                    let jump_start = triples[idx].boottime_ns;
-                    let jump_end = triples[idx + 1].boottime_ns;
-                    cand_bt <= jump_end && read_bt >= jump_start && cand_bt <= jump_start
-                })
-            });
-
-            if !spans_jump {
-                return TimeAlignment::Anchored {
-                    boot_id: boot_id.to_owned(),
-                    boottime_ns: cand_bt,
-                    half_width_ns: hw,
-                    semantics: TimestampSemantics::LogcatHeaderWall,
-                };
-            }
-        }
-
-        Self::degrade_ambiguous_logcat(
+            ),
             boot_id,
-            &candidates,
-            device_read_boottime_ns,
+            TimestampSemantics::LogcatHeaderWall,
             pc_ingest_cont_ns,
         )
-    }
-
-    /// Maps `header_epoch_ns` within a wall-stable slice of triples using the
-    /// bracketing pair (when bracketed) or the nearest triple in wall time,
-    /// returning `(mapped_boottime_ns, local_half_width_ns, min_distance_ns)`.
-    fn map_wall_in_stable_segment(
-        segment: &[DeviceClockTriple],
-        header_epoch_ns: i64,
-    ) -> Option<(i64, u64, u128)> {
-        if segment.is_empty() {
-            return None;
-        }
-
-        let header = i128::from(header_epoch_ns);
-
-        // Prefer an adjacent triple pair that brackets `header_epoch_ns`.
-        for pair in segment.windows(2) {
-            let before = &pair[0];
-            let after = &pair[1];
-            let wall_lo = before.realtime_ns.min(after.realtime_ns);
-            let wall_hi = before.realtime_ns.max(after.realtime_ns);
-            if wall_lo <= header_epoch_ns && header_epoch_ns <= wall_hi {
-                let bt_a = header - before.wall_offset_ns();
-                let bt_b = header - after.wall_offset_ns();
-                let boot_min = bt_a.min(bt_b);
-                let boot_max = bt_a.max(bt_b);
-                let span = boot_max - boot_min;
-                let mid = boot_min + span / 2;
-                let hw_i128 = (span + 1) / 2;
-                let mapped_bt = i64::try_from(mid).ok()?;
-                let half_width_ns = u64::try_from(hw_i128).unwrap_or(u64::MAX);
-                let dist_before = (i128::from(before.boottime_ns) - mid).unsigned_abs();
-                let dist_after = (i128::from(after.boottime_ns) - mid).unsigned_abs();
-                return Some((mapped_bt, half_width_ns, dist_before.min(dist_after)));
-            }
-        }
-
-        // Outside the segment's bracket: use the nearest triple in wall time
-        // and its local neighbor drift (never the entire boot's cumulative slew).
-        let (nearest_idx, nearest) = segment
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, triple)| (i128::from(triple.realtime_ns) - header).unsigned_abs())?;
-        let nearest_offset = nearest.wall_offset_ns();
-        let mapped_i128 = header - nearest_offset;
-        let mapped_bt = i64::try_from(mapped_i128).ok()?;
-
-        let mut local_drift: u128 = 0;
-        if let Some(prev) = nearest_idx.checked_sub(1).and_then(|i| segment.get(i)) {
-            local_drift = local_drift.max((prev.wall_offset_ns() - nearest_offset).unsigned_abs());
-        }
-        if let Some(next) = segment.get(nearest_idx + 1) {
-            local_drift = local_drift.max((next.wall_offset_ns() - nearest_offset).unsigned_abs());
-        }
-        let half_width_ns = u64::try_from(local_drift).unwrap_or(u64::MAX);
-        let min_distance = (i128::from(nearest.boottime_ns) - mapped_i128).unsigned_abs();
-        Some((mapped_bt, half_width_ns, min_distance))
-    }
-
-    fn collect_wall_segment_candidates(
-        config: &ClockTimelineConfig,
-        triples: &[DeviceClockTriple],
-        wall_jump_indices: &[usize],
-        header_epoch_ns: i64,
-        device_read_boottime_ns: Option<i64>,
-        tolerance: i128,
-    ) -> Vec<(i64, u64)> {
-        let mut segment_starts = Vec::with_capacity(wall_jump_indices.len() + 1);
-        segment_starts.push(0);
-        for &jump_idx in wall_jump_indices {
-            segment_starts.push(jump_idx + 1);
-        }
-
-        let mut candidates = Vec::new();
-        for seg_idx in 0..segment_starts.len() {
-            let start = segment_starts[seg_idx];
-            let end = segment_starts
-                .get(seg_idx + 1)
-                .copied()
-                .unwrap_or(triples.len());
-            let segment = &triples[start..end];
-            let (Some(first), Some(last)) = (segment.first(), segment.last()) else {
-                continue;
-            };
-
-            let Some((cand_bt, hw, _)) = Self::map_wall_in_stable_segment(segment, header_epoch_ns)
-            else {
-                continue;
-            };
-            let cand_i128 = i128::from(cand_bt);
-
-            let seg_min_bt = i128::from(first.boottime_ns) - i128::from(config.max_anchor_age_ns);
-            let seg_max_bt = i128::from(last.boottime_ns) + i128::from(config.max_anchor_age_ns);
-            let within_segment = cand_i128 >= seg_min_bt && cand_i128 <= seg_max_bt;
-            let respects_read_ceiling = device_read_boottime_ns
-                .is_none_or(|read_bt| cand_i128 <= i128::from(read_bt) + tolerance);
-
-            if within_segment && respects_read_ceiling {
-                candidates.push((cand_bt, hw));
-            }
-        }
-        candidates
-    }
-
-    fn degrade_ambiguous_logcat(
-        boot_id: &str,
-        candidates: &[(i64, u64)],
-        device_read_boottime_ns: Option<i64>,
-        pc_ingest_cont_ns: i64,
-    ) -> TimeAlignment {
-        if let Some(read_bt) = device_read_boottime_ns {
-            // Only use a finite lower bound when the matching wall segments
-            // themselves produced multiple valid candidates; never invent
-            // `min_from_triples` or `read_bt` as a lower bound because delayed
-            // logcat entries can predate the earliest observed triple.
-            let min_bt = if candidates.len() >= 2 {
-                candidates
-                    .iter()
-                    .map(|(bt, _)| *bt)
-                    .filter(|&bt| bt <= read_bt)
-                    .min()
-                    .unwrap_or(i64::MIN)
-            } else {
-                i64::MIN
-            };
-
-            return TimeAlignment::Bounded {
-                boot_id: boot_id.to_owned(),
-                min_boottime_ns: min_bt,
-                max_boottime_ns: read_bt,
-                reason: UncertaintyReason::DeviceWallJumpSpanned,
-            };
-        }
-
-        if candidates.len() >= 2
-            && let (Some(min_bt), Some(max_bt)) = (
-                candidates.iter().map(|(bt, _)| *bt).min(),
-                candidates.iter().map(|(bt, _)| *bt).max(),
-            )
-        {
-            return TimeAlignment::Bounded {
-                boot_id: boot_id.to_owned(),
-                min_boottime_ns: min_bt,
-                max_boottime_ns: max_bt,
-                reason: UncertaintyReason::DeviceWallJumpSpanned,
-            };
-        }
-
-        TimeAlignment::Unanchored {
-            pc_ingest_cont_ns,
-            reason: UncertaintyReason::DeviceWallJumpSpanned,
-        }
-    }
-
-    fn map_logcat_stable_epoch(
-        config: &ClockTimelineConfig,
-        boot_id: &str,
-        triples: &[DeviceClockTriple],
-        header_epoch_ns: i64,
-        device_read_boottime_ns: Option<i64>,
-        pc_ingest_cont_ns: i64,
-        tolerance: i128,
-    ) -> TimeAlignment {
-        let Some((mapped_bt, half_width_ns, min_distance)) =
-            Self::map_wall_in_stable_segment(triples, header_epoch_ns)
-        else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        };
-        let mapped_i128 = i128::from(mapped_bt);
-
-        // Enforce anchor freshness relative to the nearest/bracketing triple.
-        if min_distance > u128::from(config.max_anchor_age_ns) {
-            if let Some(read_bt) = device_read_boottime_ns {
-                // Unknown lower bound: delayed logs can predate the earliest triple.
-                return TimeAlignment::Bounded {
-                    boot_id: boot_id.to_owned(),
-                    min_boottime_ns: i64::MIN,
-                    max_boottime_ns: read_bt,
-                    reason: UncertaintyReason::ClockSyncStale,
-                };
-            }
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns,
-                reason: UncertaintyReason::ClockSyncStale,
-            };
-        }
-
-        // If the mapped time violates the causal read ceiling, an undetected wall jump occurred.
-        if let Some(read_bt) = device_read_boottime_ns
-            && mapped_i128 > i128::from(read_bt) + tolerance
-        {
-            // Unknown lower bound: we only know the log happened at or before `read_bt`.
-            return TimeAlignment::Bounded {
-                boot_id: boot_id.to_owned(),
-                min_boottime_ns: i64::MIN,
-                max_boottime_ns: read_bt,
-                reason: UncertaintyReason::DeviceWallJumpSpanned,
-            };
-        }
-
-        TimeAlignment::Anchored {
-            boot_id: boot_id.to_owned(),
-            boottime_ns: mapped_bt,
-            half_width_ns,
-            semantics: TimestampSemantics::LogcatHeaderWall,
-        }
     }
 
     /// Maps a PC-ingest-only observation. Never fabricates a device event time.
@@ -1730,8 +1402,11 @@ pub fn best_sync_probe_offset(
         let start = times
             .windows(2)
             .rposition(|pair| {
-                pair[0].wall_offset_ns().abs_diff(pair[1].wall_offset_ns())
-                    > u128::from(DEFAULT_DISCONTINUITY_THRESHOLD_NS)
+                clock::wall_jump_between(
+                    pair[0].readings(),
+                    pair[1].readings(),
+                    DEFAULT_DISCONTINUITY_THRESHOLD_NS,
+                )
             })
             .map_or(0, |i| i + 1);
         segments.insert(*boot, (&times[start..], start != 0));

@@ -6,6 +6,7 @@
 //! [`classify_stroke`] takes one fully-captured touch stroke (`DOWN -> MOVE* -> UP`) and collapses
 //! it into exactly one [`GestureKind::Tap`] or [`GestureKind::Swipe`] classification.
 
+use arb_verified::stride;
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of decimated trajectory points retained in a classified [`GestureKind::Swipe`]
@@ -165,20 +166,14 @@ fn hypot(dx: f64, dy: f64) -> f64 {
 
 /// Decimates `samples` down to at most `cap` points using an even stride, always keeping the
 /// first and last sample so the trajectory's exact `DOWN`/`UP` endpoints are preserved.
-#[expect(
-    clippy::as_conversions,
-    reason = "usize widens losslessly to u128 on supported hosts"
-)]
+///
+/// The verified kernel `stride::decimate_indices` chooses the kept indices
+/// (`docs/pdd/INTENT-008-touch-decimation.md`): strictly increasing, in range, and exactly
+/// `cap` of them when there are more samples than a cap of at least two.
 pub(crate) fn decimate(samples: &[TouchPoint], cap: usize) -> Vec<TouchPoint> {
-    if samples.len() <= cap || cap <= 1 {
-        return samples.to_vec();
-    }
-    let last_idx = samples.len() - 1;
-    (0..cap)
-        .map(|i| {
-            samples[usize::try_from(i as u128 * last_idx as u128 / (cap - 1) as u128)
-                .unwrap_or(last_idx)]
-        })
+    stride::decimate_indices(samples.len(), cap)
+        .into_iter()
+        .map(|index| samples[index])
         .collect()
 }
 
@@ -311,6 +306,49 @@ mod tests {
             let multi = classify_stroke(&[pt(0.0, 0.0, 0), pt(500.0, bad, 9)], 10.0);
             assert_eq!(multi.kind, GestureKind::Tap, "non-finite sample => tap");
             assert_eq!(multi.path, Vec::new());
+        }
+    }
+
+    /// No failure-persistence file (Miri isolation forbids `getcwd`); fewer cases under Miri.
+    fn miri_safe_proptest_config() -> proptest::test_runner::Config {
+        let mut cfg = proptest::test_runner::Config {
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        };
+        if cfg!(miri) {
+            cfg.cases = 8;
+        }
+        cfg
+    }
+
+    proptest::proptest! {
+        #![proptest_config(miri_safe_proptest_config())]
+
+        /// TCB-29 (K6): the mapping never reorders two touches on either axis and stays inside
+        /// the frame, for arbitrary display and frame sizes. The Kani K6 harnesses cover every
+        /// `f64` on power-of-two displays and every integer pixel on the others; this samples
+        /// fractional coordinates on the displays in between.
+        #[test]
+        fn map_touch_to_frame_is_monotone(
+            display_w in 1u32..=16_384,
+            display_h in 1u32..=16_384,
+            frame_w in 1u32..=16_384,
+            frame_h in 1u32..=16_384,
+            x_fractions in (0.0f64..=1.0, 0.0f64..=1.0),
+            y_fractions in (0.0f64..=1.0, 0.0f64..=1.0),
+        ) {
+            let (dw, dh) = (f64::from(display_w), f64::from(display_h));
+            let (x1, x2) = (x_fractions.0.min(x_fractions.1) * dw, x_fractions.0.max(x_fractions.1) * dw);
+            let (y1, y2) = (y_fractions.0.min(y_fractions.1) * dh, y_fractions.0.max(y_fractions.1) * dh);
+            let map = |x, y| super::map_touch_to_frame(x, y, Some(display_w), Some(display_h), frame_w, frame_h);
+            let first = map(x1, y1);
+            let second = map(x2, y2);
+            proptest::prop_assert!(first.is_some() && second.is_some(), "in-range touches map");
+            let ((fx1, fy1), (fx2, fy2)) = (first.unwrap_or_default(), second.unwrap_or_default());
+            proptest::prop_assert!(fx1 <= fx2, "x order: {x1} -> {fx1}, {x2} -> {fx2}");
+            proptest::prop_assert!(fy1 <= fy2, "y order: {y1} -> {fy1}, {y2} -> {fy2}");
+            proptest::prop_assert!(0.0 <= fx1 && fx2 <= f64::from(frame_w - 1), "x inside the frame");
+            proptest::prop_assert!(0.0 <= fy1 && fy2 <= f64::from(frame_h - 1), "y inside the frame");
         }
     }
 }

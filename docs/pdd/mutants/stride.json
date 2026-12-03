@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "kernel": "stride",
+  "mutants": [
+    {
+      "id": "stride-e01-divides-by-cap",
+      "file": "stride.rs",
+      "find": "    ((i as u128 * last as u128) / ((cap - 1) as u128)) as usize",
+      "replace": "    ((i as u128 * last as u128) / (cap as u128)) as usize",
+      "why": "S-3/S-4。`cap - 1` ではなく `cap` で割る。最後の点が終点に届かない。",
+      "witness": "stride_index"
+    },
+    {
+      "id": "stride-e02-multiplies-in-usize",
+      "file": "stride.rs",
+      "find": "    ((i as u128 * last as u128) / ((cap - 1) as u128)) as usize",
+      "replace": "    ((i * last) as u128 / ((cap - 1) as u128)) as usize",
+      "why": "S-4。積を `usize` のまま計算する。長い軌跡で桁あふれする（`u128` に広げる理由）。",
+      "witness": "stride_index"
+    },
+    {
+      "id": "stride-e03-cap-one-enters-stride",
+      "file": "stride.rs",
+      "find": "    if len <= cap || cap <= 1 {",
+      "replace": "    if len <= cap || cap == 0 {",
+      "why": "S-5。上限 1 を間引きに回す。`cap - 1 == 0` で割ることになる。",
+      "witness": "decimate_indices"
+    },
+    {
+      "id": "stride-e04-cap-guard-dropped",
+      "file": "stride.rs",
+      "find": "    if len <= cap || cap <= 1 {",
+      "replace": "    if len <= cap {",
+      "why": "S-5。上限 0 と 1 の素通しをやめる。両端を保持できない上限で間引きに入る。",
+      "witness": "decimate_indices"
+    },
+    {
+      "id": "stride-e05-stride-loop-stops-early",
+      "file": "stride.rs",
+      "find": "    while i < cap\n",
+      "replace": "    while i + 1 < cap\n",
+      "why": "S-1/S-3。最後の 1 点を出力しない。長さが `cap - 1` になり、終点が欠ける。",
+      "witness": "decimate_indices"
+    },
+    {
+      "id": "stride-e06-identity-reversed",
+      "file": "stride.rs",
+      "find": "            out.push(i);",
+      "replace": "            out.push(len - 1 - i);",
+      "why": "S-2/S-5。素通しの添字を逆順にする。狭義単調増加が崩れ、軌跡が逆再生になる。",
+      "witness": "decimate_indices"
+    },
+    {
+      "id": "stride-e07-last-is-length",
+      "file": "stride.rs",
+      "find": "    let last = len - 1;",
+      "replace": "    let last = len;",
+      "why": "S-2/S-3。最後の添字を `len` にする。終点が範囲外の添字になる。",
+      "witness": "decimate_indices"
+    },
+    {
+      "id": "stride-e08-stride-reversed",
+      "file": "stride.rs",
+      "find": "        out.push(stride_index(i, last, cap));",
+      "replace": "        out.push(stride_index(cap - 1 - i, last, cap));",
+      "why": "S-2。間引いた添字を逆順に並べる。狭義単調増加が崩れる。",
+      "witness": "decimate_indices"
+    },
+    {
+      "id": "stride-s01-stride-spec-divides-by-cap",
+      "file": "stride.rs",
+      "find": "    (i * last) / (cap - 1)\n}",
+      "replace": "    (i * last) / cap\n}",
+      "why": "S-4。仕様の除数を `cap` にする。「添字は `floor(i * (len - 1) / (cap - 1))`、最後は `len - 1`」の定理で落ちる。",
+      "witness": "lemma_decimate_result"
+    },
+    {
+      "id": "stride-s02-decimates-spec-cap-one",
+      "file": "stride.rs",
+      "find": "    len > cap && cap >= 2\n}",
+      "replace": "    len > cap && cap >= 1\n}",
+      "why": "S-5。仕様が上限 1 を間引きの対象にする。具体例（上限 1 は素通し）で落ちる。",
+      "witness": "example_decimation"
+    },
+    {
+      "id": "stride-s03-kept-spec-length-is-len",
+      "file": "stride.rs",
+      "find": "        Seq::new(cap as nat, |i: int| stride_at(i, len - 1, cap as int) as usize)",
+      "replace": "        Seq::new(len as nat, |i: int| stride_at(i, len - 1, cap as int) as usize)",
+      "why": "S-1。仕様が間引き後も `len` 個を返す。「長さはちょうど `cap`」の定理で落ちる。",
+      "witness": "lemma_decimate_result"
+    },
+    {
+      "id": "stride-s04-identity-spec-shifted",
+      "file": "stride.rs",
+      "find": "        Seq::new(len as nat, |i: int| i as usize)\n    }\n}",
+      "replace": "        Seq::new(len as nat, |i: int| (i + 1) as usize)\n    }\n}",
+      "why": "S-5。仕様の素通しを 1 つずらす。「素通しは `0..len`」の定理で落ちる。",
+      "witness": "lemma_decimate_result"
+    },
+    {
+      "id": "stride-p01-endpoints-with-cap-one",
+      "file": "stride.rs",
+      "find": "        len > cap && cap >= 2 ==> {\n            &&& out@[0] == 0",
+      "replace": "        len > cap && cap >= 1 ==> {\n            &&& out@[0] == 0",
+      "why": "S-3 の過大主張。上限 1 では両端を保持できない。`cap >= 2` なしでは証明できない。",
+      "witness": "lemma_decimate_result"
+    },
+    {
+      "id": "stride-p02-length-is-min-for-any-cap",
+      "file": "stride.rs",
+      "find": "        cap >= 2 ==> out@.len() == vstd::math::min(len as int, cap as int),",
+      "replace": "        out@.len() == vstd::math::min(len as int, cap as int),",
+      "why": "S-1 の過大主張。上限 0 と 1 は素通しなので、長さは `min(len, cap)` にならない。",
+      "witness": "lemma_decimate_result"
+    },
+    {
+      "id": "stride-p03-step-without-room",
+      "file": "stride.rs",
+      "find": "    requires\n        2 <= cap <= last,\n        0 <= i,\n    ensures",
+      "replace": "    requires\n        2 <= cap,\n        0 <= i,\n    ensures",
+      "why": "S-2。`last >= cap - 1`（`len > cap`）の前提を外すと、歩幅が 1 未満になり狭義単調は証明できない。",
+      "witness": "lemma_stride_step"
+    }
+  ]
+}
