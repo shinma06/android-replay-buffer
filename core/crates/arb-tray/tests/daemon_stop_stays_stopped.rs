@@ -11,8 +11,10 @@
 
 #![cfg(feature = "native-tray")]
 
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -106,12 +108,31 @@ impl Drop for StopDaemonOnDrop<'_> {
     }
 }
 
+/// Runs `arb-cli` capturing stdout/stderr via files rather than `Command::output()` pipes.
+///
+/// On Windows, `arb-cli daemon start` / `--auto-start capture start` spawns a detached `arbd`
+/// child that inherits open pipe write ends from `Command::output()`, which would otherwise block
+/// pipe EOF forever after `arb-cli` exits.
 fn cli(paths: &ArbPaths, args: &[&str]) -> Output {
-    command(&sibling_bin("arb-cli"), paths)
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    fs::create_dir_all(&paths.cache_dir).expect("create cache_dir for cli capture");
+    let out_path = paths.cache_dir.join(format!("cli-{seq}.out"));
+    let err_path = paths.cache_dir.join(format!("cli-{seq}.err"));
+    let out_file = File::create(&out_path).expect("create cli stdout file");
+    let err_file = File::create(&err_path).expect("create cli stderr file");
+    let status = command(&sibling_bin("arb-cli"), paths)
         .arg("--json")
         .args(args)
-        .output()
-        .expect("run arb-cli")
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file))
+        .status()
+        .expect("run arb-cli");
+    Output {
+        status,
+        stdout: fs::read(&out_path).unwrap_or_default(),
+        stderr: fs::read(&err_path).unwrap_or_default(),
+    }
 }
 
 fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
