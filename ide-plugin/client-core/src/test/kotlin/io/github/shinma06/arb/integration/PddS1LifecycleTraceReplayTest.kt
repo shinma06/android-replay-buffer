@@ -212,6 +212,8 @@ class PddS1LifecycleTraceReplayTest {
 
         private fun live(): Boolean = slots.any { it != null && it.phase != Phase.SHUTTING_DOWN }
 
+        private var cliCaptureSeq: Int = 0
+
         private fun runCli(newBuild: Boolean, vararg args: String): Pair<Int, String> {
             val cmd = listOf(
                 builds.cli.toString(),
@@ -219,15 +221,23 @@ class PddS1LifecycleTraceReplayTest {
                 "--cache-dir", paths.cacheDir.toString(),
                 "--runtime-dir", paths.runtimeDir.toString(),
             ) + args
-            val pb = ProcessBuilder(cmd).redirectErrorStream(true).redirectInput(ProcessBuilder.Redirect.PIPE)
+            // Capture stdout/stderr via a file rather than a pipe: on Windows, `arb-cli daemon start`
+            // / `--auto-start` spawns a detached `arbd` grandchild that inherits ProcessBuilder's
+            // stdout pipe write handle, which would otherwise block `inputStream.readText()` forever.
+            Files.createDirectories(paths.cacheDir)
+            val outFile = paths.cacheDir.resolve("s1-cli-${++cliCaptureSeq}.out")
+            val pb = ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .redirectOutput(outFile.toFile())
+                .redirectInput(ProcessBuilder.Redirect.PIPE)
             pb.environment()["ARB_DAEMON_PATH"] = builds.bundled[if (newBuild) 1 else 0].toString()
             pb.environment().remove("ARB_DAEMON_BIN")
             // The client's default wait (5 s) is for a desktop; a loaded CI runner starts slower.
             pb.environment()["ARB_AUTO_START_TIMEOUT_MS"] = (WAIT_SECONDS * 1_000).toString()
             val process = pb.start()
             process.outputStream.close()
-            val out = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor(WAIT_SECONDS * 2, TimeUnit.SECONDS)) { "arb-cli ${args.toList()} did not exit" }
+            val out = if (Files.exists(outFile)) Files.readString(outFile) else ""
             return process.exitValue() to out
         }
 

@@ -1020,6 +1020,20 @@ pub fn wait_for_daemon(
             }
             let log_file = log_path.map_or_else(|| PathBuf::from("<unknown>"), Path::to_path_buf);
             let log_tail = log_path.map_or_default(read_log_tail);
+            // If our child lost the single-instance lock election to a concurrent starter (for
+            // example `arb-tray --auto-start` racing `arb-cli daemon start`), the winner holds
+            // `arbd.lock` and may still be opening SQLite / binding its IPC endpoint. Stop watching
+            // the losing child and keep polling the endpoint until the winner answers or `timeout`
+            // elapses.
+            let lost_lock_election = log_tail
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .is_some_and(|line| line.contains("single-instance lock is already held"));
+            if lost_lock_election {
+                child = None;
+                continue;
+            }
             return Err(RpcClientError::DaemonExited {
                 status: status.to_string(),
                 log_path: log_file,
