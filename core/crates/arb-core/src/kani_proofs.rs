@@ -5,9 +5,8 @@
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); unwinding assertions stay enabled.
 //!
-//! Every harness here is required: none is gated by `kani-extended`. `arb_verified::select`,
-//! `arb_verified::clock`, `arb_verified::ring` and `arb_verified::stride` prove K2, K3, K4 and
-//! the K7 decimation for arbitrary lengths, so their harnesses here are lightweight CBMC
+//! Every harness here is required. The select, clock, ring, stride and coverage kernels in
+//! `arb_verified` prove K2, K3, K4, K7 decimation and K14 for arbitrary lengths, so their harnesses here are lightweight CBMC
 //! cross-checks of those kernels and their wrappers (X1 seam). K6 monotonicity on displays that
 //! are not a power of two rests on the IEEE 754 rounding axiom TCB-29
 //! (`docs/proofs/tcb-axioms.md`).
@@ -48,10 +47,6 @@ fn any_boot() -> String {
     } else {
         "b".to_owned()
     }
-}
-
-fn any_alignment() -> TimeAlignment {
-    alignment_of(kani::any::<u8>() % 3)
 }
 
 fn alignment_of(variant: u8) -> TimeAlignment {

@@ -19,6 +19,7 @@
 //! Everything here is pure and allocation-light so the K14 Kani harnesses and Miri can run the
 //! production code directly.
 
+use arb_verified::coverage::{self, AliveStep, DataStep};
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of closed intervals retained per stream before the oldest is dropped.
@@ -39,7 +40,7 @@ impl<K> CoverageInterval<K> {
     /// Whether `[from_ns, to_ns]` lies entirely inside this interval.
     #[must_use]
     pub const fn contains_span(&self, from_ns: i64, to_ns: i64) -> bool {
-        self.start_ns <= from_ns && from_ns <= to_ns && to_ns <= self.end_ns
+        coverage::contains_span((self.start_ns, self.end_ns), from_ns, to_ns)
     }
 }
 
@@ -91,39 +92,40 @@ impl<K: Clone + PartialEq> StreamCoverage<K> {
     /// allowed gap; otherwise closes it and opens a new one at `t_ns`. Evidence at or before the
     /// current end of a same-key interval changes nothing.
     pub fn observe_data(&mut self, key: K, t_ns: i64) {
-        if let Some(open) = self.open.as_mut()
-            && open.key == key
-        {
-            if t_ns <= open.end_ns {
-                return;
+        let open = self.open.as_mut();
+        let end = open.as_ref().map(|c| c.end_ns);
+        let same_key = open.as_ref().is_some_and(|c| c.key == key);
+        match coverage::ledger_step(end, same_key, t_ns, self.max_gap_ns) {
+            DataStep::Keep => {}
+            DataStep::Extend => {
+                if let Some(interval) = open {
+                    interval.end_ns = t_ns;
+                }
             }
-            if t_ns.saturating_sub(open.end_ns) <= self.max_gap_ns {
-                open.end_ns = t_ns;
-                return;
+            DataStep::Reopen => {
+                self.close();
+                self.open = Some(CoverageInterval {
+                    key,
+                    start_ns: t_ns,
+                    end_ns: t_ns,
+                });
             }
         }
-        self.close();
-        self.open = Some(CoverageInterval {
-            key,
-            start_ns: t_ns,
-            end_ns: t_ns,
-        });
     }
 
     /// Liveness evidence (a heartbeat) at `t_ns`: extends the open interval only while the
     /// beacon stays within `max_gap_ns` of the previous evidence, and closes it otherwise.
     /// A beacon never opens coverage on its own.
     pub fn observe_alive(&mut self, t_ns: i64) {
-        let Some(open) = self.open.as_mut() else {
-            return;
-        };
-        if t_ns <= open.end_ns {
-            return;
-        }
-        if t_ns.saturating_sub(open.end_ns) <= self.max_gap_ns {
-            open.end_ns = t_ns;
-        } else {
-            self.close();
+        let open = self.open.as_mut();
+        match coverage::alive_step(open.as_ref().map(|c| c.end_ns), t_ns, self.max_gap_ns) {
+            AliveStep::Keep => {}
+            AliveStep::Extend => {
+                if let Some(interval) = open {
+                    interval.end_ns = t_ns;
+                }
+            }
+            AliveStep::Close => self.close(),
         }
     }
 
@@ -146,9 +148,9 @@ impl<K: Clone + PartialEq> StreamCoverage<K> {
     /// Returns the open interval only while its evidence is fresh on the ingest clock.
     #[must_use]
     pub fn current_at(&self, now_ns: i64) -> Option<&CoverageInterval<K>> {
-        self.open.as_ref().filter(|interval| {
-            (0..=self.max_gap_ns).contains(&now_ns.saturating_sub(interval.end_ns))
-        })
+        self.open
+            .as_ref()
+            .filter(|interval| coverage::fresh_at(interval.end_ns, now_ns, self.max_gap_ns))
     }
 
     /// Whether an interval is currently open.
@@ -244,12 +246,15 @@ pub fn select_carry_in<K: PartialEq>(
     w0_ns: i64,
     coverage: &[CoverageInterval<K>],
 ) -> Option<usize> {
-    let idx = frames.iter().rposition(|f| f.ts_ns < w0_ns)?;
-    let f_prev = &frames[idx];
-    coverage
+    let times: Vec<_> = frames.iter().map(|f| f.ts_ns).collect();
+    let idx = coverage::latest_before(&times, w0_ns)?;
+    let frame = &frames[idx];
+    let matching: Vec<_> = coverage
         .iter()
-        .any(|c| c.key == f_prev.key && c.contains_span(f_prev.ts_ns, w0_ns))
-        .then_some(idx)
+        .filter(|c| c.key == frame.key)
+        .map(|c| (c.start_ns, c.end_ns))
+        .collect();
+    coverage::spans_cover(&matching, frame.ts_ns, w0_ns).then_some(idx)
 }
 
 /// End of the coverage interval with `key` that contains `ts_ns`, if any (latest end wins).
@@ -261,7 +266,7 @@ pub fn covering_end<K: PartialEq>(
 ) -> Option<i64> {
     coverage
         .iter()
-        .filter(|c| c.key == *key && c.start_ns <= ts_ns && ts_ns <= c.end_ns)
+        .filter(|c| c.key == *key && c.contains_span(ts_ns, ts_ns))
         .map(|c| c.end_ns)
         .max()
 }
@@ -277,34 +282,24 @@ pub fn coverage_duration_in_window<K>(
     lo_ns: i64,
     hi_ns: i64,
 ) -> u64 {
-    if hi_ns <= lo_ns {
-        return 0;
-    }
-    let mut cursor = i128::from(lo_ns);
-    let hi = i128::from(hi_ns);
-    let mut total: i128 = 0;
-    for c in coverage {
-        let start = i128::from(c.start_ns).max(cursor);
-        let end = i128::from(c.end_ns).min(hi);
-        if end > start {
-            total += end - start;
-            cursor = end;
-        }
-    }
-    u64::try_from(total).unwrap_or(u64::MAX)
+    let spans: Vec<_> = coverage.iter().map(|c| (c.start_ns, c.end_ns)).collect();
+    coverage::covered_in_window(&spans, lo_ns, hi_ns)
 }
 
 /// [`coverage_duration_in_window`] restricted to intervals with `key`.
 #[must_use]
-pub fn coverage_duration_for_key<K: PartialEq + Clone>(
+pub fn coverage_duration_for_key<K: PartialEq>(
     coverage: &[CoverageInterval<K>],
     key: &K,
     lo_ns: i64,
     hi_ns: i64,
 ) -> u64 {
-    let matching: Vec<CoverageInterval<K>> =
-        coverage.iter().filter(|c| c.key == *key).cloned().collect();
-    coverage_duration_in_window(&matching, lo_ns, hi_ns)
+    let spans: Vec<_> = coverage
+        .iter()
+        .filter(|c| c.key == *key)
+        .map(|c| (c.start_ns, c.end_ns))
+        .collect();
+    coverage::covered_in_window(&spans, lo_ns, hi_ns)
 }
 
 #[cfg(test)]

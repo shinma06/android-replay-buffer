@@ -10,6 +10,8 @@
 
 pub mod axis;
 pub mod clock;
+pub mod contact;
+pub mod coverage;
 pub mod ring;
 pub mod select;
 pub mod smoke;

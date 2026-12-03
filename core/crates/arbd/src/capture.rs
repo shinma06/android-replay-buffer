@@ -44,7 +44,7 @@ use arb_core::bundle::{
 };
 use arb_core::config::{AudioCaptureMode, CaptureMode};
 use arb_core::coverage::{
-    CarryCandidate, CoverageLedger, CoverageSnapshot, VideoCoverageKey, coverage_duration_for_key,
+    CarryCandidate, CoverageLedger, CoverageSnapshot, VideoCoverageKey,
     coverage_duration_in_window, covering_end, select_carry_in,
 };
 use arb_core::gesture::{GestureKind, TouchPoint, classify_stroke, touch_slop};
@@ -3171,19 +3171,27 @@ fn window_coverage_ms(
     };
     let window = &params.window;
     let (lo, hi) = (window.ingest_start_cont_ns(), window.ingest_end_cont_ns());
-    let boot = window.boot_id().to_owned();
-    let video: Vec<_> = coverage
+    let boot = window.boot_id();
+    let mut video: Vec<_> = coverage
         .video
         .iter()
         .filter(|c| c.key.boot_id == boot)
         .cloned()
         .collect();
+    let mut logcat: Vec<_> = coverage
+        .logcat
+        .iter()
+        .filter(|c| c.key == boot)
+        .cloned()
+        .collect();
+    video.sort_unstable_by_key(|c| c.start_ns);
+    logcat.sort_unstable_by_key(|c| c.start_ns);
     let video_ms = video_from.map_or(0, |from| {
         coverage_duration_in_window(&video, lo.max(from), hi) / 1_000_000
     });
     (
         Some(video_ms),
-        Some(coverage_duration_for_key(&coverage.logcat, &boot, lo, hi) / 1_000_000),
+        Some(coverage_duration_in_window(&logcat, lo, hi) / 1_000_000),
     )
 }
 
@@ -7419,6 +7427,36 @@ mod tests {
             window_anchor: None,
             host_clock_anchor: None,
         }
+    }
+
+    #[test]
+    fn window_coverage_counts_unsorted_video_and_logcat_intervals() {
+        use arb_core::coverage::{CoverageInterval, CoverageSnapshot, VideoCoverageKey};
+
+        let mut params = t6h_gesture_params(None, None);
+        let boot = params.window.boot_id();
+        let mut snapshot = CoverageSnapshot::default();
+        for (start_ns, end_ns) in [(5_000_000, 10_000_000), (0, 3_000_000)] {
+            snapshot.video.push(CoverageInterval {
+                key: VideoCoverageKey {
+                    boot_id: boot.to_owned(),
+                    width: 1080,
+                    height: 2400,
+                },
+                start_ns,
+                end_ns,
+            });
+            snapshot.logcat.push(CoverageInterval {
+                key: boot.to_owned(),
+                start_ns,
+                end_ns,
+            });
+        }
+        params.coverage = Some(snapshot);
+        assert_eq!(
+            super::window_coverage_ms(&params, Some(1_000_000)),
+            (Some(7), Some(8))
+        );
     }
 
     fn t6h_touch_sample(

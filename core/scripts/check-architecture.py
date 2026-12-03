@@ -79,14 +79,88 @@ STRIDE_ARITHMETIC = (
     rf"(?:{_WIDE}[^;{{}}]*?{_MUL}|{_MUL}[^;{{}}]*?{_WIDE})",
     r"(?:/|\.\s*(?:(?:checked|wrapping|saturating|strict)_)?div\w*\s*\()\s*\(*\s*cap\s*-\s*1\b",
 )
+# The wrapper supplies keys and scratch storage. Last-frame search, interval growth,
+# gap checks, reservation and spacing belong to the verified kernels. The rules name what a
+# decision reads or writes, not one spelling of it: an operator, an integer method, another
+# operand order, parentheses, a cast or a line break all match.
+_ORDER = r"[<>]=?"
+# An operator that precedes its operand. rustfmt puts whitespace before a binary operator and
+# never before the bracket of a generic argument list, so `f::<K>(w0_ns)` is not a comparison.
+_ORDER_BEFORE = r"(?<=\s)[<>]=?"
+_OPEN = r"[(&\s]*"
+_CLOSE = r"[\s)]*(?:as\s+[iu]\d+[\s)]*)?"
+_WIDEN = r"(?:[iu]\d+\s*::\s*(?:try_)?from\s*\(\s*)?"
+_ORDER_FN = r"(?:cmp|partial_cmp|lt|le|gt|ge|min|max|clamp)"
+_SUB_FN = r"(?:(?:saturating|checked|wrapping|overflowing|strict|unchecked)_sub|abs_diff|sub)"
+_ASSIGN = r"(?![=>])"  # after `=`: not `==` and not a `=>` match arm
+
+
+def ordered(left: str, right: str) -> str:
+    """`left` ordered against `right` by an operator or a comparison method."""
+    return (rf"\b{left}\b{_CLOSE}(?:{_ORDER}\s*|\.\s*{_ORDER_FN}\s*\(\s*){_OPEN}{_WIDEN}{_OPEN}{right}\b(?!\s*:)")
+
+
+# Instants a coverage decision is about, the endpoints of an interval, and the allowed gap.
+_POINT = r"(?:from_ns|to_ns|w0_ns|t_ns|now_ns|(?:\w+\s*\.\s*)?ts_ns)"
+_BOUND = r"(?:\w+\s*\.\s*)?(?:start_ns|end_ns)"
+_END = r"(?:\w+\s*\.\s*)?end_ns"
+_GAP = r"(?:\w+\s*\.\s*)*max_gap_ns"
+COVERAGE_DECISIONS = (
+    # Searching from the back, however the iterator is finished.
+    r"\b(?:rposition|next_back|nth_back|rfind|rfold|try_rfold)\s*\)*\s*\(",
+    r"\brev\s*\)*\s*\(",
+    # Which frame is before the window start.
+    rf"(?:{_ORDER_BEFORE}\s*{_OPEN}{_WIDEN}{_OPEN}w0_ns\b(?!\s*:)|\bw0_ns\b{_CLOSE}{_ORDER}"
+    rf"|\b{_ORDER_FN}\s*\(\s*{_OPEN}w0_ns\b|\bw0_ns\b{_CLOSE}\.\s*{_ORDER_FN}\s*\()",
+    # Whether an interval contains an instant: an endpoint ordered against a point, or the two
+    # points of a span against each other. `snapshot` and `prune_before` compare endpoints with
+    # the window and the horizon, which are not points of a decision.
+    rf"(?:{ordered(_BOUND, _POINT)}|{ordered(_POINT, _BOUND)}|{ordered('(?:from_ns|to_ns)', '(?:from_ns|to_ns)')})",
+    # The sweep: its cursor, its running total and the clipping of an interval.
+    rf"\b(?:cursor|after|total)\s*(?::\s*[iu]\d+\s*)?\)*\s*[-+*]?={_ASSIGN}",
+    rf"\b(?:start_ns|end_ns)\b{_CLOSE}\.\s*(?:max|min|clamp)\s*\(\s*[^)\s]",
+    # Distance from the last evidence of an interval.
+    rf"(?:\b{_SUB_FN}\s*\)*\s*\(\s*{_OPEN}{_WIDEN}{_OPEN}{_END}\b|-=?\s*{_OPEN}{_WIDEN}{_OPEN}{_END}\b"
+    rf"|\b{_END}\b{_CLOSE}-(?!>))",
+    # The allowed gap is only stored and handed to the kernel: no comparison, range or arithmetic,
+    # in either operand order, and no comparison against a local copy named `gap`.
+    rf"(?:(?:{_ORDER_BEFORE}|\.\.=?|[-+])\s*{_OPEN}{_WIDEN}{_OPEN}{_GAP}\b(?!\s*:)"
+    rf"|\b{_GAP}\b{_CLOSE}(?:{_ORDER}|\.\.|[-+](?!>)|\.\s*\w+\s*\()"
+    rf"|\b(?:{_ORDER_FN}|contains|\w*_?add|{_SUB_FN})\s*\(\s*{_OPEN}{_GAP}\b"
+    rf"|{_ORDER_BEFORE}\s*{_OPEN}gap\b(?!\s*:)|\bgap\b{_CLOSE}{_ORDER})",
+)
+CONTACT_DECISIONS = (
+    # The spacing credit and the count of free slots live in the kernel only.
+    r"\bcredit\b",
+    rf"\bfree\s*(?::\s*usize\s*)?\)*\s*[-+]?={_ASSIGN}",
+    # The callback only reads the selected bits. Writing one, or obtaining mutable access to
+    # them in any way, duplicates the kernel.
+    rf"\bselected\s*\)*\s*\[[^\]]+\]\s*\)*\s*[|&^]?={_ASSIGN}",
+    r"\bselected\b[\s)]*\.\s*(?:\w+_mut|fill|fill_with|swap|reverse|rotate_\w+|copy_\w+|clone_from_slice|sort\w*)\s*\(",
+    r"(?:&\s*mut\s*\*\s*selected\b|&\s*mut\s+selected\s*\[|\bin\s+\(*\s*selected\s*\)*\s*\{)",
+    rf"\*\s*(?:keep|slot)\b\s*[|&^]?={_ASSIGN}",
+)
+
+# A wrapper may have multiple decisions, and one remaining call must not mask another.
 REQUIRED_ENTRIES = {
-    "arb-core/src/time.rs": {
-        "ingest_device_triple": "ingest_epoch",
-        "bound_live_history": "bound_epoch_history",
-        "map_monotonic_in_epoch": "map_monotonic",
-        "map_logcat_wall_in_epoch": "map_logcat_wall",
-    },
-    "arb-core/src/gesture.rs": {"decimate": "decimate_indices"},
+    "arb-core/src/time.rs": (
+        ("ingest_device_triple", "ingest_epoch"),
+        ("bound_live_history", "bound_epoch_history"),
+        ("map_monotonic_in_epoch", "map_monotonic"),
+        ("map_logcat_wall_in_epoch", "map_logcat_wall"),
+    ),
+    "arb-core/src/gesture.rs": (("decimate", "decimate_indices"),),
+    "arb-core/src/coverage.rs": (
+        ("contains_span", "contains_span"),
+        ("observe_data", "ledger_step"),
+        ("observe_alive", "alive_step"),
+        ("current_at", "fresh_at"),
+        ("select_carry_in", "latest_before"),
+        ("select_carry_in", "spans_cover"),
+        ("coverage_duration_in_window", "covered_in_window"),
+        ("coverage_duration_for_key", "covered_in_window"),
+    ),
+    "arb-media/src/contact_sheet.rs": (("visit_contact_sheet_indices", "select_slots"),),
 }
 
 S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -97,6 +171,8 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-core/src/video_commit.rs": ("video_commit", ()),
     "arb-core/src/time.rs": ("clock", CLOCK_ARITHMETIC),
     "arb-core/src/gesture.rs": ("stride", STRIDE_ARITHMETIC),
+    "arb-core/src/coverage.rs": ("coverage", COVERAGE_DECISIONS),
+    "arb-media/src/contact_sheet.rs": ("contact", CONTACT_DECISIONS),
     "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
     "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
     "arb-media/src/timeline.rs": ("timeline", ()),
@@ -469,7 +545,7 @@ def delegates_to_kernel(src: str, kernel: str, *, entry: str | None = None, impo
 
 def function_span(src: str, name: str) -> tuple[int, int] | None:
     """Bounds of a named wrapper's body in rs7_text (strings and comments already blanked)."""
-    decl = re.search(rf"\bfn\s+{name}\s*\([^{{;]*\{{", src)
+    decl = re.search(rf"\bfn\s+{name}\b(?:\s*<[^{{;]*?>)?\s*\([^{{;]*\{{", src)
     if not decl:
         return None
     start = decl.end()
@@ -484,7 +560,7 @@ def function_span(src: str, name: str) -> tuple[int, int] | None:
 def entry_violations(rel: str, src: str) -> list[str]:
     out = []
     kernel = S2C_WRAPPERS[rel][0]
-    for wrapper, entry in REQUIRED_ENTRIES.get(rel, {}).items():
+    for wrapper, entry in REQUIRED_ENTRIES.get(rel, ()):
         span = function_span(src, wrapper)
         if not span or not delegates_to_kernel(src[span[0]:span[1]], kernel, entry=entry, imports=src):
             out.append(f"{rel}: {wrapper} must call arb_verified::{kernel}::{entry}")
@@ -537,6 +613,36 @@ def self_test() -> int:
             problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
 
     snippets = {
+        COVERAGE_DECISIONS[0]: [".rposition(|x| x < w)", "(Iterator::rposition)\n(iter, f)", ".rfind(f)", ".next_back()",
+                                "frames.iter().rfold(None, pick)"],
+        COVERAGE_DECISIONS[1]: ["(ts.iter().rev())\n.find(f)", ".rev( ).position(f)", "frames.iter().rev().find_map(pick)",
+                                "frames.iter().rev().enumerate().find(pick)", "(Iterator::rev)\n(frames.iter())"],
+        COVERAGE_DECISIONS[2]: ["frames.iter().filter(|f| f.ts_ns < w0_ns).last()", "frames.iter().position(|f| (w0_ns)\n> f.ts_ns)",
+                                "frames.iter().skip_while(|f| f.ts_ns >= i128::from(w0_ns))", "f.ts_ns.lt(&w0_ns)", "w0_ns.cmp(&f.ts_ns)"],
+        COVERAGE_DECISIONS[3]: ["self.start_ns <= from_ns && to_ns <= self.end_ns", "c.start_ns <= ts_ns && ts_ns <= c.end_ns",
+                                "(self.end_ns)\n>= (to_ns)", "from_ns <= to_ns", "to_ns.ge(&from_ns)", "t_ns <= open.end_ns",
+                                "frame.ts_ns >= (c.start_ns as i128)", "c.end_ns.cmp(&w0_ns)"],
+        COVERAGE_DECISIONS[4]: ["let mut cursor: i128 = lo", "(cursor)\n= end", "after = end", "(total) += end - start",
+                                "total = (total).saturating_add(delta)", "{ total = delta + total; }", "{ let mut total = 0u64; total }"],
+        COVERAGE_DECISIONS[5]: ["c.start_ns.max(seen)", "(c.end_ns)\n.min(hi_ns)", "i128::from(c.start_ns).max(seen)"],
+        COVERAGE_DECISIONS[6]: ["t.saturating_sub(open.end_ns)", "t.checked_sub( (interval\n.end_ns) )", "t.wrapping_sub(c.end_ns)",
+                                "now - interval.end_ns", "i128::from(t) - i128::from(open.end_ns)", "(c.end_ns)\n- c.start_ns"],
+        COVERAGE_DECISIONS[7]: ["i128::from(t_ns) - i128::from(seen) <= i128::from(self.max_gap_ns)",
+                                "(self.max_gap_ns as i128)\n>= (now as i128 - seen as i128)", "(0..=self.max_gap_ns).contains(&d)",
+                                "d.cmp(&self.max_gap_ns)", "seen.saturating_add(self.max_gap_ns)", "i128::from(self.max_gap_ns) - d",
+                                "d <= gap", "(gap)\n>= d"],
+        CONTACT_DECISIONS[0]: ["(credit)\n>= gap", "credit += free + 1", "(credit).checked_sub(gap)", "credit.ge(&gap)",
+                               "credit.cmp(&gap)", "credit.strict_sub(gap)", "usize::checked_add(credit, free + 1)",
+                               "(Ord::cmp)\n(&(gap), &(credit))"],
+        CONTACT_DECISIONS[1]: ["(free) -= 1", "free = (free).saturating_sub(1)", "{ let mut free = budget; free }",
+                               "{ free = budget - used; }", "{ let mut free: usize = budget; free }"],
+        CONTACT_DECISIONS[2]: ["(selected[0]) = (true)", "(selected)\n[len - 1] = true", "{ selected[offset] = wanted; }",
+                               "{ selected[offset] |= true; }"],
+        CONTACT_DECISIONS[3]: ["(selected).get_mut(slot)", "selected\n.iter_mut()", "(selected).fill(true)", "selected.first_mut()",
+                               "selected.last_mut()", "selected.split_at_mut(1)", "selected.swap(0, 1)"],
+        CONTACT_DECISIONS[4]: ["{ for bit in &mut *selected { set(bit); } }", "{ for bit in selected { set(bit); } }",
+                               "set(&mut selected[1..])"],
+        CONTACT_DECISIONS[5]: ["{ *keep = true; }", "{ *slot |= wanted; }"],
         r"\bspan\s*/\s*2\b": ["span / 2"],
         r"\blong\s*/\s*2\b": ["long / 2"],
         TICK_ARITHMETIC[0]: ["ticks * NANOS_PER_SEC / timescale", "(ticks * NANOS_PER_SEC) / timescale",
@@ -567,6 +673,28 @@ def self_test() -> int:
         STRIDE_ARITHMETIC[2]: ["i * last / (cap - 1)", "product\n.checked_div((cap - 1) as u128)"],
     }
     allowed = {
+        "arb-core/src/coverage.rs": [
+            "coverage::fresh_at(interval.end_ns, now_ns, self.max_gap_ns)",
+            "coverage::ledger_step(end, same_key, t_ns, self.max_gap_ns)",
+            "coverage::latest_before(&times, w0_ns)",
+            "coverage::spans_cover(&matching, frame.ts_ns, w0_ns).then_some(idx)",
+            "coverage::contains_span((self.start_ns, self.end_ns), from_ns, to_ns)",
+            "self.closed.retain(|c| c.end_ns >= horizon_ns)",
+            "c.end_ns >= lo_ns && c.start_ns <= hi_ns",
+            "coverage.iter().map(|c| c.end_ns)\n.max()",
+            "{ let gap = self.video.max_gap_ns; Self::new(gap) }",
+            "{ interval.end_ns = t_ns; }",
+            "Self { max_gap_ns, closed: Vec::new(), open: None }",
+            "select_carry_in::<K>(w0_ns, frames)",
+            "StreamCoverage::<K>::new(max_gap_ns)",
+            "Self::new::<K>(gap)",
+        ],
+        "arb-media/src/contact_sheet.rs": [
+            "selected.iter().enumerate()", "selected.get(slot)",
+            "visit_contact_sheet_indices(start, &mut selected, max_tiles, anchors, visit)",
+            "{ let mut selected = vec![false; len]; selected }",
+            "{ if keep { kept.push(index); } }",
+        ],
         "arb-core/src/time.rs": [
             "probe.pc_recv_sleep_offset_ns() - prev.pc_recv_sleep_offset_ns()",
             "epoch.valid_probes.push(probe.clone())",
@@ -642,6 +770,16 @@ def self_test() -> int:
                        f'{base}const U: &str = "https://example.test";\nfn g() {{ let _ = {literal}; }}\nconst V: &str = "x";\n', True)
                 expect(f"{rel}: `{tag}` in a multi-line raw string", rel,
                        f'{base}const S: &str = r#"\n" {literal}\n"#;\n', False)
+    # A different decision from the same module cannot satisfy a named entry point.
+    for body, expected in [
+        ("use arb_verified::coverage as c; c::\nledger_step(args)", True),
+        ("use arb_verified::coverage::{ledger_step as decide}; decide(args)", True),
+        ("use arb_verified::coverage::{alive_step as decide}; decide(args)", False),
+        ("use arb_verified::coverage::ledger_step; other::\nledger_step(args)", False),
+        ("consume(arb_verified::coverage::ledger_step)(args)", False),
+    ]:
+        if delegates_to_kernel(body, "coverage", entry="ledger_step") != expected:
+            problems.append(f"named kernel call resolved incorrectly: {body}")
     # The real wrappers pass today, fail once the delegated arithmetic comes back, and fail once
     # every kernel call is replaced by a local stand-in.
     for rel, (k, forbidden) in S2C_WRAPPERS.items():
@@ -658,7 +796,7 @@ def self_test() -> int:
         prod = rs7_text(raw)
         if entry_violations(rel, prod):
             problems.append(f"{rel}: a required entry does not delegate")
-        for wrapper, entry in REQUIRED_ENTRIES.get(rel, {}).items():
+        for wrapper, entry in REQUIRED_ENTRIES.get(rel, ()):
             span = function_span(prod, wrapper)
             if span:
                 lo, hi = span
