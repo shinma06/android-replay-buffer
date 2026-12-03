@@ -2,8 +2,15 @@
 # Installs the pinned Verus release (core/scripts/verus-toolchain.json) and prints the path of
 # the resolved `verus` binary on stdout (all progress goes to stderr).
 #
-#   ARB_VERUS_BIN=<path>        use this binary as is (nothing is downloaded or installed)
-#   ARB_VERUS_CACHE_DIR=<dir>   cache root, default $HOME/.cache/arb-verus
+#   pdd-install-verus.sh [--toolchain <path/to/verus-toolchain.json>]
+#
+#   PDD_VERUS_BIN / ARB_VERUS_BIN=<path>
+#       use this binary as is (nothing is downloaded or installed)
+#   PDD_VERUS_TOOLCHAIN_JSON / ARB_VERUS_TOOLCHAIN_JSON=<path>
+#       toolchain manifest (default: verus-toolchain.json next to this script;
+#       --toolchain wins over the environment variable)
+#   PDD_VERUS_CACHE_DIR / ARB_VERUS_CACHE_DIR=<dir>
+#       cache root (default: $HOME/.cache/arb-verus)
 #
 # The zip is verified against the pinned SHA-256 before it is unpacked. The pinned rustc is
 # installed as its own `<rustc_version>-<target>` rustup toolchain with the minimal profile; the
@@ -11,17 +18,43 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MANIFEST="${ARB_VERUS_TOOLCHAIN_JSON:-${SCRIPT_DIR}/verus-toolchain.json}"
+MANIFEST="${PDD_VERUS_TOOLCHAIN_JSON:-${ARB_VERUS_TOOLCHAIN_JSON:-${SCRIPT_DIR}/verus-toolchain.json}}"
 
 log() { echo "pdd-install-verus: $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
-if [[ -n "${ARB_VERUS_BIN:-}" ]]; then
-    [[ -x "${ARB_VERUS_BIN}" ]] || die "ARB_VERUS_BIN is not executable: ${ARB_VERUS_BIN}"
-    log "using ARB_VERUS_BIN"
-    echo "${ARB_VERUS_BIN}"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --toolchain)
+            [[ $# -ge 2 ]] || die "--toolchain needs a path"
+            MANIFEST="$2"
+            shift 2
+            ;;
+        --toolchain=*)
+            MANIFEST="${1#--toolchain=}"
+            shift
+            ;;
+        -h | --help)
+            sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+            exit 0
+            ;;
+        *) die "unknown argument: $1" ;;
+    esac
+done
+
+VERUS_BIN_OVERRIDE="${PDD_VERUS_BIN:-${ARB_VERUS_BIN:-}}"
+if [[ -n "${VERUS_BIN_OVERRIDE}" ]]; then
+    [[ -x "${VERUS_BIN_OVERRIDE}" ]] || die "VERUS_BIN override is not executable: ${VERUS_BIN_OVERRIDE}"
+    if [[ -n "${PDD_VERUS_BIN:-}" ]]; then
+        log "using PDD_VERUS_BIN"
+    else
+        log "using ARB_VERUS_BIN"
+    fi
+    echo "${VERUS_BIN_OVERRIDE}"
     exit 0
 fi
+
+[[ -f "${MANIFEST}" ]] || die "toolchain manifest not found: ${MANIFEST}"
 
 manifest_field() { # <python expression over `m` and `asset`>
     python3 -I - "${MANIFEST}" "${HOST_KEY}" "$1" <<'PY'
@@ -37,7 +70,7 @@ case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) HOST_KEY=x86-linux ;;
     Linux-aarch64 | Linux-arm64) HOST_KEY=arm64-linux ;;
     MINGW*-x86_64 | MSYS*-x86_64 | CYGWIN*-x86_64) HOST_KEY=x86-win ;;
-    *) die "no pinned Verus asset for host $(uname -s)-$(uname -m); set ARB_VERUS_BIN" ;;
+    *) die "no pinned Verus asset for host $(uname -s)-$(uname -m); set PDD_VERUS_BIN or ARB_VERUS_BIN" ;;
 esac
 
 VERUS_VERSION="$(manifest_field 'm["verus_version"]')"
@@ -47,7 +80,7 @@ ASSET_URL="$(manifest_field 'asset["url"]')"
 ASSET_SHA="$(manifest_field 'asset["sha256"]')"
 RUST_TARGET="$(manifest_field 'asset["rust_target"]')"
 
-CACHE_ROOT="${ARB_VERUS_CACHE_DIR:-${HOME}/.cache/arb-verus}/${VERUS_VERSION}"
+CACHE_ROOT="${PDD_VERUS_CACHE_DIR:-${ARB_VERUS_CACHE_DIR:-${HOME}/.cache/arb-verus}}/${VERUS_VERSION}"
 UNPACK_DIR="${CACHE_ROOT}/unpacked"
 EXE="verus"
 [[ "${HOST_KEY}" == x86-win ]] && EXE="verus.exe"
@@ -102,7 +135,9 @@ if [[ ! -x "${VERUS_BIN}" ]]; then
 fi
 
 TOOLCHAIN="${RUSTC_VERSION}-${RUST_TARGET}"
-if ! rustup toolchain list | cut -d' ' -f1 | grep -Fqx "${TOOLCHAIN}"; then
+# Capture the list first: under pipefail, `grep -q` closing the pipe early can fail the pipeline.
+INSTALLED_TOOLCHAINS="$(rustup toolchain list | cut -d' ' -f1)"
+if ! grep -Fqx "${TOOLCHAIN}" <<<"${INSTALLED_TOOLCHAINS}"; then
     log "installing rustup toolchain ${TOOLCHAIN} (minimal; default toolchain untouched)"
     rustup toolchain install "${TOOLCHAIN}" --profile minimal --no-self-update >&2
 fi
