@@ -25,7 +25,7 @@ verifies:
 
 | 区分 | 内容 |
 | --- | --- |
-| 候補コミット | `develop` の `fcaa1f09d0761192f718a253fe32f0f070617e3a`（以下「候補」）。リリース準備 PR `#628`（`879ce9ef` → `develop`、Trail `#201`）のマージコミット。`origin/main`（`b4f095bc`）は `develop` の祖先で、`v1.0.0` 以降は 55 コミット（マージ PR 12 件）。VER-35 のような履歴同期 PR は不要だった |
+| 候補コミット | `develop` の `fcaa1f09d0761192f718a253fe32f0f070617e3a`（以下「候補」）。リリース準備 PR `#628`（`879ce9ef` → `develop`、Trail `#201`）のマージコミット。`origin/main`（`b4f095bc`）は `develop` の祖先で、`v1.0.0` 以降は 57 コミット（first-parent マージ PR 13 件、`#616`〜`#628`）。VER-35 のような履歴同期 PR は不要だった |
 | リリース準備の内容 | 版を `1.1.0` へ（`core/Cargo.toml` と `Cargo.lock` の 9 クレート、`cargo build --locked` でロックファイルは不変）。`docs/releases/v1.1.0.md` の追加、`plugin.xml` の `<change-notes>` と `build.gradle.kts` の既定版。`arb-os` の時計試験を最大 5 回の試行にした（各試行で 90 ms 以上と睡眠誤検出なしを要求し、5 ms 未満の標本が 1 回以上あれば通る。不変条件は緩めていない）。`pdd-verus.yml` の `timeout-minutes` を 20 から 30 へ。`upgrade.rs` の SemVer 表に 3 行（`1.0.0→1.1.0`、`1.1.0-dev→1.1.0`、`1.1.0→1.2.0-dev`）。別系統のエージェント（`antigravity`）による独立監査は 8 ファイルすべてで 0 件（PASS） |
 | 本記録の位置づけ | **`VER-36` は候補 `fcaa1f09` の後に積む docs-only のコミット**。`core/`・`ide-plugin/`・`.github/` のツリー差分は `fcaa1f09` に対して 0（追加は本ファイルのみ）。したがって、以下の `fcaa1f09` に対する実測は、本記録を含むコミットにもそのまま当てはまる |
 | 候補での CI | `ci.yml` [run 47047043162](https://github.com/shinma06/android-replay-buffer/actions/runs/47047043162): `test`・`os-parity (macos-latest)`・`os-parity (windows-latest)`・`early` が成功（`release-gate` は push のためスキップ）。`early` は `Android Replay Buffer Early (1.1.0-dev.fcaa1f0)`（5 点）に更新された。`pdd-verus.yml` [run 47047043045](https://github.com/shinma06/android-replay-buffer/actions/runs/47047043045) 成功（§8） |
@@ -198,7 +198,7 @@ Mac（Apple M5、macOS 27.3）で、GHA の `release-gate-dist` のコールド�
 本節の数は、候補 `fcaa1f09` か、その直前の `1a6c3624`（`develop` の 1 つ前のマージ）で取得した。両者の差は準備 PR #628 の 8 ファイルで、`arb-verified` を含まない。
 
 - **Verus**（`pdd-verus.yml` [run 47047043045](https://github.com/shinma06/android-replay-buffer/actions/runs/47047043045)、`fcaa1f09`、8 m 47 s、新しい `timeout-minutes: 30` の内）: 12 モジュール（`arb-verified/src` は `lib.rs` を含め 13 ファイル）、意図定義 `INTENT-001〜010`。`[1/5]` マニフェスト同期 OK（`vstd ==0.0.0-2026-11-29-0413`）、`[2/5]` 静的な反則検査 OK（13 ファイル、違反 0）、`[3/5]` **495 件を検証、エラー 0**、`[4/5]` ミューテーションの非空虚性 **445/445 撃墜**（468.8 s）、`[5/5]` レシート出力。
-- **Z3 のシード掃引**: PR の作業中に、`smt.random_seed` 1〜40 の掃引を 2 回（計 80 実行）ローカルで行い、すべてエラー 0（直近の掃引は当時の 494 件）。これは作業用の実行で、リポジトリや CI には残っておらず、最終コミットの 495 件に対する掃引でもない。正本は CI の 495 件で、シードを変えた再実行は本記録の対象外。
+- **Z3 のシード掃引**: `arb-verified` の最終変更コミット `26891836`（PR `#627`、Wave 4-C）で、`smt.random_seed` `1..=40` を既定と `--rlimit 2` で各 40 回（計 **80/80 実行**）ローカルで掃引し、**495 件検証・エラー 0**（資源上限のみの撃墜 0）を確認した記録がコミットメッセージに残っている。`26891836` から候補 `fcaa1f09` の間に `arb-verified` のソース変更はないが、これは CI ではなく PR 作業時のローカル実行であり、`fcaa1f09` での再掃引は行っていない。CI の正本は `pdd-verus.yml` の 495 件。
 - **Kani**（必須 **166 本**、拡張集合は廃止、AVCC 走査も必須。`docs/proofs/tcb-axioms.md` の内訳 `arb-core` 115・`arb-media` 34・`arbd` 10・`arb-os` 5・`arb-adb` 2）: `pdd-kani.yml` を 2 回実行した。
   - `1a6c3624`: [run 47040020772](https://github.com/shinma06/android-replay-buffer/actions/runs/47040020772)（push）、必須 6/6 成功。`arb-os` 5/5、`arb-core` 115/115、`arb-adb` 2/2、`arb-media` 34/34、`arbd` 10/10（計 **166/166**）、Miri は `arb-os` 5（7 件 ignored）・`arb-core` 114・`arb-media` mp4 5（2 件 ignored）の計 **124 件が成功**（9 件 ignored）。
   - `fcaa1f09`（候補と同一コミット）: [run 47049747733](https://github.com/shinma06/android-replay-buffer/actions/runs/47049747733)（`workflow_dispatch`）、必須 6/6 成功（`miri` と `kani` 5 ジョブ）。`arb-os` 5/5、`arb-core` 115/115、`arb-adb` 2/2、`arb-media` 34/34、`arbd` 10/10（計 **166/166**、失敗 0）。Miri も同じ件数（124 件成功、9 件 ignored）。最長の `arb-core` は 15 m 56 s、`arb-media` は 15 m 46 s。
@@ -216,7 +216,7 @@ Mac（Apple M5、macOS 27.3）で、GHA の `release-gate-dist` のコールド�
 - **署名なし配布の初回起動時の OS 警告**（macOS Gatekeeper、Windows SmartScreen）。手順は `docs/testing/first-run-os-permissions.md`。
 - **FFmpeg 9.1 の `-f null` の警告**（§7 の留意点 1）。デコードエラーではないと判断したが、根本原因の切り分けと `1.0.0` との比較は未実施。
 - **`main-pr-required` ルールセットの差分**: 必須チェックが `test` だけで、ゲートの定義より少ない（§9 の G-M8）。
-- **Z3 のシード掃引**は PR 作業中のローカル実行で、最終コミットの再掃引ではない（§8）。
+- **Z3 のシード掃引**（80/80、495 件）は `arb-verified` 最終変更コミット `26891836` でのローカル実行であり、CI ジョブや候補 `fcaa1f09` での再掃引ではない（§8）。
 - **プラグインの Plugin Verifier** は `1.1.0-SNAPSHOT` のビルドに対する結果（§4）。
 - **QuickTime / Chrome での macOS の目視再生**、Linux の `arb-tray` の GUI と実通知、Windows 以外の `arb-tray` メニュー操作は未実施。
 - Windows と Linux の GUI は CI と Devin の VM 上の確認で、実機デスクトップではない。macOS の Android Studio は隔離環境で、空のプロジェクトを開いて確認した。Linux の U5 と Studio の確認は Docker が入ったホスト上だった（§6）。
