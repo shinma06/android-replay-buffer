@@ -1,0 +1,1374 @@
+{
+  "$comment": "Shared deterministic Rust<->Kotlin ADB serial validation parity corpus (Hunter-1 #12): USB, mDNS, IPv4, IPv6, exact lengths 254/255/256, whitespace, and malformed bracket/zone/port edges.",
+  "schema_version": 1,
+  "cases": [
+    {
+      "serial": "A",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "standard valid USB/emulator"
+    },
+    {
+      "serial": "R3CN1234567",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "standard valid USB/emulator"
+    },
+    {
+      "serial": "emulator-5554",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "standard valid USB/emulator"
+    },
+    {
+      "serial": "0123456789ABCDEF",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "standard valid USB/emulator"
+    },
+    {
+      "serial": "usb_dev.01-beta",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "standard valid USB/emulator"
+    },
+    {
+      "serial": "dev:1:2",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "standard valid USB/emulator"
+    },
+    {
+      "serial": "R",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=1"
+    },
+    {
+      "serial": "R4",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=2"
+    },
+    {
+      "serial": "Ric5ltrtfI5xi2fO",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=16"
+    },
+    {
+      "serial": "RIB6CSVRjVBtlJrJCHiPzczWHDcCa64KCktsYKqr3v6qAeh2BlhVtWfMu5ksVsXM",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=64"
+    },
+    {
+      "serial": "RDN5ceK0bFAhfPaoLzFZioAyNM6k9FSUtHnekcJikRvU8nt0SmnWULglbL8iu1nvqMI34zS2G5BFulWwwpU7NMceUMGEc11jgw0eXDQ4diLdGtFBx7qIbkYHQb1jkugFLLLNn0J3ZsMGRajchFzHseMsWSJlGuBteuNFasENhFg4q1DR04PmEsGmT65R8SrDEAeae9Vnq7gu2x3QFdaLGEJGUuMWGhuW0U76AWxQFOdNePKRY2RzYOemzhops",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=253"
+    },
+    {
+      "serial": "RjCSlVbRwfCIlL2lYTpkCZLQgy2ICflFDkVpxkLAJSUE2FwMMzXGeI2XLww8pKhYaLPlezOdeKil783a2EtFsZZJ4hoWHuV6S033qjvzuLmyzsuIMjOws4yZrhep0FnalgJKjvXwyYIzHd6ssldxeTwlvRQFPBnUmQSI7cseZMl8kLx5uvo8QCUl1mRKFWRw87m6TRgfU24TWqojb6L8q7MSpYa0SLOHkcpnFCBnCBbei1G7T8gRXVQyajqEop",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=254"
+    },
+    {
+      "serial": "RTgbvnkNkjwY1SVM8nYYvQszVAuS8jZwpkCfUaaLDW6VUQrZqaBP1mjm0XqQ8HoFJc5ogJJL7bDGMNjpjcioVXLr7vh11ddscPILNfCIAii4bJbRHm46ZosN6kF4TF5kMn4CFT3Z2MlLL2pdhAqMRifZNTdafCsLI3oRRwpiOdTNNQHO538Fb5b8xF7CNWik9Z4Lc7bgjpzdZRE7OL4CCwPYn8qxmLM9eZ3pc7k8swMGPweg92Wxq6JWHFfZ4mJ",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "usb exact len=255"
+    },
+    {
+      "serial": "RjgWhoJioMPxGAwKc34CrxOdacKln0jX2R83hkYNaz8MtZUcGRJ6VRbglTTTJ38AfcLV08RVHQKaii5b6gQ4BlPqqLvjy6nr5nep7XZkUjRDRvvv8NieB3x1zDocAHXVfgFPtREKF5GgEJJp3pNQkaVsNI9s03e50VPNmURoKfPhwZ3XOAfJ6gZJ00aZJ3OMNiyRa2uQkS9ypjS1s2CI7mCbMcKn7Vxu6BOhPJ71MjGjWRrJRWGA4PKHed950hqO",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "usb exact len=256"
+    },
+    {
+      "serial": "RZIIG39X02v45PIeF6cnClX2BPQzvTX28hT3FkgvbaOoV8OBvrDH7qM9GPJk0ARKDbZvMSJZbiRknIEIjgLOEIWja73n8NpfNbOGUw3T483oj6rMfP5qtWkhZtH4C64dzBaIrlARbjOs9IM4Y3tpCpXdcKdZvnwVjb6qq0QaWJ9U12WPQcfryR6Gg6vZ8wtmIQ4XQ0rfczhFVgCPqRsa1BMMdG9PGyRHdtLaH4uI2DIv2Aa822I8R7Fq47yAv2jLM",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "usb exact len=257"
+    },
+    {
+      "serial": "pkh6WyB_z5l2CVpS",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "mGnZjnw",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "oIklSkBKhZ",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "Q05UD_Iy6wae_lfr",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "MxrxR9SGsg_2e5C_Cm7FV1OCB",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "FJWc2Oo5a",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "4c5rDhi7zV",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "BJvEwG2ai-DPyGiIwno-l0a",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "HqrR8w6luq",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "4nD9_Um_k2Mpa",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "tXdd9_C2AmNYl",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "Z62IFVX_NzF",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "Z9.b2.aaxQIl6M.gKQW02lhp",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "UDeg4V",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "VSt9q9eNXw.cbQ.ckfaFbwd",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "HJD",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "mCCJ3w",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "rAh.yqVmg50Bt.Sw5TLvqz01",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "tYu9h0H0N6",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "xIIsTaWv-o38F-4xDi0ij",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "5fBKk-cWNSmsC-RwOVHce",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "Ysxf5Q_Ee",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "QIIRIU7P3P.jqv.RGb",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "aJeIQN_DNq",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": "crU_J53S7yDr2o",
+      "expected_valid": true,
+      "category": "usb",
+      "note": "grammar-generated USB"
+    },
+    {
+      "serial": " emulator-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "leading space"
+    },
+    {
+      "serial": "emulator-5554 ",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "trailing space"
+    },
+    {
+      "serial": "emulator 5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "embedded space"
+    },
+    {
+      "serial": "\temulator-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "leading tab"
+    },
+    {
+      "serial": "emulator-5554\t",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "trailing tab"
+    },
+    {
+      "serial": "emulator\t5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "embedded tab"
+    },
+    {
+      "serial": "\nemulator-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "leading lf"
+    },
+    {
+      "serial": "emulator-5554\n",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "trailing lf"
+    },
+    {
+      "serial": "emulator\n5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "embedded lf"
+    },
+    {
+      "serial": "\remulator-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "leading cr"
+    },
+    {
+      "serial": "emulator-5554\r",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "trailing cr"
+    },
+    {
+      "serial": "emulator\r5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "embedded cr"
+    },
+    {
+      "serial": "",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "empty"
+    },
+    {
+      "serial": "-emulator-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "leading dash"
+    },
+    {
+      "serial": "-",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "single dash"
+    },
+    {
+      "serial": "dev..1",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "double dot"
+    },
+    {
+      "serial": "..dev",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "leading double dot"
+    },
+    {
+      "serial": "dev..",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "trailing double dot"
+    },
+    {
+      "serial": "dev;id",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "semicolon"
+    },
+    {
+      "serial": "dev|cat",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "pipe"
+    },
+    {
+      "serial": "dev$HOME",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "dollar"
+    },
+    {
+      "serial": "dev/sub",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "slash"
+    },
+    {
+      "serial": "dev\\sub",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "backslash"
+    },
+    {
+      "serial": "dev\u0000null",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "nul byte"
+    },
+    {
+      "serial": "dev\u001besc",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "control char"
+    },
+    {
+      "serial": "émulator-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "non-ascii latin"
+    },
+    {
+      "serial": "端末-5554",
+      "expected_valid": false,
+      "category": "usb",
+      "note": "non-ascii cjk"
+    },
+    {
+      "serial": "adb-R3CN1234-AbCdEf._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "standard mDNS TLS"
+    },
+    {
+      "serial": "adb-ecqGpJNlIXVhHCy3McRLSwZvsDlC1VDn1jwFkY3unG7ODSWqDzyAnRfWTcyWQivZlHOg38ZBdUpZ8DxATmuiFWQOtnHiKx3UHaTX0oQ7SLYs62L7KgJx9uSxvO3MceHZD29TVq0hQLnzS7cbeLAY8MGDXUpkpL0Oo07OFFvhFENDSGKllPfuivGIpEfqDZFHfpKFgWpCXGikofPbrLE15JW7dP2XHBlxJX1B._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "mdns exact len=254"
+    },
+    {
+      "serial": "adb-mxzd5HgEJG1BQWBxLu0LUBg6knsLXxcaQgffmUeqtLqwKrKxl4lWmBXBNcbs3dx4prrntWMvQtevLstTWsiSCZYjEypYRGMARZYuSBaH5PVQNtvL7XItizAAbFKH6o0Rj3zBGOOhwErL558suRoQjLGVT9JctZW1QwDWkG1iBgFw6f7E9bDMTfAEGODi0F8LSEeokovMVxZ13dpoNwANVUo7LhD3OP8nt9fQc._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "mdns exact len=255"
+    },
+    {
+      "serial": "adb-x5AP9VpJyEEQ9js8E9eVvhxcBFxlV9rl91e8bm7CFnK3oMULiUVXDDrIbb8POfsTil4nKVjpFz6HnsiffZZKVGMPsAzPtPH7811wiMTZrh2i9muxGnPv1sWIKOxDZhnWtjPqa0fgPmQLt5nAo2hMBRCTyUANbKGta9wGPhTqdhJvqDi9Db9iSb9LcHWMaVfdHOD1eo3plezMtmb7drDdwN3Lmxci0SbjsNmcQX._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns exact len=256"
+    },
+    {
+      "serial": "adb-R3CN1234-AbCdEf._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "standard mDNS TLS"
+    },
+    {
+      "serial": "adb-UKHufem8s6TeHwoTvDAnnZLf6n0T0kKJaFhl7rOsqVknq87RaLjHpT7UjSZ0AdAxbIGcCkYnKrkNCdPAgbuHnto47f2Fenigor4qsdtx3Wq2sQgOaOcKy0sBFB1ftjrHH6nAnAXmb4XQQyqcJaZ7uTi02B37unbBcm5VhsxIXSD6J7dqAWGj41vLc1pyNpSxA82QCjIE6kBu15qEpQrn0UfIjdWkqesuGos9._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "mdns exact len=254"
+    },
+    {
+      "serial": "adb-dHuU6p9lxhIOX3vPTEd5DsmMrz4KW5ImEKiBnvHyfUgKhJiEBLzG4P1TUcs2HGloUqEAEc9u3YlRsXtS1Do1bL2NFoCWGpWjMMp21xZUxe4R4pedFzQDEu4XEgLnyT56Z4kNdTopcqYySSgU9fbG6IVTjSazeKJCo9yeOfRJ5ofIZ3QQFqQVH3dZWZ0kKTFKTLJCqeqpjKcHUuTgnCoomRH9SZCWaaK6c9gip._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "mdns exact len=255"
+    },
+    {
+      "serial": "adb-IGqyGMAlZVD7fBwwHkWTxNxnXPPhyeGuA2lyvEZRtADcBD01A5966aqz0dWjaTenOSfBV0qSQQvApBKN2CfCnoqt377OA0IxSBrt0ZFwV3GiGtTdzbz0wDjRqITZ57ZDXpeHxrUDvFzvXJTGnHG1kfFTfwfU85jet2cWq4srO3MZKS0oimGckfjLFMGqrBg2vkkZnLGhg2Vn7Jp4624XIUksf5blkreGtWLDAa._adb-tls-pairing._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns exact len=256"
+    },
+    {
+      "serial": "adb-R3CN1234-AbCdEf._adb-tls-connect._tcp.local",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "standard mDNS TLS"
+    },
+    {
+      "serial": "adb-XzJHSBY4zeNHsxCYbX7FkV2ckbbz1fdutbGQdqwfpr9n3mLVIlGFrIReP98PSpi1Zz02o1qdzdc6nMdrcM5NfDGj4YKrtJV8Sw7Q2sIHwzvLY9BvpI4yn9ulsb9icypfvXN3AxBrC6VVyia8hOpex255WwnCDpIgIIQrl82ENENkT4RcPTvCM3HUq4UeOTkh4oTReU97diobds7S9Iy1bcXXP1eu38._adb-tls-connect._tcp.local",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "mdns exact len=254"
+    },
+    {
+      "serial": "adb-0EEgTP7FC0PVBIEzGbVVReM5rDRUTJhc5ihW8F6c2gia4QD0ETNZaEK7PI6Ea4wMhZnEuzWly4zx1iwjIwwE9RWsLl9zLK7Jro0fMzlExdN8Jqu6fMvcjbc59u2O0BaF1QAYxapIqIMblyZh1lvVPy3j4N5iCjsKX83i9xLeXPn8LqgFvdGq8PmCuwSX5scHS0hprkWuEgdHSX5LT4kIqktWoZCp1Wv._adb-tls-connect._tcp.local",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "mdns exact len=255"
+    },
+    {
+      "serial": "adb-YKvOmuZM5HNImrbsLwx0Nbu0bYKVIxAVKAEzUqXwUjCfi7dF1maIdSzSDgCUUBJIh0312wqTtMxjaDiIretoyqkdoEL5bkwekMTEndKtJqjNzm93mssXQgZRyrcgcEzkRATNQzN1f5YFj4o3OOFOYy4TulbFfSvH5qa6FqhCNMhlulXNddsfDJ1GBi01CPRCEuFM0ntj2Oum1YLPiGzwcnO96D9SdPWO._adb-tls-connect._tcp.local",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns exact len=256"
+    },
+    {
+      "serial": "adb-klVE8f4h9V-QrYRhkwx._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-oUqng7FCNDOaUg-JSvWA._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-kbVlih-tGp7M._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-QwHvw7xAMs6-ATxJoj._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-iPKU4A-T45tvz._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-yKLnANM7-qHmtFpMR._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-iWpEHc6-yti3._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-0SqtgDm6PAiZ-lGyaqh._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-JhZugKIH-g1B50AO._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-YWrC1-rMkUG._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-m6fj6G8erhto-vqM7c._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-vwAEmo3m2k0It0-Dq8tqhu._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-ynDb1GQ-7uM3._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-TBpnoaXO8-wrdS._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-KyHoyIGig-aGgpH._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-zXIW-ilEXKf5b._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-1zn7XuxRfBIm-fSxD._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-8GWHTMmJdClS-fC29z._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-CpXVTar-sz7wiA8._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-Sctj0-f1l01fTQ._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-VirqlZbDDch-tDWizA._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-ji7eaZW5kzpd-hbdv._adb-tls-connect._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-c2AuL33TBjaHN-4FsWV95._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-Um9ZPDdriBvb1-dNirH._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": "adb-SoLhjSMaNF-T1mQ9._adb-tls-pairing._tcp",
+      "expected_valid": true,
+      "category": "mdns",
+      "note": "grammar-generated mDNS"
+    },
+    {
+      "serial": " adb-R3CN-AbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns leading space"
+    },
+    {
+      "serial": "adb-R3CN-AbCd._adb-tls-connect._tcp ",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns trailing space"
+    },
+    {
+      "serial": "adb-R3CN AbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns embedded space"
+    },
+    {
+      "serial": "\tadb-R3CN-AbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns leading tab"
+    },
+    {
+      "serial": "adb-R3CN-AbCd._adb-tls-connect._tcp\t",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns trailing tab"
+    },
+    {
+      "serial": "adb-R3CN\tAbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns embedded tab"
+    },
+    {
+      "serial": "\nadb-R3CN-AbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns leading lf"
+    },
+    {
+      "serial": "adb-R3CN-AbCd._adb-tls-connect._tcp\n",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns trailing lf"
+    },
+    {
+      "serial": "adb-R3CN\nAbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns embedded lf"
+    },
+    {
+      "serial": "adb-R3CN..AbCd._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns double dot"
+    },
+    {
+      "serial": "-adb-R3CN._adb-tls-connect._tcp",
+      "expected_valid": false,
+      "category": "mdns",
+      "note": "mdns leading dash"
+    },
+    {
+      "serial": "189.202.48.155:34455",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "236.160.226.20:28455",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "237.225.203.248:37944",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "10.110.138.210:27519",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "84.81.140.206:44630",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "115.25.41.158:57852",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "226.105.67.168:29470",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "94.24.214.68:42721",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "225.148.147.116:13229",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "229.203.254.176:12585",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "157.243.122.219:26769",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "149.44.194.204:12849",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "99.93.253.52:2396",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "152.53.66.153:12636",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "147.35.140.85:9892",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "183.35.119.146:11801",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "202.236.170.246:49314",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "206.245.237.118:63608",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "19.107.115.252:9250",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "197.129.119.23:20984",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "grammar-generated IPv4:port"
+    },
+    {
+      "serial": "192.168.1.50:5555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "ipv4 exact len=254"
+    },
+    {
+      "serial": "192.168.1.50:55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555",
+      "expected_valid": true,
+      "category": "ipv4",
+      "note": "ipv4 exact len=255"
+    },
+    {
+      "serial": "192.168.1.50:555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555",
+      "expected_valid": false,
+      "category": "ipv4",
+      "note": "ipv4 exact len=256"
+    },
+    {
+      "serial": "192.168.1.50: 5555",
+      "expected_valid": false,
+      "category": "ipv4",
+      "note": "ipv4 whitespace space"
+    },
+    {
+      "serial": "192.168.1.50:5555 ",
+      "expected_valid": false,
+      "category": "ipv4",
+      "note": "ipv4 trailing space"
+    },
+    {
+      "serial": "192.168.1.50:\t5555",
+      "expected_valid": false,
+      "category": "ipv4",
+      "note": "ipv4 whitespace tab"
+    },
+    {
+      "serial": "192.168.1.50:5555\t",
+      "expected_valid": false,
+      "category": "ipv4",
+      "note": "ipv4 trailing tab"
+    },
+    {
+      "serial": "[::1]",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[::1]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[fe80::1]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[fe80::1%wlan0]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[fe80::1%eth0]",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[2001:db8:85a3::8a2e:370:7334]:37455",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[fe80::a1b2:c3d4:e5f6:7890%en0.1-2_3]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "standard valid IPv6"
+    },
+    {
+      "serial": "[e:a:8]:49596",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[8d85:2:0a0f:37:1]:36604",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[89d7:4:23:c:0f9:0:ac3]:63192",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[a8c:0:8da:23:f:662]:13143",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[9:e76:0899:2a:3e]",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[d7:ff38:2495:9:9:520e:2c%eth5]:36900",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[d98:35b:d4f:d50]:10078",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[abdf:ab:3:71b]:27706",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[1867:04:7:5d74:0c:e2d]:61942",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[3e:235:8:0:05e1:4aec:12:4]:15187",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[79e:769:aeb:82d1:b:5]:54740",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[2c5:2%eth6]:23678",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[8b:95:7:5c2:f2cc:f%eth7]:35756",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[6:41:da79:202c:7:2ae:c]:47191",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[16c8:4a:8aeb:8b0c:538%eth0]:11438",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[51b7:d:0a:9f19]:42059",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[4d:5cf7:5%eth2]:23166",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[836:79:25:7cf5:3b:d645:8:3f2]",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[ce7:5fd9%eth9]:49461",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[e3:2d22:2:fe6:908:2:2%eth3]:53565",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[c:141:d37:3c]:16745",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[0ff:3d9%eth8]",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[4735:a5]:44308",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[d3f:eb9:2:3:a%eth1]:13194",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[594d:f728:0%eth7]:65390",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[79:05]:7768",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[5:d1:ae%eth5]:13175",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[88:8e39:09:9143:d:98b7:a]:43498",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[5:2dc6:50:139%eth1]:14974",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[2cce:dd9:7:2c5f]",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "grammar-generated IPv6"
+    },
+    {
+      "serial": "[fe80::1%zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "ipv6+zone exact len=254"
+    },
+    {
+      "serial": "[fe80::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "ipv6 host exact len=254"
+    },
+    {
+      "serial": "[fe80::1%zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "ipv6+zone exact len=255"
+    },
+    {
+      "serial": "[fe80::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]:5555",
+      "expected_valid": true,
+      "category": "ipv6",
+      "note": "ipv6 host exact len=255"
+    },
+    {
+      "serial": "[fe80::1%zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6+zone exact len=256"
+    },
+    {
+      "serial": "[fe80::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 host exact len=256"
+    },
+    {
+      "serial": " [fe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 leading space"
+    },
+    {
+      "serial": "[fe80::1]:5555 ",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 trailing space"
+    },
+    {
+      "serial": "[ fe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 inside open space"
+    },
+    {
+      "serial": "[fe80::1 ]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before close space"
+    },
+    {
+      "serial": "[fe80::1] :5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before colon space"
+    },
+    {
+      "serial": "[fe80::1]: 5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before port space"
+    },
+    {
+      "serial": "[fe80::1%wlan 0]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 inside zone space"
+    },
+    {
+      "serial": "\t[fe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 leading tab"
+    },
+    {
+      "serial": "[fe80::1]:5555\t",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 trailing tab"
+    },
+    {
+      "serial": "[\tfe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 inside open tab"
+    },
+    {
+      "serial": "[fe80::1\t]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before close tab"
+    },
+    {
+      "serial": "[fe80::1]\t:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before colon tab"
+    },
+    {
+      "serial": "[fe80::1]:\t5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before port tab"
+    },
+    {
+      "serial": "[fe80::1%wlan\t0]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 inside zone tab"
+    },
+    {
+      "serial": "\n[fe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 leading lf"
+    },
+    {
+      "serial": "[fe80::1]:5555\n",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 trailing lf"
+    },
+    {
+      "serial": "[\nfe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 inside open lf"
+    },
+    {
+      "serial": "[fe80::1\n]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before close lf"
+    },
+    {
+      "serial": "[fe80::1]\n:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before colon lf"
+    },
+    {
+      "serial": "[fe80::1]:\n5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 before port lf"
+    },
+    {
+      "serial": "[fe80::1%wlan\n0]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "ipv6 inside zone lf"
+    },
+    {
+      "serial": "[fe80::1",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "unclosed bracket"
+    },
+    {
+      "serial": "fe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "unopened bracket"
+    },
+    {
+      "serial": "[]",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "empty brackets"
+    },
+    {
+      "serial": "[]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "empty host with port"
+    },
+    {
+      "serial": "[fe80::1]:",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "empty port"
+    },
+    {
+      "serial": "[fe80::1]:abc",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "alpha port"
+    },
+    {
+      "serial": "[fe80::1]:55a5",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "mixed port"
+    },
+    {
+      "serial": "[fe80::1]:-1",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "negative port"
+    },
+    {
+      "serial": "[fe80::1]5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "missing colon before port"
+    },
+    {
+      "serial": "[fe80::1]extra",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "junk after bracket"
+    },
+    {
+      "serial": "a[fe80::1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "prefix before bracket"
+    },
+    {
+      "serial": "[[fe80::1]]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "nested brackets"
+    },
+    {
+      "serial": "[fe80::1][fe80::2]",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "two bracket pairs"
+    },
+    {
+      "serial": "][",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "reversed brackets"
+    },
+    {
+      "serial": "fe80::1%wlan0",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "percent outside brackets"
+    },
+    {
+      "serial": "[%wlan0]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "empty host before zone"
+    },
+    {
+      "serial": "[fe80::1%]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "empty zone"
+    },
+    {
+      "serial": "[fe80::1%a%b]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "double percent in zone"
+    },
+    {
+      "serial": "[fe80::1]%wlan0",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "percent after bracket"
+    },
+    {
+      "serial": "[fe80::1]:55%55",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "percent in port"
+    },
+    {
+      "serial": "[fe80..1]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "double dot in ipv6"
+    },
+    {
+      "serial": "[fe80::1%eth..0]:5555",
+      "expected_valid": false,
+      "category": "ipv6",
+      "note": "double dot in zone"
+    }
+  ]
+}
