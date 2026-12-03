@@ -1058,31 +1058,6 @@ pub(crate) fn split_avcc_nals(sample: &[u8], nal_length_size: usize) -> Vec<&[u8
     nals
 }
 
-/// Extracts optional in-band SPS/PPS parameter sets and strips them from an AVCC sample,
-/// returning `(inband_sps, inband_pps, stripped_avcc_sample)`.
-pub(crate) fn extract_inband_param_sets_and_strip(
-    sample: &[u8],
-    nal_length_size: usize,
-) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<u8>) {
-    let mut sps = Vec::new();
-    let mut pps = Vec::new();
-    let mut stripped = Vec::with_capacity(sample.len());
-    for nal in split_avcc_nals(sample, nal_length_size) {
-        let nal_type = nal[0] & 0x1F;
-        match nal_type {
-            7 => sps.push(nal.to_vec()),
-            8 => pps.push(nal.to_vec()),
-            _ => {
-                if let Ok(len_u32) = u32::try_from(nal.len()) {
-                    stripped.extend_from_slice(&len_u32.to_be_bytes());
-                    stripped.extend_from_slice(nal);
-                }
-            }
-        }
-    }
-    (sps, pps, stripped)
-}
-
 /// Converts a length-prefixed AVCC sample into Annex B (`00 00 00 01`), optionally prepending
 /// `avcC` SPS/PPS parameter sets according to `mode`.
 pub fn avcc_sample_to_annexb(
