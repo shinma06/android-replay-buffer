@@ -1,0 +1,63 @@
+[
+  {"name": "parent-eof-stops-the-bound-daemon-and-frees-the-lock", "init": 0, "steps": [
+    {"action":{"SupervisorTick":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"Spawn":0},"expect":{"daemons":[{"phase":"starting","owner":"ide0","parentBound":true,"busy":false},null],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"Kill9":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ObserveEof":0},"expect":{"daemons":[{"phase":"shutting_down","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null}}
+  ]},
+  {"name": "second-ide-loses-the-lock-race", "init": 0, "steps": [
+    {"action":{"SupervisorTick":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"SupervisorTick":1},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"Spawn":0},"expect":{"daemons":[{"phase":"starting","owner":"ide0","parentBound":true,"busy":false},null],"lock":null}},
+    {"action":{"Spawn":1},"expect":{"daemons":[{"phase":"starting","owner":"ide0","parentBound":true,"busy":false},{"phase":"starting","owner":"ide1","parentBound":true,"busy":false}],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},{"phase":"starting","owner":"ide1","parentBound":true,"busy":false}],"lock":0}},
+    {"action":{"AcquireLock":1},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},{"phase":"shutting_down","owner":"ide1","parentBound":true,"busy":false}],"lock":0}},
+    {"action":{"ChildExit":1},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"Dispose":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ObserveEof":0},"expect":{"daemons":[{"phase":"shutting_down","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null}}
+  ]},
+  {"name": "other-ide-death-and-finished-crash-keep-the-daemon", "init": 0, "steps": [
+    {"action":{"SupervisorTick":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"Spawn":0},"expect":{"daemons":[{"phase":"starting","owner":"ide0","parentBound":true,"busy":false},null],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"Kill9":1},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"QueueCrash":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":true},null],"lock":0}},
+    {"action":{"FinishCrash":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"Kill9":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ObserveEof":0},"expect":{"daemons":[{"phase":"shutting_down","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null}}
+  ]},
+  {"name": "crash-work-blocks-handover-until-finished", "init": 1, "steps": [
+    {"action":"CliExit","expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0}},
+    {"action":{"QueueCrash":0},"expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":true},null],"lock":0}},
+    {"action":{"FinishCrash":0},"expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0}},
+    {"action":{"HandoverRequest":1},"expect":{"daemons":[{"phase":"shutting_down","owner":"cli","parentBound":false,"busy":false},null],"lock":0}},
+    {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"Spawn":1},"expect":{"daemons":[{"phase":"starting","owner":"ide1","parentBound":true,"busy":false},null],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"ide1","parentBound":true,"busy":false},null],"lock":0}}
+  ]},
+  {"name": "cli-daemon-survives-cli-exit-and-upgrades-itself", "init": 1, "steps": [
+    {"action":"CliExit","expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0}},
+    {"action":"CliUpgrade","expect":{"daemons":[{"phase":"shutting_down","owner":"cli","parentBound":false,"busy":false},null],"lock":0}},
+    {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":"CliUpgrade","expect":{"daemons":[{"phase":"starting","owner":"cli","parentBound":false,"busy":false},null],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0}},
+    {"action":"CliExit","expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0}}
+  ]},
+  {"name": "new-ide-daemon-after-old-ide-exits", "init": 0, "steps": [
+    {"action":{"SupervisorTick":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"Spawn":0},"expect":{"daemons":[{"phase":"starting","owner":"ide0","parentBound":true,"busy":false},null],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"QueueCrash":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":true},null],"lock":0}},
+    {"action":{"FinishCrash":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"Dispose":0},"expect":{"daemons":[{"phase":"listening","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ObserveEof":0},"expect":{"daemons":[{"phase":"shutting_down","owner":"ide0","parentBound":true,"busy":false},null],"lock":0}},
+    {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"SupervisorTick":1},"expect":{"daemons":[null,null],"lock":null}},
+    {"action":{"Spawn":1},"expect":{"daemons":[{"phase":"starting","owner":"ide1","parentBound":true,"busy":false},null],"lock":null}},
+    {"action":{"AcquireLock":0},"expect":{"daemons":[{"phase":"listening","owner":"ide1","parentBound":true,"busy":false},null],"lock":0}}
+  ]}
+]

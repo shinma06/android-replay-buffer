@@ -1887,12 +1887,15 @@ impl CapturePipeline {
         )
     }
 
+    /// Opens the post-roll window once the crash job is durable. The host-time fallback is
+    /// anchored here, not at detection: the admission (free-space probe, pin journal, catalog
+    /// row) runs under the ingest lock, so its latency is not device silence and must not be
+    /// charged to `post_roll_ms + drain_timeout_ms`. Otherwise a slow admission closes the
+    /// window at the next event as timed out, before the queued events reach the deadline.
     pub(super) fn start_crash_window(
         &mut self,
         catalog: &Catalog,
         mut pending: PendingSave,
-        now: Instant,
-        now_ms: u64,
     ) -> Result<(), DaemonError> {
         catalog.create_pinned_job_with_trigger(
             pending.job_id(),
@@ -1902,6 +1905,8 @@ impl CapturePipeline {
             SaveTriggerKind::CrashAutoSave,
         )?;
         pending.guard.armed = false;
+        let now = Instant::now();
+        let now_ms = crate::time_util::current_unix_millis();
         let post_ms = pending.params.post_roll_ms;
         self.crash_windows.push(CrashWindow {
             timeout: now + Duration::from_millis(post_ms + pending.params.policy.drain_timeout_ms),
@@ -2981,6 +2986,34 @@ fn stream_gap(start: i64, end: i64, detail: String) -> DiscontinuityEvent {
         delta_ns: None,
         detail: Some(detail),
     }
+}
+
+/// Startup recovery of saves, in the order `DaemonServer::start` runs it (S2 / S13).
+///
+/// A save that crashed after Phase 1 pinned its window (pin journal and materialization
+/// parameters are both durable) but before its catalog row was committed is first admitted as
+/// a `Pinned` job; [`Catalog::recover_on_startup_with_pins`] then turns every interrupted job
+/// into `FailedRetryable`, releases the journals of finished jobs and re-creates journals
+/// missing for active ones.
+///
+/// # Errors
+///
+/// Returns [`DaemonError`] if the pin journal, a parameter file or the catalog cannot be read
+/// or written.
+pub fn recover_saves_on_startup(
+    data_dir: &Path,
+    catalog: &Catalog,
+    pins: &PinJournal,
+    now_utc: &str,
+) -> Result<
+    (
+        arb_storage::catalog::RecoveryReport,
+        arb_storage::catalog::PinReconcileReport,
+    ),
+    DaemonError,
+> {
+    recover_provisional_jobs(data_dir, catalog, pins)?;
+    Ok(catalog.recover_on_startup_with_pins(now_utc, pins)?)
 }
 
 pub(super) fn recover_provisional_jobs(
