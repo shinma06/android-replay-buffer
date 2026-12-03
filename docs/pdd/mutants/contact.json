@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "kernel": "contact",
+  "mutants": [
+    {
+      "id": "contact-exec-budget",
+      "file": "contact.rs",
+      "find": "slots.len().min(max_tiles)",
+      "replace": "max_tiles",
+      "why": "C-1。予算を長さまで制限しない。",
+      "witness": "select_slots"
+    },
+    {
+      "id": "contact-exec-first",
+      "file": "contact.rs",
+      "find": "slots[0] = true",
+      "replace": "slots[0] = false",
+      "why": "C-2。先頭を捨てる。",
+      "witness": "reserve"
+    },
+    {
+      "id": "contact-exec-last",
+      "file": "contact.rs",
+      "find": "slots[len - 1] = true",
+      "replace": "slots[0] = true",
+      "why": "C-2。末尾の枠を先頭に重ねる。",
+      "witness": "reserve"
+    },
+    {
+      "id": "contact-exec-anchor-index",
+      "file": "contact.rs",
+      "find": "let a = anchors[j];",
+      "replace": "let a = anchors[0];",
+      "why": "C-3。二つ目以降のアンカーを無視する。",
+      "witness": "reserve"
+    },
+    {
+      "id": "contact-exec-anchor-duplicate",
+      "file": "contact.rs",
+      "find": "&& !slots[a - start]",
+      "replace": "&& slots[a - start]",
+      "why": "C-3。重複で空き枠を消費する。",
+      "witness": "reserve"
+    },
+    {
+      "id": "contact-exec-anchor-slots",
+      "file": "contact.rs",
+      "find": "slots[offset] = true",
+      "replace": "slots[offset] = false",
+      "why": "C-3。予約したアンカーを記録しない。",
+      "witness": "reserve"
+    },
+    {
+      "id": "contact-exec-anchor-budget",
+      "file": "contact.rs",
+      "find": "j < anchors.len() && free > 0",
+      "replace": "j < anchors.len() && free > 1",
+      "why": "C-3。最後のアンカー用の枠を使わない。",
+      "witness": "reserve"
+    },
+    {
+      "id": "contact-exec-credit-start",
+      "file": "contact.rs",
+      "find": "let mut credit = free",
+      "replace": "let mut credit = 0usize",
+      "why": "C-4。初期値を空き枠数からずらす。",
+      "witness": "fill"
+    },
+    {
+      "id": "contact-exec-credit-tie",
+      "file": "contact.rs",
+      "find": "if credit >= gap {",
+      "replace": "if credit > gap {",
+      "why": "C-4。ちょうど閾値の候補を落とす。",
+      "witness": "fill"
+    },
+    {
+      "id": "contact-exec-credit-add",
+      "file": "contact.rs",
+      "find": "credit += free + 1",
+      "replace": "credit += free",
+      "why": "C-4。除外後の間隔を変える。",
+      "witness": "fill"
+    },
+    {
+      "id": "contact-exec-credit-sub",
+      "file": "contact.rs",
+      "find": "credit -= gap",
+      "replace": "credit -= free",
+      "why": "C-4。採用後に間違った量を差し引く。",
+      "witness": "fill"
+    },
+    {
+      "id": "contact-spec-count",
+      "file": "contact.rs",
+      "find": "&&& count(bits, n) == b",
+      "replace": "&&& count(bits, n) <= b",
+      "why": "C-1。採用数の下限を消す。",
+      "witness": "lemma_contact_result"
+    },
+    {
+      "id": "contact-spec-length",
+      "file": "contact.rs",
+      "find": "&&& bits.len() == n",
+      "replace": "&&& bits.len() <= n",
+      "why": "C-1。入力より短い結果を許す。",
+      "witness": "lemma_contact_result"
+    },
+    {
+      "id": "contact-spec-mask",
+      "file": "contact.rs",
+      "find": "== sample(mask, b - reserved.len(), n - b, i)",
+      "replace": "==> sample(mask, b - reserved.len(), n - b, i)",
+      "why": "C-4。指定した位置の除外を許す。",
+      "witness": "lemma_spacing_result"
+    },
+    {
+      "id": "contact-spec-schedule",
+      "file": "contact.rs",
+      "find": "mask[i] || spacing(f, g, (i - count(mask, i as nat)) as nat) >= g",
+      "replace": "mask[i] || spacing(f, g, i as nat) >= g",
+      "why": "C-4。予約位置も間隔計算に含める。",
+      "witness": "lemma_spacing_result"
+    },
+    {
+      "id": "contact-spec-endpoint",
+      "file": "contact.rs",
+      "find": "else { seq![0int, len - 1] }",
+      "replace": "else { seq![len - 1, 0int] }",
+      "why": "C-2。端点の予約順を入れ替える。",
+      "witness": "lemma_reservation_result"
+    },
+    {
+      "id": "contact-spec-anchor-range",
+      "file": "contact.rs",
+      "find": "prefix.len() < budget && 0 <= offset < len",
+      "replace": "prefix.len() < budget && 0 < offset <= len",
+      "why": "C-3。範囲直後のアンカーを受け取る。",
+      "witness": "lemma_reservation_result"
+    },
+    {
+      "id": "contact-spec-anchor-priority",
+      "file": "contact.rs",
+      "find": "0 <= offset < len && !prefix.contains(offset)",
+      "replace": "0 <= offset < len",
+      "why": "C-3。重複が後続アンカーの枠を消費する。",
+      "witness": "lemma_reservation_result"
+    },
+    {
+      "id": "contact-spec-credit-origin",
+      "file": "contact.rs",
+      "find": "if k == 0 { f }",
+      "replace": "if k == 0 { 0 }",
+      "why": "C-4。間隔モデルと実装を同時に変えても初期値を守る。",
+      "witness": "lemma_credit_result"
+    },
+    {
+      "id": "contact-spec-credit-tie",
+      "file": "contact.rs",
+      "find": "if c >= g { c - g }",
+      "replace": "if c > g { c - g }",
+      "why": "C-4。モデル側の閾値の等号を削る。",
+      "witness": "lemma_credit_result"
+    },
+    {
+      "id": "contact-spec-count-weight",
+      "file": "contact.rs",
+      "find": "+ if bits[n - 1] { 1nat }",
+      "replace": "+ if bits[n - 1] { 2nat }",
+      "why": "C-1。1 枚の採用を 2 枚と数える。",
+      "witness": "lemma_count_result"
+    },
+    {
+      "id": "contact-spec-domain",
+      "file": "contact.rs",
+      "find": "pub fn select_slots(start: usize, slots: &mut [bool], max_tiles: usize, anchors: &[usize])\n    requires",
+      "replace": "pub fn select_slots(start: usize, slots: &mut [bool], max_tiles: usize, anchors: &[usize])\n    requires max_tiles > 0,",
+      "why": "C-1。予算 0 への呼出しを禁止する。",
+      "witness": "lemma_contact_domain"
+    }
+  ]
+}

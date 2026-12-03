@@ -79,14 +79,42 @@ STRIDE_ARITHMETIC = (
     rf"(?:{_WIDE}[^;{{}}]*?{_MUL}|{_MUL}[^;{{}}]*?{_WIDE})",
     r"(?:/|\.\s*(?:(?:checked|wrapping|saturating|strict)_)?div\w*\s*\()\s*\(*\s*cap\s*-\s*1\b",
 )
+# The wrapper supplies keys and scratch storage. Last-frame search, interval growth,
+# gap checks, reservation and spacing belong to the verified kernels.
+COVERAGE_DECISIONS = (
+    r"\b(?:rposition|next_back|rfind)\s*\)*\s*\(",
+    r"\brev\s*\(\s*\)\s*\)*\s*\.\s*(?:find|position)\s*\(",
+    r"\b(?:cursor|after)\s*(?::\s*(?:i64|i128))?\s*\)*\s*=(?!=)",
+    r"\btotal\s*\)*\s*(?:\+=|=\s*\(*\s*total\b)",
+    r"\b(?:saturating_sub|checked_sub|abs_diff)\s*\)*\s*\(\s*\(*\s*(?:open|interval)\s*\.\s*end_ns\b",
+)
+CONTACT_DECISIONS = (
+    r"\bcredit\b\s*\)*\s*(?:[+\-<>=]|\.\s*(?:saturating|checked|wrapping)_(?:add|sub)\b)",
+    r"\b(?:gap|free)\s*\)*\s*(?:<=|>=|<|>)\s*\(*\s*credit\b",
+    r"\bfree\s*\)*\s*(?:-=|=\s*\(*\s*free\b)",
+    r"\bselected\s*\)*\s*\[[^\]]+\]\s*\)*\s*=\s*\(*\s*true\b",
+)
+
+# A wrapper may have multiple decisions, and one remaining call must not mask another.
 REQUIRED_ENTRIES = {
-    "arb-core/src/time.rs": {
-        "ingest_device_triple": "ingest_epoch",
-        "bound_live_history": "bound_epoch_history",
-        "map_monotonic_in_epoch": "map_monotonic",
-        "map_logcat_wall_in_epoch": "map_logcat_wall",
-    },
-    "arb-core/src/gesture.rs": {"decimate": "decimate_indices"},
+    "arb-core/src/time.rs": (
+        ("ingest_device_triple", "ingest_epoch"),
+        ("bound_live_history", "bound_epoch_history"),
+        ("map_monotonic_in_epoch", "map_monotonic"),
+        ("map_logcat_wall_in_epoch", "map_logcat_wall"),
+    ),
+    "arb-core/src/gesture.rs": (("decimate", "decimate_indices"),),
+    "arb-core/src/coverage.rs": (
+        ("contains_span", "contains_span"),
+        ("observe_data", "ledger_step"),
+        ("observe_alive", "alive_step"),
+        ("current_at", "fresh_at"),
+        ("select_carry_in", "latest_before"),
+        ("select_carry_in", "spans_cover"),
+        ("coverage_duration_in_window", "covered_in_window"),
+        ("coverage_duration_for_key", "covered_in_window"),
+    ),
+    "arb-media/src/contact_sheet.rs": (("visit_contact_sheet_indices", "select_slots"),),
 }
 
 S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -97,6 +125,8 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-core/src/video_commit.rs": ("video_commit", ()),
     "arb-core/src/time.rs": ("clock", CLOCK_ARITHMETIC),
     "arb-core/src/gesture.rs": ("stride", STRIDE_ARITHMETIC),
+    "arb-core/src/coverage.rs": ("coverage", COVERAGE_DECISIONS),
+    "arb-media/src/contact_sheet.rs": ("contact", CONTACT_DECISIONS),
     "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
     "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
     "arb-media/src/timeline.rs": ("timeline", ()),
@@ -469,7 +499,7 @@ def delegates_to_kernel(src: str, kernel: str, *, entry: str | None = None, impo
 
 def function_span(src: str, name: str) -> tuple[int, int] | None:
     """Bounds of a named wrapper's body in rs7_text (strings and comments already blanked)."""
-    decl = re.search(rf"\bfn\s+{name}\s*\([^{{;]*\{{", src)
+    decl = re.search(rf"\bfn\s+{name}\b(?:\s*<[^{{;]*?>)?\s*\([^{{;]*\{{", src)
     if not decl:
         return None
     start = decl.end()
@@ -484,7 +514,7 @@ def function_span(src: str, name: str) -> tuple[int, int] | None:
 def entry_violations(rel: str, src: str) -> list[str]:
     out = []
     kernel = S2C_WRAPPERS[rel][0]
-    for wrapper, entry in REQUIRED_ENTRIES.get(rel, {}).items():
+    for wrapper, entry in REQUIRED_ENTRIES.get(rel, ()):
         span = function_span(src, wrapper)
         if not span or not delegates_to_kernel(src[span[0]:span[1]], kernel, entry=entry, imports=src):
             out.append(f"{rel}: {wrapper} must call arb_verified::{kernel}::{entry}")
@@ -537,6 +567,15 @@ def self_test() -> int:
             problems.append(f"{label}: expected {'a violation' if violations else 'no violation'}, got {got}")
 
     snippets = {
+        COVERAGE_DECISIONS[0]: [".rposition(|x| x < w)", "(Iterator::rposition)\n(iter, f)", ".rfind(f)", ".next_back()"],
+        COVERAGE_DECISIONS[1]: ["(ts.iter().rev())\n.find(f)", ".rev( ).position(f)"],
+        COVERAGE_DECISIONS[2]: ["let mut cursor: i128 = lo", "(cursor)\n= end", "after = end"],
+        COVERAGE_DECISIONS[3]: ["(total) += end - start", "total = (total).saturating_add(delta)"],
+        COVERAGE_DECISIONS[4]: ["t.saturating_sub(open.end_ns)", "t.checked_sub( (interval\n.end_ns) )"],
+        CONTACT_DECISIONS[0]: ["(credit)\n>= gap", "credit += free + 1", "(credit).checked_sub(gap)"],
+        CONTACT_DECISIONS[1]: ["(gap) <= (credit)", "free > credit"],
+        CONTACT_DECISIONS[2]: ["(free) -= 1", "free = (free).saturating_sub(1)"],
+        CONTACT_DECISIONS[3]: ["(selected[0]) = (true)", "(selected)\n[len - 1] = true"],
         r"\bspan\s*/\s*2\b": ["span / 2"],
         r"\blong\s*/\s*2\b": ["long / 2"],
         TICK_ARITHMETIC[0]: ["ticks * NANOS_PER_SEC / timescale", "(ticks * NANOS_PER_SEC) / timescale",
@@ -642,6 +681,16 @@ def self_test() -> int:
                        f'{base}const U: &str = "https://example.test";\nfn g() {{ let _ = {literal}; }}\nconst V: &str = "x";\n', True)
                 expect(f"{rel}: `{tag}` in a multi-line raw string", rel,
                        f'{base}const S: &str = r#"\n" {literal}\n"#;\n', False)
+    # A different decision from the same module cannot satisfy a named entry point.
+    for body, expected in [
+        ("use arb_verified::coverage as c; c::\nledger_step(args)", True),
+        ("use arb_verified::coverage::{ledger_step as decide}; decide(args)", True),
+        ("use arb_verified::coverage::{alive_step as decide}; decide(args)", False),
+        ("use arb_verified::coverage::ledger_step; other::\nledger_step(args)", False),
+        ("consume(arb_verified::coverage::ledger_step)(args)", False),
+    ]:
+        if delegates_to_kernel(body, "coverage", entry="ledger_step") != expected:
+            problems.append(f"named kernel call resolved incorrectly: {body}")
     # The real wrappers pass today, fail once the delegated arithmetic comes back, and fail once
     # every kernel call is replaced by a local stand-in.
     for rel, (k, forbidden) in S2C_WRAPPERS.items():
@@ -658,7 +707,7 @@ def self_test() -> int:
         prod = rs7_text(raw)
         if entry_violations(rel, prod):
             problems.append(f"{rel}: a required entry does not delegate")
-        for wrapper, entry in REQUIRED_ENTRIES.get(rel, {}).items():
+        for wrapper, entry in REQUIRED_ENTRIES.get(rel, ()):
             span = function_span(prod, wrapper)
             if span:
                 lo, hi = span

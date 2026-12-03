@@ -292,43 +292,9 @@ pub(super) fn visit_contact_sheet_indices(
     anchors: &[usize],
     mut visit: impl FnMut(usize, bool),
 ) {
-    let len = selected.len();
-    let budget = len.min(max_tiles);
-    let mut free = budget;
-    if free > 0 {
-        selected[0] = true;
-        free -= 1;
-    }
-    if free > 0 {
-        selected[len - 1] = true;
-        free -= 1;
-    }
-    for &index in anchors {
-        if free == 0 {
-            break;
-        }
-        if let Some(slot) = index.checked_sub(start).and_then(|i| selected.get_mut(i))
-            && !*slot
-        {
-            *slot = true;
-            free -= 1;
-        }
-    }
-
-    // On the remaining positions, accumulate the spacing numerator rather than
-    // multiplying indices. With no anchors this visits floor(i * span / (budget - 1)).
-    let gap = len - budget;
-    let mut credit = free;
-    for (offset, keep) in selected.iter_mut().enumerate() {
-        if !*keep {
-            if credit >= gap {
-                *keep = true;
-                credit -= gap;
-            } else {
-                credit += free + 1;
-            }
-        }
-        visit(start + offset, *keep);
+    arb_verified::contact::select_slots(start, selected, max_tiles, anchors);
+    for (offset, &keep) in selected.iter().enumerate() {
+        visit(start + offset, keep);
     }
 }
 
