@@ -25,13 +25,13 @@ python3 core/scripts/pdd-check.py --static-only               # 版の一致 + �
 python3 core/scripts/pdd-check.py --verify                    # + Verus で全検証（--no-cheating）
 python3 core/scripts/pdd-check.py --seeds 1..10 --rlimit 2    # Z3 シード安定性（指定シード範囲を資源上限付きで全検証）
 python3 core/scripts/pdd-check.py --verify --mutations --receipt pdd-receipt.md   # + ミューテーション非空虚 + レシート
-python3 core/scripts/pdd-check.py --verify --mutations --lane 1 --lanes 4 --receipt pdd-receipt-lane-1.md   # 4 レーン分割実行（--mutation-shard 1/4 と同義）
+python3 core/scripts/pdd-check.py --verify --mutations --lane 1 --lanes 8 --receipt pdd-receipt-lane-1.md   # 8 レーン分割実行（--mutation-shard 1/8 と同義）
 python3 core/scripts/pdd-check.py --verify --mutations --verify-mode full          # 毎回新規ツリーで独立検証（既定は fast）
 python3 core/scripts/pdd-check.py --sweep --module smoke      # 演算子ミューテーション探索（spec/exec 領域）
 cargo test -p arb-verified --locked                           # Verus なしの通常ビルドとテスト
 ```
 
-`pdd-install-verus.sh` は既定の rustup ツールチェーンを変えません。固定した `1.100.0-<target>` を最小プロファイルで追加するだけです。`--seeds` は Z3 の乱数シードを振って証明の揺らぎを検査し、`--sweep` は既存ミュータント一覧にない演算子変異を自動探索します。`--lane INDEX --lanes TOTAL`（`--mutation-shard INDEX/TOTAL`）は検証済みミュータント一覧を互いに素なレーンへ均等分割します（CI の `.github/workflows/pdd-verus.yml` は 4 レーン並列実行後に `verus (arb-verified)` で全レーンの網羅と重複 0・欠落 0 を検証します）。
+`pdd-install-verus.sh` は既定の rustup ツールチェーンを変えません。固定した `1.100.0-<target>` を最小プロファイルで追加するだけです。`--seeds` は Z3 の乱数シードを振って証明の揺らぎを検査し、`--sweep` は既存ミュータント一覧にない演算子変異を自動探索します。`--lane INDEX --lanes TOTAL`（`--mutation-shard INDEX/TOTAL`）は検証済みミュータント一覧を互いに素なレーンへ均等分割します（CI の `.github/workflows/pdd-verus.yml` は 8 レーン並列実行後に `verus (arb-verified)` で全レーンの網羅と重複 0・欠落 0 を検証します）。
 
 ## 版の固定
 

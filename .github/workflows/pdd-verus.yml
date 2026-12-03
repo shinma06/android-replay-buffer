@@ -1,7 +1,7 @@
 name: PDD Verus
 
 # Verus kernel gate for `core/crates/arb-verified`: anti-cheat self-test, full verification with
-# `--no-cheating`, 4-lane sharded whole-crate mutation non-vacuity (100% kill, 0 overlaps, 0 drops)
+# `--no-cheating`, 8-lane sharded whole-crate mutation non-vacuity (100% kill, 0 overlaps, 0 drops)
 # and per-lane PDD receipts aggregated by the `verus (arb-verified)` gate job. The required
 # `ci.yml` checks already run the Verus-free half (`pdd-check.py --self-test` / `--static-only`
 # through `core/scripts/verify.sh`); this workflow adds the verifier itself and is path-filtered,
@@ -44,11 +44,11 @@ jobs:
   verus-lanes:
     name: verus-lane-${{ matrix.lane }} (arb-verified)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        lane: [1, 2, 3, 4]
+        lane: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -73,13 +73,13 @@ jobs:
       - name: ShellCheck installer
         if: matrix.lane == 1
         run: shellcheck --severity=warning core/scripts/pdd-install-verus.sh
-      - name: Verify, mutation non-vacuity (lane ${{ matrix.lane }}/4) and receipt
+      - name: Verify, mutation non-vacuity (lane ${{ matrix.lane }}/8) and receipt
         run: >-
           python3 core/scripts/pdd-check.py
           --verify
           --mutations
           --lane "${{ matrix.lane }}"
-          --lanes 4
+          --lanes 8
           --receipt "pdd-receipt-lane-${{ matrix.lane }}.md"
       - name: PDD lane receipt
         if: always()
@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Require all 4 mutation lanes to succeed
+      - name: Require all 8 mutation lanes to succeed
         env:
           LANES_RESULT: ${{ needs.verus-lanes.result }}
         run: |
@@ -118,16 +118,19 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Download all 4 lane receipt artifacts
+      - name: Download all 8 lane receipt artifacts
         uses: actions/download-artifact@v8.0.1
         with:
           pattern: pdd-receipt-lane-*
           path: lane-receipts
-      - name: Verify disjoint 4-lane mutant coverage (0 overlaps, 0 drops, 100% kill)
+      - name: Verify disjoint 8-lane mutant coverage (0 overlaps, 0 drops, 100% kill)
+        env:
+          LANES: '8'
         run: |
           python3 - <<'PY'
           import json, os, pathlib, re, sys
 
+          LANES = int(os.environ["LANES"])
           expected = []
           for path in sorted(pathlib.Path("docs/pdd/mutants").glob("*.json")):
               doc = json.loads(path.read_text(encoding="utf-8"))
@@ -140,7 +143,7 @@ jobs:
           seen = {}
           non_killed = []
           row_re = re.compile(r"^\|\s*`([^`]+)`\s*\|[^|]*\|[^|]*\|[^|]*\|\s*([a-z]+)\s*\|")
-          for lane in range(1, 5):
+          for lane in range(1, LANES + 1):
               candidates = [
                   pathlib.Path(f"lane-receipts/pdd-receipt-lane-{lane}/pdd-receipt-lane-{lane}.md"),
                   pathlib.Path(f"lane-receipts/pdd-receipt-lane-{lane}.md"),
@@ -182,17 +185,17 @@ jobs:
                   f"extra={extra[:10]} ({len(extra)})"
               )
 
-          breakdown = " + ".join(str(lane_counts[i]) for i in range(1, 5))
+          breakdown = " + ".join(str(lane_counts[i]) for i in range(1, LANES + 1))
           msg = (
-              f"Verified 4-lane disjoint coverage: {breakdown} = "
+              f"Verified {LANES}-lane disjoint coverage: {breakdown} = "
               f"{len(seen)}/{len(expected)} killed (0 overlaps, 0 drops)"
           )
           print(msg)
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
-                  fh.write("## PDD Verus 4-Lane Gate (`arb-verified`)\n\n")
+                  fh.write("## PDD Verus 8-Lane Gate (`arb-verified`)\n\n")
                   fh.write(f"- {msg}\n")
-                  for lane in range(1, 5):
-                      fh.write(f"- Lane {lane}/4: {lane_counts[lane]} mutants killed\n")
+                  for lane in range(1, LANES + 1):
+                      fh.write(f"- Lane {lane}/{LANES}: {lane_counts[lane]} mutants killed\n")
           PY
