@@ -35,16 +35,7 @@ pub struct JpegTile {
 /// so every result is in `1..=max(max_edge, 1)` (K23). The arithmetic is exact in `u64`.
 #[must_use]
 pub fn fit_within(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
-    let (w, h, max) = (width.max(1), height.max(1), max_edge.max(1));
-    if w <= max && h <= max {
-        return (w, h);
-    }
-    let (long, short) = (u64::from(w.max(h)), u64::from(w.min(h)));
-    let max64 = u64::from(max);
-    // Round half up. `short <= long` keeps the quotient at most `max`; the clamp states it.
-    let scaled = ((short * max64 + long / 2) / long).clamp(1, max64);
-    let scaled = u32::try_from(scaled).unwrap_or(max);
-    if w >= h { (max, scaled) } else { (scaled, max) }
+    arb_verified::tile::fit_within(width, height, max_edge)
 }
 
 /// Area-average downscale of packed RGB8 pixels. Each output pixel averages the source pixels

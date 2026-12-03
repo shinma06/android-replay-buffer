@@ -8,8 +8,11 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(verus_keep_ghost, allow(missing_docs))]
 
+pub mod axis;
 pub mod ring;
 pub mod select;
 pub mod smoke;
+pub mod ticks;
+pub mod tile;
 pub mod timeline;
 pub mod video_commit;

@@ -787,7 +787,11 @@ def classify_run(rc: int, data: dict | None, stderr: str, scoped: bool = False) 
         total_ms=int(times.get("total", 0)), smt_ms=int(times.get("smt", {}).get("total", 0)),
         headline=headline, entire_crate=vr.get("is-verifying-entire-crate") is True,
     )
-    if vr.get("success") is True and run.errors == 0 and rc == 0:
+    # A `--verify-*` run prints no `success` field. Its scope verified when Verus checked at least
+    # one function, met no error of any kind and exited cleanly.
+    scope_verified = (scoped and "success" not in vr and run.verified > 0
+                      and vr.get("encountered-error") is False and vr.get("encountered-vir-error") is False)
+    if (vr.get("success") is True or scope_verified) and run.errors == 0 and rc == 0:
         if not run.entire_crate and not scoped:
             run.outcome, run.headline = "tool-error", "Verus did not verify the entire crate"
         return run
@@ -1507,6 +1511,15 @@ class VerusClassificationTests(unittest.TestCase):
         data = self.ok_json()
         data["verification-results"]["is-verifying-entire-crate"] = False
         self.assertEqual(verdict_for(classify_run(0, data, "", scoped=True)), "survived")
+        # Verus 0.2026.11.29 prints no `success` field for a `--verify-*` run.
+        scoped = {"verification-results": {"encountered-error": False, "encountered-vir-error": False,
+                                           "verified": 1, "errors": 0, "is-verifying-entire-crate": False}}
+        self.assertEqual(verdict_for(classify_run(0, scoped, "", scoped=True)), "survived")
+        self.assertEqual(classify_run(0, scoped, "").outcome, "compile-error")
+        scoped["verification-results"]["encountered-error"] = True
+        self.assertEqual(verdict_for(classify_run(0, scoped, "", scoped=True)), "invalid")
+        scoped["verification-results"].update({"encountered-error": False, "verified": 0})
+        self.assertEqual(verdict_for(classify_run(0, scoped, "", scoped=True)), "invalid")
         data = self.ok_json(errors=1)
         data["verification-results"]["is-verifying-entire-crate"] = False
         self.assertEqual(verdict_for(classify_run(1, data, "error: assertion failed\n", scoped=True)), "killed")
