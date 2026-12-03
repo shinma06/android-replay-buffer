@@ -44,6 +44,8 @@ ARB は受動的なフライトレコーダーで、端末を操作しない。�
 | `hint` | 人間に Android Studio・`arb-tray`・`arb-cli daemon start` での起動を依頼し、その後に再実行する |
 | `details` | `reason`（`daemon_not_running`／`stopped_by_user`）、`daemon_running: false`、`start_with`（起動手段の一覧） |
 
+MCP の整数引数は十進表記の値がスキーマの整数範囲に入る場合に受理する。指数や小数点を含む表記でも値を正確に保存し、端数は拒否する。
+
 人間が止めた `arbd` は、明示的に開始するまで自動起動されない。この「停止の記録」は `<runtime_dir>/arbd.stopped` に置く。
 
 | 操作 | 停止の記録 | 結果 |
@@ -51,7 +53,7 @@ ARB は受動的なフライトレコーダーで、端末を操作しない。�
 | `arb-cli daemon stop` | 終了を依頼する前に書く | 稼働中の `arbd` を終了する。`--auto-start` が付いていても停止のために起動しない。稼働していなければエラーを返すが記録は残す |
 | `arb-tray --auto-start` の定期確認、`arb-cli --auto-start <開始以外のコマンド>` | 読むだけ | 記録がある間は起動しない。トレイは終了せず「arbd 停止中（開始するまで自動起動しません）」と「録画デーモンを開始」を表示し、CLI は `arb-cli daemon start` を案内して失敗する |
 | `arb-cli daemon start`、`arb-cli --auto-start capture start`、トレイの「録画デーモンを開始」、`arb-tray --auto-start` の起動 | 消す | 明示的な開始として `arbd` を起動する |
-| `arbd` の起動（Android Studio による起動・再起動、端末からの直接起動を含む） | 消す | 起動した `arbd` は誰が起動しても停止中ではない |
+| `arbd` の起動（Android Studio による起動・再起動、端末からの直接起動を含む） | 消す | 明示的な開始で記録を解除する。定期確認から起動した子は待受けの公開後に停止記録を再確認し、競合した停止を尊重して終了する |
 
 Android Studio は開いている間、自分が親の `arbd` を所有する（[SPEC-01](SPEC-01-architecture.md)）。その `arbd` を `arb-cli daemon stop` で止めると、IDE の監視が再起動し、その起動で記録は消える。IDE が動いていなければ、常駐トレイは記録に従って停止のまま待つ。
 

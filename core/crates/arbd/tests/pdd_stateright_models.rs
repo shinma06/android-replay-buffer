@@ -390,10 +390,12 @@ impl Model for S1Model {
                 if dm.phase != Phase::Starting {
                     return None;
                 }
-                if s.lock.is_none() || self.mutation == S1Mutation::LockNotExclusive {
+                if dm.owner == Owner::Cli && s.stop_recorded {
+                    dm.phase = Phase::ShuttingDown;
+                } else if s.lock.is_none() || self.mutation == S1Mutation::LockNotExclusive {
                     n.lock = s.lock.or(Some(d));
                     dm.phase = Phase::Listening;
-                    // A daemon that starts is no longer stopped, whoever started it.
+                    // The IDE may explicitly restart its child. A passive CLI child yielded above.
                     n.stop_recorded = false;
                 } else {
                     dm.phase = Phase::ShuttingDown;
@@ -707,6 +709,14 @@ impl Model for S1Model {
                     let daemons = |x: &S1State| x.daemons.iter().flatten().count();
                     // No auto-start client may add a daemon while the stop is on record.
                     !s.revived_after_stop
+                        && (0..2).all(|d| {
+                            !(s.stop_recorded
+                                && s.daemons[d].is_some_and(|dm| {
+                                    dm.owner == Owner::Cli && dm.phase == Phase::Starting
+                                }))
+                                || m.next_state(s, S1Action::AcquireLock(d))
+                                    .is_none_or(|n| n.stop_recorded && n.lock != Some(d))
+                        })
                         && (!s.stop_recorded
                             || [S1Action::AutoTrayTick, S1Action::CliUpgrade]
                                 .into_iter()

@@ -15,7 +15,6 @@ use std::fs;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -43,27 +42,22 @@ fn serial_name(serial: u8) -> &'static str {
     }
 }
 
-fn compile_fake_adb_once() -> &'static Path {
-    static FAKE_ADB: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
-    let (_, path) = FAKE_ADB.get_or_init(|| {
-        let dir = TempDir::new().expect("tempdir for fake adb");
-        let bin = dir
-            .path()
-            .join(format!("fake-adb-s3{}", std::env::consts::EXE_SUFFIX));
-        let status = Command::new("rustc")
-            .args(["--edition", "2024"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_adb.rs"))
-            .arg("-o")
-            .arg(&bin)
-            .status()
-            .expect("compile fake_adb.rs");
-        assert!(
-            status.success(),
-            "rustc failed on tests/fixtures/fake_adb.rs"
-        );
-        (dir, bin)
-    });
-    path.as_path()
+fn compile_fake_adb(dir: &TempDir) -> PathBuf {
+    let bin = dir
+        .path()
+        .join(format!("fake-adb-s3{}", std::env::consts::EXE_SUFFIX));
+    let status = Command::new("rustc")
+        .args(["--edition", "2024"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_adb.rs"))
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .expect("compile fake_adb.rs");
+    assert!(
+        status.success(),
+        "rustc failed on tests/fixtures/fake_adb.rs"
+    );
+    bin
 }
 
 fn isolated_paths(tmp: &TempDir) -> ArbPaths {
@@ -213,21 +207,21 @@ pub(crate) enum AttachDrift {
 }
 
 struct AttachProd {
-    tmp: TempDir,
     paths: ArbPaths,
-    fake: &'static Path,
+    fake: PathBuf,
     daemon: Option<ChildDaemon>,
     rpc: Option<RpcClient>,
     selected_serial: String,
     pending_serial: Option<String>,
     drift: AttachDrift,
+    // Drop the process and IPC handles before removing their runtime files on Windows.
+    tmp: TempDir,
 }
 
 impl AttachProd {
-    fn new(drift: AttachDrift) -> Self {
+    fn new(fake: &Path, drift: AttachDrift) -> Self {
         let tmp = TempDir::new().expect("tempdir");
         let paths = isolated_paths(&tmp);
-        let fake = compile_fake_adb_once();
         fs::write(tmp.path().join("devices"), "A device\nB device\n").expect("write devices");
         set_block(tmp.path());
         let daemon = spawn_fake_daemon(&paths, fake, tmp.path());
@@ -244,7 +238,7 @@ impl AttachProd {
         Self {
             tmp,
             paths,
-            fake,
+            fake: fake.to_owned(),
             daemon: Some(daemon),
             rpc: Some(rpc),
             selected_serial: "A".to_owned(),
@@ -340,7 +334,7 @@ impl Production<AttachAction, AttachObs> for AttachProd {
                 clear_discovery_markers(&dir);
                 set_block(&dir);
                 self.pending_serial = None;
-                self.daemon = Some(spawn_fake_daemon(&self.paths, self.fake, &dir));
+                self.daemon = Some(spawn_fake_daemon(&self.paths, &self.fake, &dir));
                 self.rpc = Some(RpcClient::connect(&self.paths.ipc_endpoint()));
             }
             other => return Err(format!("{other:?} is outside the subprocess attach replay")),
@@ -373,8 +367,11 @@ fn attach_traces() -> Vec<Trace<AttachAction, AttachObs>> {
     replay_common::check_model(ATTACH_FILE, &AttachModel::default(), project_attach)
 }
 
-fn make_attach(drift: AttachDrift) -> impl Fn(&Trace<AttachAction, AttachObs>) -> AttachProd {
-    move |_| AttachProd::new(drift)
+fn make_attach(
+    fake: &Path,
+    drift: AttachDrift,
+) -> impl Fn(&Trace<AttachAction, AttachObs>) -> AttachProd {
+    move |_| AttachProd::new(fake, drift)
 }
 
 #[test]
@@ -386,11 +383,13 @@ fn s3_attach_traces_are_model_executions() {
 
 #[test]
 fn s3_attach_traces_replay_on_real_arbd() {
+    let binaries = TempDir::new().unwrap();
+    let fake = compile_fake_adb(&binaries);
     let traces = attach_traces();
     let steps = replay_common::replay(
         &AttachModel::default(),
         &traces,
-        make_attach(AttachDrift::None),
+        make_attach(&fake, AttachDrift::None),
     )
     .unwrap_or_else(|e| panic!("{e}"));
     println!(
@@ -401,25 +400,30 @@ fn s3_attach_traces_replay_on_real_arbd() {
 
 #[test]
 fn s3_attach_mutations_are_caught() {
+    let binaries = TempDir::new().unwrap();
+    let fake = compile_fake_adb(&binaries);
     let traces = attach_traces();
-    for (mutation, property, drift, trace_idx) in [
+    for (mutation, property, drift, trace_idx, expected_step) in [
         (
             AttachMutation::StaleFinishAttaches,
             "S3 only selected serial and current generation live",
             AttachDrift::StaleFinishAttaches,
             0,
+            "2 (Finish)",
         ),
         (
             AttachMutation::SelectForgetsPersist,
             "S3 selected device survives daemon restart",
             AttachDrift::SelectForgetsPersist,
             0,
+            "1 (Select(1))",
         ),
         (
             AttachMutation::RestartDropsSerial,
             "S3 selected device survives daemon restart",
             AttachDrift::RestartDropsSerial,
             1,
+            "5 (Restart)",
         ),
     ] {
         let path = replay_common::counterexample(AttachModel { mutation }, property);
@@ -427,9 +431,11 @@ fn s3_attach_mutations_are_caught() {
         let failure = replay_common::assert_drift_rejected(
             &AttachModel::default(),
             &traces[trace_idx..=trace_idx],
-            make_attach(AttachDrift::None),
-            make_attach(drift),
+            make_attach(&fake, AttachDrift::None),
+            make_attach(&fake, drift),
         );
+        let expected = format!("{} step {expected_step}: expected ", traces[trace_idx].name);
+        assert!(failure.starts_with(&expected), "{drift:?}: {failure}");
         println!("{drift:?}: {failure}");
     }
 }
@@ -524,9 +530,8 @@ struct QueuedStart {
 }
 
 struct StartProd {
-    tmp: TempDir,
     paths: ArbPaths,
-    fake: &'static Path,
+    fake: PathBuf,
     daemon: Option<ChildDaemon>,
     rpc: Option<RpcClient>,
     online: [bool; 2],
@@ -534,13 +539,14 @@ struct StartProd {
     queued: Option<QueuedStart>,
     last_reply: Option<String>,
     drift: StartDrift,
+    // Drop the process and IPC handles before removing their runtime files on Windows.
+    tmp: TempDir,
 }
 
 impl StartProd {
-    fn new(init: usize, drift: StartDrift) -> Self {
+    fn new(fake: &Path, init: usize, drift: StartDrift) -> Self {
         let tmp = TempDir::new().expect("tempdir");
         let paths = isolated_paths(&tmp);
-        let fake = compile_fake_adb_once();
         let online = if init == 0 {
             [true, false]
         } else {
@@ -549,7 +555,7 @@ impl StartProd {
         let mut prod = Self {
             tmp,
             paths,
-            fake,
+            fake: fake.to_owned(),
             daemon: None,
             rpc: None,
             online,
@@ -560,7 +566,7 @@ impl StartProd {
         };
         prod.write_devices();
         set_block(prod.tmp.path());
-        prod.daemon = Some(spawn_fake_daemon(&prod.paths, prod.fake, prod.tmp.path()));
+        prod.daemon = Some(spawn_fake_daemon(&prod.paths, &prod.fake, prod.tmp.path()));
         let mut rpc = RpcClient::connect(&prod.paths.ipc_endpoint());
         rpc.call("config.update", &json!({"capture_mode": "logs_only"}))
             .expect("set logs_only capture mode");
@@ -793,7 +799,7 @@ impl Production<StartAction, StartObs> for StartProd {
                 clear_discovery_markers(&dir);
                 set_block(&dir);
                 self.last_reply = None;
-                self.daemon = Some(spawn_fake_daemon(&self.paths, self.fake, &dir));
+                self.daemon = Some(spawn_fake_daemon(&self.paths, &self.fake, &dir));
                 self.rpc = Some(RpcClient::connect(&self.paths.ipc_endpoint()));
             }
             StartAction::Ack => {
@@ -827,8 +833,11 @@ fn start_traces() -> Vec<Trace<StartAction, StartObs>> {
     replay_common::check_model(START_FILE, &StartModel::default(), project_start)
 }
 
-fn make_start(drift: StartDrift) -> impl Fn(&Trace<StartAction, StartObs>) -> StartProd {
-    move |trace| StartProd::new(trace.init, drift)
+fn make_start(
+    fake: &Path,
+    drift: StartDrift,
+) -> impl Fn(&Trace<StartAction, StartObs>) -> StartProd {
+    move |trace| StartProd::new(fake, trace.init, drift)
 }
 
 #[test]
@@ -840,11 +849,13 @@ fn s3b_start_traces_are_model_executions() {
 
 #[test]
 fn s3b_start_traces_replay_on_real_arbd() {
+    let binaries = TempDir::new().unwrap();
+    let fake = compile_fake_adb(&binaries);
     let traces = start_traces();
     let steps = replay_common::replay(
         &StartModel::default(),
         &traces,
-        make_start(StartDrift::None),
+        make_start(&fake, StartDrift::None),
     )
     .unwrap_or_else(|e| panic!("{e}"));
     println!(
@@ -855,25 +866,30 @@ fn s3b_start_traces_replay_on_real_arbd() {
 
 #[test]
 fn s3b_start_mutations_are_caught() {
+    let binaries = TempDir::new().unwrap();
+    let fake = compile_fake_adb(&binaries);
     let traces = start_traces();
-    for (mutation, property, drift, trace_idx) in [
+    for (mutation, property, drift, trace_idx, expected_step) in [
         (
             StartMutation::PersistTypoOnNotFound,
             "S3b a typo serial is never persisted",
             StartDrift::PersistTypoOnNotFound,
             0,
+            "1 (AttachDone)",
         ),
         (
             StartMutation::AutoAttachSwitchesFromPin,
             "S3b auto-attach never switches away from the pin (DS-07)",
             StartDrift::AutoAttachSwitchesFromPin,
             2,
+            "7 (AttachDone)",
         ),
         (
             StartMutation::QueuedStartResumesAfterStop,
             "S3b a stop cancels starts queued before it (no resume after stop)",
             StartDrift::QueuedStartResumesAfterStop,
             4,
+            "7 (Retry)",
         ),
     ] {
         let path = replay_common::counterexample(StartModel { mutation }, property);
@@ -881,9 +897,11 @@ fn s3b_start_mutations_are_caught() {
         let failure = replay_common::assert_drift_rejected(
             &StartModel::default(),
             &traces[trace_idx..=trace_idx],
-            make_start(StartDrift::None),
-            make_start(drift),
+            make_start(&fake, StartDrift::None),
+            make_start(&fake, drift),
         );
+        let expected = format!("{} step {expected_step}: expected ", traces[trace_idx].name);
+        assert!(failure.starts_with(&expected), "{drift:?}: {failure}");
         println!("{drift:?}: {failure}");
     }
 }

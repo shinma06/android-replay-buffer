@@ -81,7 +81,7 @@ impl Tray {
     }
 
     fn is_alive(&mut self) -> bool {
-        self.0.try_wait().ok().flatten().is_none()
+        self.0.try_wait().expect("poll child status").is_none()
     }
 }
 
@@ -130,8 +130,8 @@ fn cli(paths: &ArbPaths, args: &[&str]) -> Output {
         .expect("run arb-cli");
     Output {
         status,
-        stdout: fs::read(&out_path).unwrap_or_default(),
-        stderr: fs::read(&err_path).unwrap_or_default(),
+        stdout: fs::read(&out_path).expect("read captured CLI stdout"),
+        stderr: fs::read(&err_path).expect("read captured CLI stderr"),
     }
 }
 
@@ -248,4 +248,27 @@ fn daemon_stop_stays_stopped_until_an_explicit_start() {
     let third = await_daemon(&paths, "capture start");
     assert_ne!(second, third);
     assert!(!arb_os::rpc::user_stopped(&paths));
+}
+
+/// The resident client decided to launch before stop, but the scheduled child has only now
+/// reached arbd startup. Its inherited launch reason must still honor that later stop.
+#[test]
+fn already_launched_passive_child_honors_stop_before_listen() {
+    let tmp = tempfile::Builder::new().prefix("am2").tempdir().unwrap();
+    let paths = hermetic_paths(tmp.path());
+    arb_os::rpc::record_user_stop(&paths).unwrap();
+    let mut daemon = Tray(
+        command(&sibling_bin("arbd"), &paths)
+            .env(arb_os::rpc::PASSIVE_START_ENV, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || !daemon.is_alive()),
+        "passive arbd kept running after the stop"
+    );
+    assert!(arb_os::rpc::user_stopped(&paths));
+    assert!(hello(&paths).is_none());
 }

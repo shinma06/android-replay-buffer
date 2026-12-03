@@ -79,9 +79,6 @@ pub(super) fn normalize(
             .map(String::as_str)
             .filter(|k| args.get(*k).is_some())
             .collect();
-        for alias in present.iter().filter(|_| group.aliases) {
-            validate::normalize_integers(&props[canonical], &mut args[*alias]);
-        }
         if present.len() > 1 {
             let first = &args[present[0]];
             if !group.allow_equal || present.iter().any(|k| args[*k] != *first) {
@@ -117,7 +114,6 @@ pub(super) fn normalize(
             }
         }
     }
-    validate::normalize_integers(schema, &mut args);
     if name == "arb_inspect_frames" {
         single_crop_target(&args)?;
     }

@@ -128,7 +128,7 @@ fn mcp_session(
     paths: &ArbPaths,
     launcher_flags: &[&str],
     version: &str,
-    tools: &[&str],
+    only_tool: Option<&str>,
 ) -> Vec<Value> {
     let mut child = command(Path::new(env!("CARGO_BIN_EXE_arb-cli")), paths)
         .args(launcher_flags)
@@ -151,12 +151,33 @@ fn mcp_session(
         "protocolVersion":version,"capabilities":{},"clientInfo":{"name":"l2","version":"0"}}}),
     );
     assert_eq!(init["result"]["protocolVersion"], version, "{init}");
+    let listed = request(json!({"jsonrpc":"2.0","id":20,"method":"tools/list"}));
+    let tools = listed["result"]["tools"]
+        .as_array()
+        .expect("advertised MCP tools");
+    assert_eq!(tools.len(), 10, "{version}");
     let results = tools
         .iter()
+        .map(|tool| tool["name"].as_str().expect("MCP tool name"))
+        .filter(|tool| only_tool.is_none_or(|name| name == *tool))
         .enumerate()
         .map(|(id, tool)| {
+            let args = match tool {
+                "arb_status"
+                | "arb_list_bundles"
+                | "arb_save"
+                | "arb_screenshot"
+                | "arb_save_and_inspect" => json!({}),
+                "arb_query_logs" | "arb_timeline_overview" => json!({"bundle_id":"b"}),
+                "arb_inspect_frames" => json!({"bundle_id":"b","mode":"single","frame_index":0}),
+                "arb_export_trim" => json!({"bundle_id":"b","full_range":true}),
+                "arb_export_frame_png" => {
+                    json!({"bundle_id":"b","frame_index":0,"output_dir":paths.cache_dir})
+                }
+                _ => panic!("missing non-interference case for {tool}"),
+            };
             let reply = request(json!({"jsonrpc":"2.0","id":id + 1,"method":"tools/call",
-                "params":{"name":tool,"arguments":{}}}));
+                "params":{"name":tool,"arguments":args}}));
             assert_eq!(reply["id"], id + 1, "{reply}");
             reply["result"].clone()
         })
@@ -172,6 +193,22 @@ fn body(result: &Value) -> Value {
         serde_json::from_str(result["content"][0]["text"].as_str().expect("text content"))
             .expect("body JSON")
     })
+}
+
+/// Snapshot the stopped runtime's file names and contents before any lock probe writes its PID.
+fn runtime_files(paths: &ArbPaths) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(&paths.runtime_dir)
+        .expect("enumerate the stopped runtime")
+        .map(|entry| entry.expect("read runtime entry").path())
+        .map(|path| {
+            let data = if path.is_file() {
+                std::fs::read(&path).expect("read runtime file")
+            } else {
+                Vec::new()
+            };
+            (path, data)
+        })
+        .collect()
 }
 
 /// No daemon serves this runtime directory and none was auto-started.
@@ -215,7 +252,7 @@ fn mcp_never_revives_an_armed_daemon_the_human_stopped() {
     let mut daemon = start_armed_daemon(&paths);
 
     // While the human keeps the daemon running, the same session shape works.
-    let live = mcp_session(&paths, &[], VERSIONS[3], &["arb_status"]);
+    let live = mcp_session(&paths, &[], VERSIONS[3], Some("arb_status"));
     assert_ne!(live[0]["isError"], true, "{}", live[0]);
     assert_eq!(body(&live[0])["recording_control"], "human_managed");
 
@@ -236,13 +273,14 @@ fn mcp_never_revives_an_armed_daemon_the_human_stopped() {
     for version in VERSIONS {
         for flags in [&[][..], &["--upgrade-if-needed"][..]] {
             let context = format!("{version} {flags:?}");
-            let results = mcp_session(
-                &paths,
-                flags,
-                version,
-                &["arb_status", "arb_list_bundles", "arb_status"],
+            let before = runtime_files(&paths);
+            let results = mcp_session(&paths, flags, version, None);
+            assert_eq!(
+                before,
+                runtime_files(&paths),
+                "{context}: MCP changed runtime files"
             );
-            assert_eq!(results.len(), 3);
+            assert_eq!(results.len(), 10);
             for result in &results {
                 assert_not_running_error(result, "stopped_by_user", &context);
             }
@@ -260,22 +298,20 @@ fn mcp_never_starts_a_daemon_that_is_not_running() {
     let tmp = tempfile::Builder::new().prefix("am2").tempdir().unwrap();
     let paths = hermetic_paths(tmp.path());
     for version in VERSIONS {
-        let results = mcp_session(
-            &paths,
-            &["--upgrade-if-needed"],
-            version,
-            &["arb_status", "arb_save"],
-        );
-        for result in &results {
-            assert_not_running_error(result, "daemon_not_running", version);
+        for flags in [&[][..], &["--upgrade-if-needed"][..]] {
+            let results = mcp_session(&paths, flags, version, None);
+            assert_eq!(results.len(), 10);
+            for result in &results {
+                assert_not_running_error(result, "daemon_not_running", version);
+            }
+            assert!(
+                RpcClient::connect_endpoint(&paths.ipc_endpoint()).is_err(),
+                "{version}: an arbd is listening"
+            );
+            assert!(
+                !paths.runtime_dir.exists(),
+                "{version}: MCP must not even create the runtime directory"
+            );
         }
-        assert!(
-            RpcClient::connect_endpoint(&paths.ipc_endpoint()).is_err(),
-            "{version}: an arbd is listening"
-        );
-        assert!(
-            !paths.runtime_dir.exists(),
-            "{version}: MCP must not even create the runtime directory"
-        );
     }
 }

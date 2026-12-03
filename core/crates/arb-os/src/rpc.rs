@@ -25,8 +25,10 @@ const DEFAULT_LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Budget for heavy re-encode exports (`export.trim`, `export.share_mp4`) and full-window audio
 /// PCM decoding (`media.decode_audio_pcm`), which can legitimately exceed 120 s on a 300 s clip.
 const DEFAULT_EXPORT_CALL_TIMEOUT: Duration = Duration::from_mins(10);
-/// Minimum budget for the last-chance hello after the spawned daemon lost the lock race.
-const FINAL_HELLO_MIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// A resident auto-start client sets this only on the child it spawns.
+pub const PASSIVE_START_ENV: &str = "ARB_PASSIVE_START";
+/// Process exit status when a different daemon owns a single-instance lock.
+pub const LOCK_CONTENDED_EXIT: u8 = 75;
 
 /// Cheap control-plane methods that only touch in-memory state or small catalog rows. Every other
 /// method (saves, capture control, `adb`, GC, bundle opening, timeline/media decoding, export)
@@ -59,7 +61,7 @@ fn is_export_method(method: &str) -> bool {
     )
 }
 const AUTO_START_POLL: Duration = Duration::from_millis(50);
-const LOG_TAIL_MAX_BYTES: usize = 2_048;
+const LOG_TAIL_MAX_BYTES: u64 = 2_048;
 
 /// Controls whether connecting to `arbd` should auto-spawn the sibling `arbd` binary.
 #[non_exhaustive]
@@ -85,7 +87,7 @@ pub fn record_user_stop(paths: &ArbPaths) -> std::io::Result<()> {
 
 /// Forgets a recorded human stop. Every explicit start does this (`arb-cli daemon start`,
 /// `arb-cli --auto-start capture start`, launching `arb-tray --auto-start` or its Start action),
-/// and so does `arbd` itself whenever it starts, whoever started it.
+/// and so does an explicitly launched `arbd`. A passive child preserves the record.
 ///
 /// # Errors
 ///
@@ -116,21 +118,19 @@ pub fn stop_daemon(paths: &ArbPaths) -> Result<Value, RpcClientError> {
         Err(err) => {
             // Nothing listens: the stop stays recorded. A daemon that listens but cannot be
             // asked (protocol mismatch) is still running, so it is not recorded as stopped.
-            if RpcClient::connect_endpoint(&paths.ipc_endpoint()).is_ok() {
-                let _ = clear_user_stop(paths);
+            if matches!(err, RpcClientError::ProtocolVersionMismatch { .. }) {
+                clear_user_stop(paths)?;
             }
             return Err(err);
         }
     };
     record_user_stop(paths)?;
-    client
-        .call("system.shutdown", json!({}))
-        .inspect_err(|err| {
-            // The daemon answered with an error and keeps running: it is not stopped.
-            if !err.is_transport() {
-                let _ = clear_user_stop(paths);
-            }
-        })
+    let response = client.call("system.shutdown", json!({}));
+    if response.as_ref().is_err_and(|err| !err.is_transport()) {
+        // A business error leaves the serving daemon running.
+        clear_user_stop(paths)?;
+    }
+    response
 }
 
 /// `true` while a human stop is on record and no daemon has started since.
@@ -684,10 +684,10 @@ impl RpcClient {
                 if auto_start == AutoStartMode::Disabled {
                     return Err(first_err);
                 }
-                if user_stopped(paths) {
+                if paths.user_stop_file().try_exists()? {
                     return Err(RpcClientError::StoppedByUser);
                 }
-                let (mut child, log_path) = spawn_daemon_process(paths)?;
+                let (mut child, log_path) = spawn_daemon(paths, AutoStartMode::Enabled)?;
                 wait_for_daemon(
                     &endpoint,
                     auto_start_timeout(),
@@ -957,6 +957,10 @@ impl RpcClient {
 ///
 /// Returns [`RpcClientError::Io`] if creating the log file or spawning `arbd` fails.
 pub fn spawn_daemon_process(paths: &ArbPaths) -> Result<(Child, PathBuf), RpcClientError> {
+    spawn_daemon(paths, AutoStartMode::Disabled)
+}
+
+fn spawn_daemon(paths: &ArbPaths, auto: AutoStartMode) -> Result<(Child, PathBuf), RpcClientError> {
     fs::create_dir_all(&paths.runtime_dir)?;
     let log_path = paths.runtime_dir.join("arbd.log");
     let log_file = OpenOptions::new()
@@ -975,6 +979,10 @@ pub fn spawn_daemon_process(paths: &ArbPaths) -> Result<(Child, PathBuf), RpcCli
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log_file));
+    cmd.env_remove(PASSIVE_START_ENV);
+    if auto == AutoStartMode::Enabled {
+        cmd.env(PASSIVE_START_ENV, "1");
+    }
     configure_detached_daemon(&mut cmd);
     let child = cmd.spawn()?;
     Ok((child, log_path))
@@ -1003,37 +1011,16 @@ pub fn wait_for_daemon(
             }
         }
         if let Some(ch) = child.as_deref_mut()
-            && let Ok(Some(status)) = ch.try_wait()
+            && let Some(status) = ch.try_wait()?
         {
-            // A concurrent CLI auto-start race can cause our child to lose the lock and exit
-            // while the winner is now serving; try connecting one final time before failing.
-            if let Ok(mut client) = RpcClient::connect_endpoint(endpoint)
-                && client
-                    .verify_hello_with_timeout(
-                        timeout
-                            .saturating_sub(started.elapsed())
-                            .max(FINAL_HELLO_MIN_TIMEOUT),
-                    )
-                    .is_ok()
-            {
-                return Ok(client);
-            }
-            let log_file = log_path.map_or_else(|| PathBuf::from("<unknown>"), Path::to_path_buf);
-            let log_tail = log_path.map_or_default(read_log_tail);
-            // If our child lost the single-instance lock election to a concurrent starter (for
-            // example `arb-tray --auto-start` racing `arb-cli daemon start`), the winner holds
-            // `arbd.lock` and may still be opening SQLite / binding its IPC endpoint. Stop watching
-            // the losing child and keep polling the endpoint until the winner answers or `timeout`
-            // elapses.
-            let lost_lock_election = log_tail
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .is_some_and(|line| line.contains("single-instance lock is already held"));
-            if lost_lock_election {
+            // Only our child's status identifies the losing starter. Multiple processes append
+            // to the same diagnostic log while the winner is preparing its endpoint.
+            if status.code() == Some(i32::from(LOCK_CONTENDED_EXIT)) {
                 child = None;
                 continue;
             }
+            let log_file = log_path.map_or_else(|| PathBuf::from("<unknown>"), Path::to_path_buf);
+            let log_tail = log_path.map_or_default(read_log_tail);
             return Err(RpcClientError::DaemonExited {
                 status: status.to_string(),
                 log_path: log_file,
@@ -1050,11 +1037,18 @@ pub fn wait_for_daemon(
 }
 
 fn read_log_tail(path: &Path) -> String {
-    let Ok(bytes) = fs::read(path) else {
+    use std::io::{Seek, SeekFrom};
+    let tail = || -> io::Result<String> {
+        let mut file = fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        file.seek(SeekFrom::Start(size.saturating_sub(LOG_TAIL_MAX_BYTES)))?;
+        let mut bytes = Vec::new();
+        file.take(LOG_TAIL_MAX_BYTES).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    };
+    let Ok(text) = tail() else {
         return "<log unavailable>".to_owned();
     };
-    let start = bytes.len().saturating_sub(LOG_TAIL_MAX_BYTES);
-    let text = String::from_utf8_lossy(&bytes[start..]).trim().to_owned();
     if text.is_empty() {
         "<empty>".to_owned()
     } else {
@@ -1791,7 +1785,7 @@ mod tests {
         let dir = TestDir::new("exit");
         let endpoint = dir.0.join("never-created.sock");
         let log_path = dir.0.join("arbd.log");
-        fs::write(&log_path, "arbd error: corrupt catalog\n").expect("write log");
+        fs::write(&log_path, "arbd error: corrupt catalog\narbd error: single-instance lock is already held at `other`\n").expect("write log");
 
         // Run a child that exits immediately (using the current test binary with --help).
         let exe = std::env::current_exe().expect("current exe");
@@ -1805,7 +1799,7 @@ mod tests {
 
         let err = wait_for_daemon(
             &endpoint,
-            Duration::from_secs(5),
+            Duration::from_millis(400),
             Some(&mut child),
             Some(&log_path),
         )

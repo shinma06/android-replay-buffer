@@ -21,7 +21,7 @@
 //!
 //! The human stop (L-1) runs on production entry points too: `CliDaemonStop` is
 //! `arb_os::rpc::stop_daemon` (what `arb-cli daemon stop` calls), the recorded stop is read with
-//! `arb_os::rpc::user_stopped`, every daemon start clears it inside `DaemonServer::start`, and
+//! `arb_os::rpc::user_stopped`, a passive child rechecks it inside `DaemonServer::start`, and
 //! the resident auto-start client's refusal is `RpcClient::connect(.., AutoStartMode::Enabled)`
 //! itself, which must answer `StoppedByUser` without spawning. Where the model lets the client
 //! start a daemon, the replay starts the in-process `DaemonServer` instead of the `arbd` binary;
@@ -199,24 +199,36 @@ fn crash_events(n: i64) -> Vec<CaptureEvent> {
     int(&mut raw, 42);
     int(&mut raw, 0);
     let wall = 1_700_000_000 * SEC + t;
-    vec![CaptureEvent::LogRecord {
-        pc_cont_ns: t,
-        boot_id: "boot-s1".into(),
-        flags: FrameFlags::NONE,
-        payload: LogRecordPayload {
-            device_read_boottime_ns: t,
-            log_sec: u32::try_from(wall / SEC).expect("sec"),
-            log_nsec: u32::try_from(wall % SEC).expect("nsec"),
-            pid: 1000,
-            tid: 1000,
-            lid: 2,
-            uid: 1000,
-            hdr_size: 28,
-            priority: 0,
-            record_flags: 0x01,
-            payload: raw,
+    vec![
+        CaptureEvent::Heartbeat {
+            pc_cont_ns: t - 1,
+            boot_id: "boot-s1".into(),
+            payload: arb_adb::wire::HeartbeatPayload {
+                boottime_ns: t - 1,
+                monotonic_ns: t - 1,
+                realtime_ns: wall - 1,
+                streams: Vec::new(),
+            },
         },
-    }]
+        CaptureEvent::LogRecord {
+            pc_cont_ns: t,
+            boot_id: "boot-s1".into(),
+            flags: FrameFlags::NONE,
+            payload: LogRecordPayload {
+                device_read_boottime_ns: t,
+                log_sec: u32::try_from(wall / SEC).expect("sec"),
+                log_nsec: u32::try_from(wall % SEC).expect("nsec"),
+                pid: 1000,
+                tid: 1000,
+                lid: 2,
+                uid: 1000,
+                hdr_size: 28,
+                priority: 0,
+                record_flags: 0x01,
+                payload: raw,
+            },
+        },
+    ]
 }
 
 struct Slot {
@@ -292,6 +304,9 @@ impl Prod {
         }
         let slot = self.slots[d].as_ref().ok_or("no spawn")?;
         let mut config = DaemonConfig::new(paths);
+        if slot.owner == Owner::Cli {
+            config = config.passive_start();
+        }
         if slot.bound {
             config = config.bound_to_parent();
             if let Owner::Ide(i) = slot.owner {
@@ -309,7 +324,15 @@ impl Prod {
                 slot.server = Some(server);
                 slot.rpc = Some(rpc);
             }
-            Err(e) if e.to_string().to_lowercase().contains("lock") => self.slot(d)?.refused = true,
+            Err(arbd::error::DaemonError::Os(arb_os::OsError::LockContended { .. })) => {
+                self.slot(d)?.refused = true;
+            }
+            Err(arbd::error::DaemonError::Io(e))
+                if e.kind() == std::io::ErrorKind::Interrupted
+                    && arb_os::rpc::user_stopped(&self.paths) =>
+            {
+                self.slot(d)?.refused = true;
+            }
             Err(e) => return Err(format!("start: {e}")),
         }
         Ok(())
@@ -682,18 +705,19 @@ fn s1_mutations_are_caught() {
             make(Drift::None),
             make(drift),
         );
-        if drift == Drift::ForcedHandover {
-            assert!(
-                failure.contains("FinishCrash"),
-                "ForcedHandover must trigger while crash work is running, got: {failure}"
-            );
-        }
-        if drift == Drift::StopRecordIgnored {
-            assert!(
-                failure.contains("accepted disabled AutoTrayTick"),
-                "the revived daemon must be caught on the tray poll, got: {failure}"
-            );
-        }
+        let expected = match drift {
+            Drift::SecondDaemonIgnoresLock => "(AcquireLock(1)): expected Obs",
+            Drift::ForcedHandover => {
+                "(FinishCrash(0)): production accepted disabled HandoverRequest(0)"
+            }
+            Drift::EofIgnored => "(ObserveEof(0)): expected Obs",
+            Drift::StopRecordIgnored => "production accepted disabled AutoTrayTick",
+            _ => unreachable!("drift paired with a model mutation"),
+        };
+        assert!(
+            failure.contains(expected),
+            "{drift:?}: expected {expected}, got {failure}"
+        );
         println!("{drift:?}: {failure}");
     }
     let unauth = replay_common::assert_drift_rejected(

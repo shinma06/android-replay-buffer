@@ -236,8 +236,11 @@ class PddS1LifecycleTraceReplayTest {
             pb.environment()["ARB_AUTO_START_TIMEOUT_MS"] = (WAIT_SECONDS * 1_000).toString()
             val process = pb.start()
             process.outputStream.close()
-            check(process.waitFor(WAIT_SECONDS * 2, TimeUnit.SECONDS)) { "arb-cli ${args.toList()} did not exit" }
-            val out = if (Files.exists(outFile)) Files.readString(outFile) else ""
+            if (!process.waitFor(WAIT_SECONDS * 2, TimeUnit.SECONDS)) {
+                process.destroyForcibly().waitFor()
+                error("arb-cli ${args.toList()} did not exit")
+            }
+            val out = Files.readString(outFile)
             return process.exitValue() to out
         }
 

@@ -502,7 +502,10 @@ fn deprecated_aliases_are_hidden_but_accepted() {
     }
     // 10, 10.0 and 1e1 are the same integer once normalized.
     let save = input_schema(ProtocolVersion::default(), "arb_save");
-    let args = json!({"duration_secs":10,"window_secs":10.0,"duration_sec":1e1});
+    let args = super::wire::parse_wire_json(
+        r#"{"duration_secs":10,"window_secs":10.0,"duration_sec":1e1}"#,
+    )
+    .unwrap();
     assert_eq!(
         super::args::normalize("arb_save", save, args).unwrap()["duration_secs"],
         10
@@ -1411,19 +1414,16 @@ fn integer_literals_are_range_checked_before_coercion() {
         let expected = (i128::from(min)..=i128::from(max)).contains(&value);
         for literal in [value.to_string(), format!("{value}.0")] {
             let text = format!(r#"{{"bundle_id":"b","{field}":{literal}}}"#);
-            let args: Value = serde_json::from_str(&text).unwrap();
+            let args: Value = super::wire::parse_wire_json(&text).unwrap();
             let verdict = super::args::normalize("arb_query_logs", schema, args);
-            // Float notation is an f64 by definition, and serde_json's default float parser may
-            // be one ULP off from 17 significant digits on; below 10^15 it is exact.
-            let exact = !literal.ends_with(".0") || value.unsigned_abs() < 1_000_000_000_000_000;
-            if expected && exact {
+            if expected {
                 let accepted = verdict.unwrap_or_else(|e| panic!("{text} rejected: {e}"));
                 assert_eq!(
                     accepted[field].as_i64().map(i128::from),
                     Some(value),
                     "{text} changed value"
                 );
-            } else if !expected {
+            } else {
                 let error = verdict.expect_err(&text);
                 assert_eq!(error.details["field"], field, "{text}: {error}");
                 assert!(
@@ -1431,16 +1431,13 @@ fn integer_literals_are_range_checked_before_coercion() {
                     "{text}: {error}"
                 );
                 assert!(error.hint.contains(&min.to_string()), "{}", error.hint);
-            } else if let Ok(accepted) = verdict {
-                // An in-range float spelling that an f64 cannot hold exactly: never out of range.
-                let got = accepted[field].as_i64().unwrap();
-                assert!((min..=max).contains(&got), "{text} -> {got}");
             }
         }
     }
     // The exact probe of the audit, with its message.
     let args: Value =
-        serde_json::from_str(r#"{"bundle_id":"b","start_ns":-9223372036854775809}"#).unwrap();
+        super::wire::parse_wire_json(r#"{"bundle_id":"b","start_ns":-9223372036854775809}"#)
+            .unwrap();
     let error = super::args::normalize("arb_query_logs", schema, args).unwrap_err();
     assert_eq!(
         error.message,
@@ -1450,6 +1447,18 @@ fn integer_literals_are_range_checked_before_coercion() {
         error.details,
         json!({"field":"start_ns","got":-9_223_372_036_854_775_808.0_f64,"min":i64::MIN,"max":i64::MAX})
     );
+    for literal in [
+        "1.00000000000000001",
+        "9007199254740992.5",
+        "1e-9999",
+        "1e20",
+    ] {
+        let args: Value =
+            super::wire::parse_wire_json(&format!(r#"{{"bundle_id":"b","start_ns":{literal}}}"#))
+                .unwrap();
+        let error = super::args::normalize("arb_query_logs", schema, args).unwrap_err();
+        assert_eq!(error.details["field"], "start_ns", "{literal}");
+    }
     // Float notation of ordinary integers is still accepted and exact.
     for (literal, value) in [
         ("1.0", 1_i64),
@@ -1458,7 +1467,8 @@ fn integer_literals_are_range_checked_before_coercion() {
         ("1.7e18", 1_700_000_000_000_000_000),
     ] {
         let args: Value =
-            serde_json::from_str(&format!(r#"{{"bundle_id":"b","start_ns":{literal}}}"#)).unwrap();
+            super::wire::parse_wire_json(&format!(r#"{{"bundle_id":"b","start_ns":{literal}}}"#))
+                .unwrap();
         let accepted = super::args::normalize("arb_query_logs", schema, args).unwrap();
         assert_eq!(accepted["start_ns"], json!(value), "{literal}");
     }

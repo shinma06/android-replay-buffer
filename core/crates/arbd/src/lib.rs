@@ -133,6 +133,7 @@ pub struct DaemonConfig {
     pub screenshot_provider: SharedScreenshotProvider,
     /// One-shot fault injection switches (all off by default; used by the E2E suite).
     pub faults: Arc<FaultInjection>,
+    passive_start: bool,
     ring_policy_overridden: bool,
     parent_bound: bool,
     handover_owner: Option<String>,
@@ -148,10 +149,48 @@ impl DaemonConfig {
             disk_provider: SharedDiskSpaceProvider::os_default(),
             screenshot_provider: SharedScreenshotProvider::adb_default(),
             faults: Arc::new(FaultInjection::default()),
+            passive_start: false,
             ring_policy_overridden: false,
             parent_bound: false,
             handover_owner: None,
         }
+    }
+
+    fn acquire_locks(&self) -> Result<(SingleInstanceLock, SingleInstanceLock), DaemonError> {
+        std::fs::create_dir_all(&self.paths.data_dir)?;
+        std::fs::create_dir_all(&self.paths.cache_dir)?;
+        std::fs::create_dir_all(&self.paths.runtime_dir)?;
+        std::fs::create_dir_all(self.paths.shm_dir())?;
+
+        let lock = SingleInstanceLock::try_acquire(self.paths.lock_file())?;
+        let data_lock = SingleInstanceLock::try_acquire(self.paths.data_lock_file())?;
+        // Safe only now: the lock guarantees no other daemon owns these viewport files.
+        let _removed_shm = MediaEngine::sweep_stale_shm_files(&self.paths.shm_dir());
+        if !self.passive_start {
+            arb_os::rpc::clear_user_stop(&self.paths)?;
+        }
+
+        Ok((lock, data_lock))
+    }
+
+    /// After bind, a later stop can reach the endpoint on Unix and Windows.
+    fn bind_endpoint(&self) -> Result<LocalIpcListener, DaemonError> {
+        let listener = LocalIpcListener::bind(self.paths.ipc_endpoint())?;
+        if self.passive_start && self.paths.user_stop_file().try_exists()? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "arbd was stopped by the user",
+            )
+            .into());
+        }
+        Ok(listener)
+    }
+
+    /// A resident client's automatic start must yield to a concurrent human stop.
+    #[must_use]
+    pub const fn passive_start(mut self) -> Self {
+        self.passive_start = true;
+        self
     }
 
     /// Marks this daemon as parent-bound (`--exit-on-stdin-eof`): it exits when the parent that
@@ -2420,20 +2459,7 @@ impl DaemonServer {
     ///
     /// Returns [`DaemonError`] if locking, config loading, storage recovery, or IPC binding fails.
     pub fn start(config: DaemonConfig) -> Result<Self, DaemonError> {
-        std::fs::create_dir_all(&config.paths.data_dir)?;
-        std::fs::create_dir_all(&config.paths.cache_dir)?;
-        std::fs::create_dir_all(&config.paths.runtime_dir)?;
-        std::fs::create_dir_all(config.paths.shm_dir())?;
-
-        let lock = SingleInstanceLock::try_acquire(config.paths.lock_file())?;
-        let data_lock = SingleInstanceLock::try_acquire(config.paths.data_lock_file())?;
-        // Safe only now: the lock guarantees no other daemon owns these viewport files.
-        let _removed_shm = MediaEngine::sweep_stale_shm_files(&config.paths.shm_dir());
-        // A daemon that starts is no longer "stopped by the user", whoever started it (IDE,
-        // tray, CLI or a terminal). Clearing here, under the lock and before the endpoint
-        // listens, keeps one invariant for every client: a recorded stop means no daemon has
-        // started since (SPEC-06 "停止の記録").
-        arb_os::rpc::clear_user_stop(&config.paths)?;
+        let (lock, data_lock) = config.acquire_locks()?;
 
         let config_store = ConfigStore::new(&config.paths.data_dir);
         let disk_provider = config.disk_provider.clone();
@@ -2463,7 +2489,7 @@ impl DaemonServer {
         let mut capture = CapturePipeline::open(
             &config.paths.data_dir,
             effective_ring_policy,
-            config.disk_provider,
+            disk_provider.clone(),
         )?;
         capture.set_save_policy(&user_config);
         capture.select_audio_mode(user_config.audio_capture_mode);
@@ -2471,8 +2497,8 @@ impl DaemonServer {
 
         let media = MediaEngine::new(config.paths.cache_dir.clone(), config.paths.shm_dir());
 
-        let endpoint = config.paths.ipc_endpoint();
-        let listener = LocalIpcListener::bind(&endpoint)?;
+        let listener = config.bind_endpoint()?;
+        let endpoint = listener.endpoint().to_owned();
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let recovered_crashes = recovered_crash_jobs(&catalog)?;
         let initial_crash_status = CrashAutoSaveStatusView {

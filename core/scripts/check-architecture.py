@@ -1201,9 +1201,36 @@ def _rs7_view(raw: str) -> tuple[list[Tok], str]:
     return toks, text_view(raw, toks, literals=False)
 
 
+def delegation_tokens(raw: str) -> list[Tok]:
+    """Remove test-only statements, methods and arguments from positive call evidence.
+    Keep commas and closing delimiters so a conditional argument cannot hide its sibling.
+    Forbidden-code checks retain their conservative production_tokens view."""
+    toks = production_tokens(raw)
+    out: list[Tok] = []
+    i, n = 0, len(toks)
+    while i < n:
+        attr = attr_span(toks, i)
+        if not attr or attr[2] or not _is_test_cfg_attr(toks, attr[0], attr[1]):
+            out.append(toks[i])
+            i += 1
+            continue
+        i = attr[1] + 1
+        end = item_end(toks, i)
+        while i < end:
+            if toks[i].kind == "punct":
+                if toks[i].text in {",", ")", "]", "}"}:
+                    break
+                if toks[i].text in _OPENERS:
+                    i = match_close(toks, i, end) + 1
+                    continue
+            i += 1
+    return out
+
+
 def entry_violations(rel: str, raw: str) -> list[str]:
     """Every registered wrapper item of `rel` exists and calls its kernel entry in its own body."""
-    toks, src = _rs7_view(raw)
+    toks = delegation_tokens(raw)
+    src = text_view(raw, toks, literals=False)
     decls = fn_declarations(toks)
     out = []
     rows = REQUIRED_ENTRIES.get(rel, ())
@@ -1355,6 +1382,9 @@ def self_test() -> int:
         return any(t.text == "sentinel" for t in production_tokens(src))
 
     for label, src, kept in [
+        ("multiline test gate", "#[cfg(\n test\n)] fn t() { sentinel(); }", False),
+        ("nested cfg predicate", "#[cfg(any(kani, all(test, unix)))] fn t() { sentinel(); }", False),
+        ("cfg text in a raw string", 'const T: &str = r#"#[cfg(test)]"#; fn real() { sentinel(); }', True),
         ("module-level fn", "#[cfg(test)]\nfn t() { sentinel(); }\nfn real() {}", False),
         ("module-level mod", "#[cfg(test)]\nmod tests { fn t() { sentinel(); } }", False),
         ("module-level impl", "#[cfg(test)]\nimpl S { fn t() { sentinel(); } }", False),
@@ -1732,6 +1762,10 @@ def self_test() -> int:
     decoy = "mod decoy { use arb_verified::coverage; fn observe_data() { coverage::ledger_step(None, false, 0, 0); } }\n"
     for label, raw, violations in [
         ("every wrapper delegates", wrapper_file("{ coverage::ledger_step(); }"), False),
+        ("test-only statement has no production call", wrapper_file("{ #[cfg(test)] coverage::ledger_step(); local_copy(); }"), True),
+        ("production call after test-only block", wrapper_file("{ #[cfg(all(test, unix))] { probe(); } coverage::ledger_step(); }"), False),
+        ("production call after test-only argument", wrapper_file("{ f(#[cfg(test)] 1, coverage::ledger_step()); }"), False),
+
         ("a wrapper lost its call", wrapper_file("{ local_copy(); }"), True),
         ("a wrapper calls another entry of the kernel", wrapper_file("{ coverage::alive_step(); }"), True),
         ("C1: a same-named decoy in another module delegates instead", wrapper_file("{ local_copy(); }", decoy), True),

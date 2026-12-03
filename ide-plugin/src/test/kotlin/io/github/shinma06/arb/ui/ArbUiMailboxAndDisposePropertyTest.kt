@@ -103,10 +103,7 @@ class ArbUiMailboxAndDisposePropertyTest {
                 }
                 // Wait for all scheduled consumer tasks to run on the single-threaded consumer.
                 val flushLatch = CountDownLatch(1)
-                consumerPool.execute {
-                    mailbox.take()?.let(drained::add)
-                    flushLatch.countDown()
-                }
+                consumerPool.execute { flushLatch.countDown() }
                 assertTrue(flushLatch.await(5, TimeUnit.SECONDS), "round $round: consumer flush timed out")
                 assertTrue(drained.isNotEmpty(), "round $round: at least one frame must drain")
                 assertEquals(lastValue, drained.last(), "round $round: final frame must never be lost")
@@ -118,9 +115,9 @@ class ArbUiMailboxAndDisposePropertyTest {
                         "round $round: non-monotonic drain ${drained[k - 1]} -> ${drained[k]}",
                     )
                 }
-                assertTrue(
-                    scheduledDrains.get() <= totalFrames,
-                    "round $round: scheduled drains bounded",
+                assertEquals(
+                    scheduledDrains.get(), drained.size,
+                    "round $round: each scheduled drain must deliver a pending frame",
                 )
                 assertEquals(
                     scheduledDrains.get(),
@@ -149,7 +146,7 @@ class ArbUiMailboxAndDisposePropertyTest {
                     if (holdGate.count > 0L) {
                         entered.countDown()
                         try {
-                            holdGate.await(5, TimeUnit.SECONDS)
+                            check(holdGate.await(15, TimeUnit.SECONDS)) { "shared call never released" }
                         } catch (_: InterruptedException) {
                             anyInterrupted.set(true)
                             Thread.currentThread().interrupt()

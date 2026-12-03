@@ -25,10 +25,7 @@ use arb_os::paths::ArbPaths;
 use arb_os::shm::ShmFrameRingReader;
 use serde_json::{Value, json};
 
-use crate::rpc::{
-    AutoStartMode, RpcClient, RpcClientError, auto_start_timeout, spawn_daemon_process,
-    wait_for_daemon,
-};
+use crate::rpc::{AutoStartMode, RpcClient, RpcClientError};
 
 // Exit codes documented in `--help` (R3 S17).
 const EXIT_GENERAL_ERROR: u8 = 1;
@@ -1493,19 +1490,8 @@ fn execute(opts: &GlobalOptions, cmd: CommandSpec) -> Result<(), CliError> {
     }
 
     if matches!(cmd, CommandSpec::DaemonStart) {
-        let endpoint = paths.ipc_endpoint();
-        let mut client = if let Ok(c) = RpcClient::connect_endpoint(&endpoint) {
-            c
-        } else {
-            let (mut child, log_path) = spawn_daemon_process(&paths).map_err(CliError::from_rpc)?;
-            wait_for_daemon(
-                &endpoint,
-                auto_start_timeout(),
-                Some(&mut child),
-                Some(&log_path),
-            )
-            .map_err(CliError::from_rpc)?
-        };
+        let mut client =
+            RpcClient::connect(&paths, AutoStartMode::Enabled).map_err(CliError::from_rpc)?;
         let hello = client.verify_hello().map_err(CliError::from_rpc)?;
         emit_value(opts.output, &hello, "arbd started");
         return Ok(());

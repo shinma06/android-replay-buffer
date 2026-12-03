@@ -36,6 +36,7 @@ pub(crate) use version::ProtocolVersion;
 mod resources;
 mod tasks;
 mod validate;
+mod wire;
 
 use std::sync::Arc;
 use tasks::{Activity, Session};
@@ -144,7 +145,7 @@ impl McpServer {
     }
 
     fn handle_line(&mut self, line: &str) -> Option<Value> {
-        let msg: Value = match serde_json::from_str(line) {
+        let msg: Value = match wire::parse_wire_json(line) {
             Ok(v) => v,
             Err(err) => {
                 return Some(rpc_error(
