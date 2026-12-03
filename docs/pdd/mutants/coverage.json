@@ -265,6 +265,22 @@
       "replace": "-> (out: u64)\n    requires lo < hi,\n    ensures",
       "why": "V-1。空・逆転窓を呼出可能な入力から外す。",
       "witness": "lemma_coverage_domain"
+    },
+    {
+      "id": "coverage-spec-step-end-absent",
+      "file": "coverage.rs",
+      "find": "match h.1 { Some(s) => Some(s.1), None => None }",
+      "replace": "match h.1 { Some(s) => None::<i64>, None => None }",
+      "why": "V-7・V-8。開いた区間を各遷移に渡さず、延長と期限切れの閉鎖を帰納から外す。",
+      "witness": "lemma_order_result"
+    },
+    {
+      "id": "coverage-spec-step-end-start",
+      "file": "coverage.rs",
+      "find": "match h.1 { Some(s) => Some(s.1), None => None }",
+      "replace": "match h.1 { Some(s) => Some(s.0), None => None }",
+      "why": "V-7。最後の証拠ではなく区間の開始から許容間隔を測る。",
+      "witness": "lemma_order_result"
     }
   ]
 }

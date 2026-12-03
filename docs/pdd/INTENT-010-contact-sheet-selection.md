@@ -22,4 +22,6 @@
 | C-3 | `lemma_anchor_result` が各入力アンカーの採否を、それより前に割り当てられた枠で決定する。`lemma_reservation_result` が端点の初期値と、範囲外または重複のアンカーを飛ばす規則を固定する。 |
 | C-4 | `lemma_spacing_result` が各出力ビットを未予約位置の通し番号で決定する。`lemma_credit_result` が初期値と各ステップの算術を、`lemma_credit_bounds` が実行する分岐ごとの演算範囲を明示する。 |
 
+上の定理はどれも、呼出結果を表す述語 `output` を前提に取る。`select_slots_contract` は `select_slots` を実際に呼び、全ビットが false の任意のスライスについて戻り時に `output` が成り立つことを証明する。述語を成り立たなくする変異や、実行関数の契約にない結論を述語へ足す変異はここで失敗する。
+
 `select_slots` の入力スライスは全ビットが false であることが前提で、予算・開始添字・アンカーには制限がない（`lemma_contact_domain`）。本番は範囲長の分だけこのスライスを確保する。確保可能なメモリは信頼境界に含まれる。戻り時の同じスライスをそのまま昇順に読み、追加の結果配列を必要としない。実装と公開契約の変異は [contact.json](mutants/contact.json) に記録する。

@@ -269,6 +269,17 @@ pub open spec fn output(start: usize, n: nat, budget: usize, a: &[usize], bits: 
         #[trigger] select_slots.ensures((start, s, budget, a), ())
 }
 
+/// What a caller holds after [`select_slots`], for every clear slice.
+///
+/// A theorem cannot make the call, so this function does. Its proof fails when `output` stops
+/// describing an actual call. Production calls [`select_slots`] itself.
+pub fn select_slots_contract(start: usize, slots: &mut [bool], max_tiles: usize, anchors: &[usize])
+    requires forall|i: int| 0 <= i < old(slots)@.len() ==> !old(slots)@[i],
+    ensures output(start, old(slots)@.len(), max_tiles, anchors, final(slots)@),
+{
+    select_slots(start, slots, max_tiles, anchors);
+}
+
 pub proof fn lemma_contact_result(start: usize, n: nat, budget: usize, a: &[usize], bits: Seq<bool>)
     requires output(start, n, budget, a, bits),
     ensures

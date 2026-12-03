@@ -177,6 +177,38 @@
       "replace": "pub fn select_slots(start: usize, slots: &mut [bool], max_tiles: usize, anchors: &[usize])\n    requires max_tiles > 0,",
       "why": "C-1。予算 0 への呼出しを禁止する。",
       "witness": "lemma_contact_domain"
+    },
+    {
+      "id": "contact-spec-output-vacuous",
+      "file": "contact.rs",
+      "find": "s@.len() == n && final(s)@ == bits &&",
+      "replace": "s@.len() == n && final(s)@ == bits && false &&",
+      "why": "C-1〜C-4。呼出結果を表す述語が成り立たなくなり、それを前提とする全定理が空虚になる。",
+      "witness": "select_slots_contract"
+    },
+    {
+      "id": "contact-spec-output-launder",
+      "file": "contact.rs",
+      "find": "#[trigger] select_slots.ensures((start, s, budget, a), ())\n}",
+      "replace": "#[trigger] select_slots.ensures((start, s, budget, a), ()) && count(bits, n) + 1 == count(bits, n)\n}",
+      "why": "C-1。実行関数の契約にない結論を述語へ足し、弱めた契約を定理から隠す。",
+      "witness": "select_slots_contract"
+    },
+    {
+      "id": "contact-spec-output-final",
+      "file": "contact.rs",
+      "find": "s@.len() == n && final(s)@ == bits &&",
+      "replace": "s@.len() == n &&",
+      "why": "C-1・C-2。定理が戻り時のビット列以外について成り立つだけになる。",
+      "witness": "lemma_contact_result"
+    },
+    {
+      "id": "contact-spec-output-length",
+      "file": "contact.rs",
+      "find": "s@.len() == n && final(s)@ == bits &&",
+      "replace": "final(s)@ == bits &&",
+      "why": "C-1。呼出時の長さと結果の長さの対応を失う。",
+      "witness": "lemma_contact_result"
     }
   ]
 }

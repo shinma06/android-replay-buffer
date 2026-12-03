@@ -25,6 +25,6 @@
 | V-4 | `lemma_append_result` が追記前後の 2 回の呼出結果を比較する。 |
 | V-5・V-6 | `lemma_latest_result` が最大添字、`lemma_span_result` と `lemma_scalar_result` が包含の両端、`lemma_carry_result` が選んだフレームと同一キーの区間列を結びつける。 |
 | V-7 | `lemma_data_result` と `lemma_alive_result` が各遷移の必要十分条件を与える。`lemma_scalar_result` は現在の証拠が有効な条件も固定する。 |
-| V-8 | `lemma_history_base` が空台帳を、`lemma_history_result` がデータ・ビーコン・明示的な閉鎖の帰納ステップを扱う。`lemma_order_result` が整列と区間長を端点で定義し、`lemma_retained_history_result` が期限切れ・上限超過で区間を取り除いた後にも順序が保たれることを示す。 |
+| V-8 | `lemma_history_base` が空台帳を、`lemma_history_result` がデータ・ビーコン・明示的な閉鎖の帰納ステップを扱う。`lemma_order_result` が整列・区間長と、各遷移に渡す開区間の終端を端点で定義し、`lemma_retained_history_result` が期限切れ・上限超過で区間を取り除いた後にも順序が保たれることを示す。 |
 
 `lemma_coverage_domain` は整数入力に追加の事前条件がないことを検査する。実装と公開契約の変異は [coverage.json](mutants/coverage.json) に記録し、各変異には失敗すべき関数を指定する。

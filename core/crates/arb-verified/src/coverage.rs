@@ -411,9 +411,11 @@ pub proof fn lemma_history_result(h: History, last: i64, t: i64, same: bool, gap
             && (beacon == AliveStep::Extend ==> beacon_state(h, t, beacon) == (h.0, Some((s.0, t))))),
 {}
 
-/// Pins the predicates used by the induction to actual endpoints and the closed list.
+/// Pins the predicates used by the induction to actual endpoints, the closed list and the end
+/// that each step receives.
 pub proof fn lemma_order_result(h: History, last: i64)
     ensures
+        end_of(h) == match h.1 { None => None::<i64>, Some(s) => Some(s.1) },
         valid(h) == ((forall|i: int| 0 <= i < h.0.len() ==> (#[trigger] h.0[i]).0 <= h.0[i].1) &&
             (h.1 matches Some(s) ==> s.0 <= s.1)),
         ordered_at(h, last) == ((forall|i: int, j: int| 0 <= i < j < h.0.len() ==>

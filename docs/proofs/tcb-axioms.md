@@ -2,7 +2,7 @@
 
 この文書は、ARB のアプリ全体を **アプリ層 A〜F × 層横断シーム X1〜X4 × 直交マルチハーネス** で検証する標準（Verus-First App-Layer QA）と、検証できずに信頼している前提（TCB: Trusted Computing Base）の台帳である。純粋な判定核は Verus で任意長・全整数域を証明し（AL-4）、上位の層は失敗モードが直交するハーネスを重ねる。証明は本番コードそのもの、または本番状態遷移を忠実に線形化したモデルを対象とし、空疎な前提（`kani::assume(false)` など）は使わない。ある手段が証明できない前提は §4 の TCB-01〜31 に必ず記録し、別のハーネスで閉じる。
 
-数値と状態の基準は `develop` `1fd887bc`（2026-12-03）。日常の運用手順は [AGENTS.md](../../AGENTS.md)、Verus の手順は [PDD Kit](../pdd/README.md)。
+数値と状態の基準は Wave 4-C（PR #627、2026-12-03）。日常の運用手順は [AGENTS.md](../../AGENTS.md)、Verus の手順は [PDD Kit](../pdd/README.md)。
 
 ## 1. Verus-First アプリ層 QA 標準
 
@@ -86,8 +86,8 @@
 
 | 項目 | 値 |
 |---|---|
-| Verus | **494 verified / 0 errors / 反則 0**。`arb-verified` の 12 モジュールを一括検証する（§2.5） |
-| ミューテーション非空虚 | **439 / 439 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
+| Verus | **495 verified / 0 errors / 反則 0**。`arb-verified` の 12 モジュールを一括検証する（§2.5） |
+| ミューテーション非空虚 | **445 / 445 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
 | TCB 公理 | TCB-01〜31。§4 に各仮定と自動試験・未検証の境界を記録する |
 | Kani 必須集合 | **166 本**（`arb-core` 115、`arb-media` 34、`arbd` 10、`arb-os` 5、`arb-adb` 2）。通常構成の `cargo kani list -Z stubbing --format json` で数える |
 | Kani 拡張集合 | **0 本**。専用ジョブと Cargo feature は廃止済み（§2.6） |
@@ -206,7 +206,7 @@ Miri の隔離環境ではファイルシステムと mmap を使えないため
 | RS-4 | 本番コードの直接 `fs::rename` は `arb-os/src/fs.rs` のみ | 同上 |
 | RS-5 | ライブラリ 6 crate（`arb-verified` を含む）の非テストコードで `unwrap`/`expect` を clippy で禁止、`arbd` の全 RPC が GUI（`ArbdRpcClient`）/CLI/MCP から呼ばれ、クライアントが未実装 RPC を呼ばない。`bundle.gc`・`bundle.forget` は GUI と CLI に必須で、人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの操作）は MCP の実装に現れない | 同上 |
 | RS-6 | 欠落した実体は型付きの `DaemonError::NotFound` で分類し、メッセージ文字列では判別しない（`arbd` を含む本番コードで `DaemonError::NotFound(` の直接構築を禁止） | 同上 |
-| RS-7 | **S2C ラッパ純粋性（X1）**。§2.5 の本番ラッパ 15 ファイルで、対応する検証済み関数の実呼び出しと手書き算術の逆流を検査する。`time.rs`、`gesture.rs`、`coverage.rs`、`contact_sheet.rs` は登録した各入口ごとの委譲も検査する。自己試験は呼び出しの個別除去、括弧・改行・整数メソッドによる再実装、テスト・コメント・文字列の誤検出を確認する。キー・引数・結果の対応は Kani と保存・描画の境界試験で検査する | 同上 |
+| RS-7 | **S2C ラッパ純粋性（X1）**。§2.5 の本番ラッパ 15 ファイルで、対応する検証済み関数の実呼び出しと手書き算術の逆流を検査する。`time.rs`、`gesture.rs`、`coverage.rs`、`contact_sheet.rs` は登録した各入口ごとの委譲も検査する。`coverage.rs` では窓の開始・区間の端点・許容間隔との比較、区間終端からの減算、逆順の走査、区間和の累積を、`contact_sheet.rs` では credit・空き枠の計算と選択ビットへの書き込みを、演算子・整数メソッド・被演算子の順序・括弧・改行によらず検出する。自己試験は呼び出しの個別除去、これらの別表記による再実装、実ラッパの正当な記述（`snapshot` の交差判定、`prune_before`、選択ビットの読み出し）とテスト・コメント・文字列の誤検出を確認する。変数名を変えた再実装は名前で判別できないため、K14・K19 の本番入口の照合で検出する。キー・引数・結果の対応は Kani と保存・描画の境界試験で検査する | 同上 |
 
 ### 2.5 Verus カーネル（層 A の主保証、PDD Kit）
 
@@ -217,7 +217,7 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | 検証 | `python3 core/scripts/pdd-check.py --verify`（`verus --edition=2024 --crate-type=lib --no-cheating --output-json`）。`--no-cheating` が止めない抜け道は同じスクリプトの静的ゲートが禁じる |
 | 非空虚 | `python3 core/scripts/pdd-check.py --verify --mutations`。`docs/pdd/mutants/*.json` の全ミュータントが検証エラーで落ちること。各ミュータントは `witness` に書いた関数、なければそのファイルのモジュールで判定する。witness のないミュータントの生存は crate 全体の `--no-cheating` 実行だけが決める |
 | 頻度 | `core/scripts/verify.sh` が自己試験と静的ゲートを毎回、`.github/workflows/pdd-verus.yml` が検証・ミューテーション・レシートを実行 |
-| 現況 | 12 モジュール、494 verified / 0 errors / 反則 0。ミュータント 439 / 439 撃墜（§1.7） |
+| 現況 | 12 モジュール、495 verified / 0 errors / 反則 0。ミュータント 445 / 445 撃墜（§1.7） |
 
 | カーネル | 証明する性質（意図書） | ミュータント | 本番の委譲先（RS-7 の監視対象） | 置き換えた Kani |
 |---|---|---|---|---|
@@ -231,8 +231,8 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | `ticks` | 正の全 timescale の飽和変換・単調性・ゼロ方向への丸めと、500 MHz 以下での非飽和往復（[INTENT-006](../pdd/INTENT-006-tick-conversion.md)） | 19 | `arb-media/src/mp4.rs` | K9 の tick 拡張 5 本。必須の timescale 1 を保持 |
 | `clock` | boot epoch の形の保存（取り込み・履歴の切り詰め）、monotonic の写像（対の内側と外側、順序の上界 F1）、logcat 壁時刻の写像（因果の上限、囲む対による推定、区間候補の絞り込み）を任意長・`i64`/`u64` 全域で証明（[INTENT-007](../pdd/INTENT-007-clock-mapping.md)） | 145 | `arb-core/src/time.rs`（K3 の 4 入口の個別委譲、オフセット算術・二分探索を検査。公開オフセットアクセサと K22 は別責務） | K3 の拡張集合 5 本を退役（K3 の 15 本は異種交差として必須集合に残す） |
 | `stride` | タッチ軌跡の間引きで残す添字（長さ・狭義単調増加・両端の保持・厳密な式）を全 `usize` で証明（[INTENT-008](../pdd/INTENT-008-touch-decimation.md)） | 15 | `arb-core/src/gesture.rs`（`decimate` の委譲と、括弧・整数メソッドを含む歩幅の式を検査） | なし（K7 の 17 本は異種交差として必須集合に残す） |
-| `coverage` | 区間和の上限・過剰計上の排除、開始順での完全性、追記時の単調性、引き継ぎ、台帳遷移と履歴順序（[INTENT-009](../pdd/INTENT-009-stream-coverage.md)） | 33 | `arb-core/src/coverage.rs` | K14 の 5 本で本番入口を照合 |
-| `contact` | 任意の範囲長・予算で採用枚数、端点、指定順のアンカー、残枠の等間隔配分と演算範囲を保証（[INTENT-010](../pdd/INTENT-010-contact-sheet-selection.md)） | 22 | `arb-media/src/contact_sheet.rs` | K19 の 2 本で公開 API とコールバックを照合 |
+| `coverage` | 区間和の上限・過剰計上の排除、開始順での完全性、追記時の単調性、引き継ぎ、台帳遷移と履歴順序（[INTENT-009](../pdd/INTENT-009-stream-coverage.md)） | 35 | `arb-core/src/coverage.rs` | K14 の 5 本で本番入口を照合 |
+| `contact` | 任意の範囲長・予算で採用枚数、端点、指定順のアンカー、残枠の等間隔配分と演算範囲を保証（[INTENT-010](../pdd/INTENT-010-contact-sheet-selection.md)） | 26 | `arb-media/src/contact_sheet.rs` | K19 の 2 本で公開 API とコールバックを照合 |
 
 ### 2.6 Kani 拡張集合の退役（完了）
 
