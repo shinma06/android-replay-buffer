@@ -101,11 +101,6 @@ pub struct DeviceClockTriple {
 }
 
 impl DeviceClockTriple {
-    /// Cumulative deep-sleep offset `boottime_ns - monotonic_ns` using widening arithmetic.
-    pub fn sleep_offset_ns(&self) -> i128 {
-        i128::from(self.boottime_ns) - i128::from(self.monotonic_ns)
-    }
-
     /// Wall-clock offset `realtime_ns - boottime_ns` using widening arithmetic.
     pub fn wall_offset_ns(&self) -> i128 {
         i128::from(self.realtime_ns) - i128::from(self.boottime_ns)
