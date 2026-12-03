@@ -1246,6 +1246,249 @@ fn rounded_ticks(ns: u64, scale: u32) -> (t: u128)
     (u128::from(ns) * u128::from(scale) + 500_000_000) / 1_000_000_000
 }
 
+
+// A discontinuity starts a new contiguous run. Inside one run the deltas telescope:
+// every packet boundary is the original elapsed time rounded once.
+pub open spec fn run_origin(p: Seq<i64>, i: int) -> int
+    decreases i,
+{
+    if i <= 0 || p[i] <= p[i - 1] { p[i] as int } else { run_origin(p, i - 1) }
+}
+
+pub open spec fn save_tail(last: Option<u32>, default: u32) -> u32 {
+    match last { Some(value) => value, None => default }
+}
+
+pub open spec fn save_delta(p: Seq<i64>, i: int, scale: u32, factor: u32, default: u32, tail: u32) -> int {
+    if i + 1 == p.len() {
+        tail * factor
+    } else if p[i + 1] <= p[i] {
+        default * factor
+    } else {
+        let origin = run_origin(p, i);
+        rounded(p[i + 1] - origin, scale) - rounded(p[i] - origin, scale)
+    }
+}
+
+fn forward_ns(start: i64, end: i64) -> (r: u64)
+    requires start <= end,
+    ensures r == end - start,
+{
+    u64::try_from(i128::from(end) - i128::from(start)).unwrap_or(0)
+}
+
+fn widened_product(a: u32, b: u64) -> (r: u128)
+    ensures r == a * b, a > 0 && b > 0 ==> r > 0,
+{
+    proof {
+        vstd::arithmetic::mul::lemma_mul_upper_bound(a as int, u32::MAX as int, b as int, u64::MAX as int);
+        if a > 0 { vstd::arithmetic::mul::lemma_mul_inequality(1, a as int, b as int); }
+    }
+    u128::from(a) * u128::from(b)
+}
+
+spec fn shortest_gap(p: Seq<i64>, n: int) -> int
+    decreases n,
+{
+    if n <= 1 { 1_000_000_000 } else if p[n - 1] > p[n - 2] {
+        vstd::math::min(shortest_gap(p, n - 1), p[n - 1] - p[n - 2])
+    } else { shortest_gap(p, n - 1) }
+}
+
+proof fn lemma_shortest(p: Seq<i64>, n: int, j: int)
+    requires 0 < j < n <= p.len(), p[j] > p[j - 1],
+    ensures shortest_gap(p,n) <= p[j] - p[j - 1],
+    decreases n - j,
+{
+    if j < n - 1 { lemma_shortest(p, n - 1, j); }
+}
+
+fn shortest_positive_gap(pts: &[i64]) -> (r: u64)
+    ensures 1 <= r <= 1_000_000_000,
+        forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+            ==> pts@[j] - pts@[j - 1] >= r,
+{
+    let mut shortest = 1_000_000_000u64;
+    let mut i = 1usize;
+    while i < pts.len()
+        invariant i >= 1, i <= pts.len() || pts.len() == 0, 1 <= shortest <= 1_000_000_000, shortest == shortest_gap(pts@, i as int),
+        decreases pts.len() - i,
+    {
+        if pts[i] > pts[i - 1] {
+            shortest = shortest.min(forward_ns(pts[i - 1], pts[i]));
+        }
+        i += 1;
+    }
+    assert forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+        implies pts@[j] - pts@[j - 1] >= shortest by { lemma_shortest(pts@,i as int,j); }
+    shortest
+}
+
+// Integer multiples preserve the duration of explicit holds in their original tick units.
+fn save_clock(pts: &[i64], source: u32) -> (r: (u32, u32))
+    requires source > 0,
+    ensures
+        r.0 == source * r.1, r.1 >= 1, r.0 >= source, r.0 == source || r.0 < 2_000_000_000,
+        forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+            ==> (pts@[j] - pts@[j - 1]) * r.0 >= 1_000_000_000,
+{
+    let shortest = shortest_positive_gap(pts);
+    let mut scale = source;
+    let mut factor = 1u32;
+    while widened_product(scale, shortest) < 1_000_000_000
+        invariant
+            shortest >= 1, shortest <= 1_000_000_000,
+            factor >= 1, scale == source * factor, 1 <= factor <= scale,
+            scale >= source, scale == source || scale < 2_000_000_000,
+        decreases u32::MAX - scale,
+    {
+        proof {
+            vstd::arithmetic::mul::lemma_mul_inequality(1, shortest as int, scale as int);
+            assert(scale * shortest == shortest * scale) by (nonlinear_arith);
+            assert(source * (factor * 2) == (source * factor) * 2) by (nonlinear_arith);
+        }
+        scale *= 2;
+        factor *= 2;
+    }
+    proof {
+        assert forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+            implies (pts@[j] - pts@[j - 1]) * scale >= 1_000_000_000 by {
+            vstd::arithmetic::mul::lemma_mul_is_commutative(scale as int, shortest as int);
+            vstd::arithmetic::mul::lemma_mul_inequality(shortest as int, pts@[j] - pts@[j - 1], scale as int);
+        }
+    }
+    (scale, factor)
+}
+
+/// Quantizing endpoints on the same run retains the fractional tick of the previous frame.
+fn measured_delta(origin: i64, start: i64, end: i64, scale: u32) -> (r: u128)
+    requires origin <= start < end, (end - start) * scale >= 1_000_000_000,
+    ensures r > 0, r == rounded(end - origin, scale) - rounded(start - origin, scale),
+{
+    let a = forward_ns(origin, start);
+    let b = forward_ns(origin, end);
+    proof { lemma_rounded_step(a as int, end - start, scale); }
+    rounded_ticks(b, scale) - rounded_ticks(a, scale)
+}
+
+/// Quantizes captured packet PTS while preserving the physical duration of the last hold.
+///
+/// # Errors
+/// Rejects an empty track, zero source scale or durations, and unrepresentable signed stts deltas.
+pub fn quantize_save_pts(pts: &[i64], source: u32, default: u32, last: Option<u32>) -> (r: Result<(u32, Vec<u32>), &'static str>)
+    ensures
+        r is Err && pts.len() > 0 && source > 0 && default > 0 && last != Some(0u32)
+            ==> exists|sc: u32, j: int| source <= sc && sc % source == 0
+                && (sc == source || sc < 2_000_000_000) && 0 <= j < pts.len()
+                && #[trigger] save_delta(pts@, j, sc, sc / source, default, save_tail(last, default)) > i32::MAX,
+        r matches Ok((scale, ticks)) ==> {
+            &&& source > 0 && scale >= source && scale % source == 0
+            &&& ticks.len() == pts.len()
+            &&& forall|j: int| 0 <= j < ticks.len() ==> {
+                &&& 1 <= #[trigger] ticks@[j] <= i32::MAX
+                &&& ticks@[j] == save_delta(pts@, j, scale, scale / source, default, save_tail(last, default))
+            }
+        },
+{
+    if pts.is_empty() || source == 0 || default == 0 || last == Some(0) {
+        return Err("expected nonempty packets and positive timing");
+    }
+    let (scale, factor) = save_clock(pts, source);
+    proof {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(scale as int, source as int, factor as int, 0);
+    }
+    let tail = last.unwrap_or(default);
+    assert(tail == save_tail(last, default));
+    match save_durations(pts, scale, factor, default, tail) {
+        Ok(ticks) => Ok((scale, ticks)),
+        Err(reason) => {
+            proof {
+                let j = choose|j: int| 0 <= j < pts.len() && #[trigger] save_delta(pts@, j, scale, factor, default, tail) > i32::MAX;
+                assert(save_delta(pts@, j, scale, scale / source, default, save_tail(last, default)) > i32::MAX);
+            }
+            Err(reason)
+        }
+    }
+}
+
+fn save_durations(pts: &[i64], scale: u32, factor: u32, default: u32, tail: u32) -> (r: Result<Vec<u32>, &'static str>)
+    requires
+        pts.len() > 0, default > 0, tail > 0, factor > 0,
+        forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+            ==> (pts@[j] - pts@[j - 1]) * scale >= 1_000_000_000,
+    ensures
+        r is Err ==> exists|j: int| 0 <= j < pts.len() && #[trigger] save_delta(pts@, j, scale, factor, default, tail) > i32::MAX,
+        r matches Ok(ticks) ==> ticks.len() == pts.len() && forall|j: int| 0 <= j < ticks.len()
+            ==> 1 <= #[trigger] ticks@[j] <= i32::MAX && ticks@[j] == save_delta(pts@, j, scale, factor, default, tail),
+{
+    let mut origin = pts[0];
+    let mut ticks = Vec::with_capacity(pts.len());
+    let mut i = 0usize;
+    while i < pts.len()
+        invariant
+            i <= pts.len(), ticks.len() == i,
+            tail > 0, default > 0, factor >= 1,
+            forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+                ==> (pts@[j] - pts@[j - 1]) * scale >= 1_000_000_000,
+            i < pts.len() ==> origin == run_origin(pts@, i as int) && origin <= pts@[i as int],
+            forall|j: int| 0 <= j < i ==> 1 <= #[trigger] ticks@[j] <= i32::MAX
+                && ticks@[j] == save_delta(pts@, j, scale, factor, default, tail),
+        decreases pts.len() - i,
+    {
+        let duration = if i + 1 == pts.len() {
+            widened_product(tail, u64::from(factor))
+        } else if pts[i + 1] <= pts[i] {
+            origin = pts[i + 1];
+            widened_product(default, u64::from(factor))
+        } else {
+            measured_delta(origin, pts[i], pts[i + 1], scale)
+        };
+        assert(duration == save_delta(pts@, i as int, scale, factor, default, tail));
+        if duration > 2_147_483_647 {
+            assert(save_delta(pts@, i as int, scale, factor, default, tail) > i32::MAX);
+            return Err("save sample duration exceeds signed stts limit");
+        }
+        ticks.push(u32::try_from(duration).unwrap_or(0));
+        i += 1;
+    }
+    Ok(ticks)
+}
+
+/// The public contract exposes every adjacent delta as a difference of rounded boundaries.
+pub proof fn example_save_cadence(p: &[i64], source: u32, default: u32, last: Option<u32>, r: Result<(u32, Vec<u32>), &'static str>)
+    requires call_ensures(quantize_save_pts, (p, source, default, last), r),
+    ensures r matches Ok((scale, ticks)) ==> forall|i: int| 0 <= i && i + 1 < p.len() && p@[i + 1] > p@[i]
+        ==> #[trigger] ticks@[i] == rounded(p@[i + 1] - run_origin(p@, i), scale) - rounded(p@[i] - run_origin(p@, i), scale),
+{}
+
+/// In any increasing run, the prefix sum telescopes to the rounded boundary, independently
+/// of the number of samples. The run may follow an earlier PTS discontinuity.
+pub proof fn lemma_save_prefix(p: Seq<i64>, ticks: Seq<u32>, scale: u32, factor: u32, default: u32, tail: u32, start: int, end: int)
+    requires
+        0 <= start <= end < p.len() == ticks.len(),
+        start == 0 || p[start] <= p[start - 1],
+        forall|j: int| start < j <= end ==> #[trigger] p[j] > p[j - 1],
+        forall|j: int| start <= j < end ==> #[trigger] ticks[j] == save_delta(p, j, scale, factor, default, tail),
+    ensures
+        run_origin(p, end) == p[start], p[end] >= p[start],
+        tick_sum(ticks.subrange(start, end)) == rounded(p[end] - p[start], scale),
+        -500_000_000 < 1_000_000_000 * tick_sum(ticks.subrange(start, end)) - (p[end] - p[start]) * scale <= 500_000_000,
+    decreases end - start,
+{
+    if start == end {
+        assert(rounded(0, scale) == 0);
+        assert(ticks.subrange(start, end) =~= Seq::<u32>::empty());
+    } else {
+        lemma_save_prefix(p, ticks, scale, factor, default, tail, start, end - 1);
+        assert(ticks.subrange(start, end).drop_last() =~= ticks.subrange(start, end - 1));
+        assert(ticks.subrange(start, end).last() == ticks[end - 1]);
+        assert(tick_sum(ticks.subrange(start, end)) == tick_sum(ticks.subrange(start, end - 1)) + ticks[end - 1]);
+        assert(ticks[end - 1] == rounded(p[end] - p[start], scale) - rounded(p[end - 1] - p[start], scale));
+
+    }
+    lemma_rounded_half_tick(p[end] - p[start], scale);
+}
+
 pub open spec fn tick_target(s: Seq<u64>, scale: u32) -> int {
     vstd::math::max(1, rounded(ns_sum(s), scale))
 }

@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "kernel": "shm",
+  "mutants": [
+    {
+      "id": "shm-exec-chroma",
+      "file": "shm.rs",
+      "find": "Format::Nv12 => h + (h + 1) / 2",
+      "replace": "Format::Nv12 => h + h / 2",
+      "why": "奇数高さの最終クロマ行を落とす。",
+      "witness": "buffer_bytes"
+    },
+    {
+      "id": "shm-exec-stride",
+      "file": "shm.rs",
+      "find": "Format::Packed3 => 3 * w,",
+      "replace": "Format::Packed3 => 2 * w,",
+      "why": "RGB の行幅不足を許す。",
+      "witness": "buffer_bytes"
+    },
+    {
+      "id": "shm-exec-slot-count",
+      "file": "shm.rs",
+      "find": "stride.checked_mul(3)?",
+      "replace": "stride.checked_mul(2)?",
+      "why": "最後のスロットを確保しない。",
+      "witness": "layout"
+    },
+    {
+      "id": "shm-contract-layout",
+      "file": "shm.rs",
+      "find": "&& total == 256 + 3 * stride,",
+      "replace": "&& total >= 256,",
+      "why": "総長とスロット幅の関係を失う。",
+      "witness": "lemma_layout_result"
+    },
+    {
+      "id": "shm-contract-buffer",
+      "file": "shm.rs",
+      "find": "r matches Some(n) ==> n == stride * row_count(format, height as int),",
+      "replace": "r matches Some(n) ==> n >= 0,",
+      "why": "成功時のバイト数を未知とする。",
+      "witness": "example_nv12_high_frame"
+    }
+  ]
+}

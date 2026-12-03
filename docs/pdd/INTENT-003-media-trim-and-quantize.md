@@ -1,9 +1,9 @@
 # INTENT-003: 実時間トリム・tick 量子化・オーバーレイ境界
 
 - 対象 / Target: `core/crates/arb-verified/src/timeline.rs`
-- 本番の呼び出し元: `core/crates/arb-media/src/timeline.rs`（再輸出と `f64` の描画座標）、`trim.rs`、`burn_in.rs`、`playback.rs`、`core/crates/arbd/src/trim_range.rs`・`media_engine.rs`・`inspect_export.rs`
+- 本番の呼び出し元: `core/crates/arb-media/src/timeline.rs`（再輸出と `f64` の描画座標）、`mp4.rs`（オリジナル保存の PTS）、`trim.rs`、`burn_in.rs`、`playback.rs`、`core/crates/arbd/src/trim_range.rs`・`media_engine.rs`・`inspect_export.rs`
 - 関連する要求 / Related requirements: [SPEC-02「時間と選別」](../specs/SPEC-02-time-selection-bundle.md)、[SPEC-03「メディア」](../specs/SPEC-03-protocol-media.md)、[状態の所有者と影響範囲](../specs/README.md)
-- ミュータント: [`mutants/timeline.json`](mutants/timeline.json)（99 体）
+- ミュータント: [`mutants/timeline.json`](mutants/timeline.json)（104 体）
 
 ## 1. 目的 / Purpose
 
@@ -38,6 +38,10 @@ Studio で選んだ半開区間 `[IN, OUT)` を、CLI・MCP と同じ映像サ�
 | Q2 | `R(s) = floor((s × timescale + 500,000,000) / 1,000,000,000)`、`T = max(1, R(総 ns))`。各累積境界は `R(累積 ns)` を「直前 + 1」以上、「T − 残り枚数」以下に収めた値。各 tick は 1 以上で、合計は厳密に T | `tick_boundary`、`tick_target`、`quantized` | 同上 |
 | Q3 | 総尺の誤差は半 tick 以内。丸めが 0 で 1 tick に引き上げた場合は 1 tick 未満。全サンプルが 1 tick 以上の長さなら、どの累積境界も半 tick 以内に収まり、借りも予約も起きない | `lemma_rounded_half_tick`、`lemma_quantize_drift_free`、`lemma_quantize_result` | 同上 |
 | Q4 | トリム後のトラックは、2 枚以上で `R(総 ns) < 枚数` のときだけ timescale を引き上げる。新しい値は `総 ns × scale ≥ 枚数 × 1,000,000,000` を満たす最小の値で、1 GHz 以下。それ以外は元の timescale を保つ | `quantize_trim_durations`、`trim_scale`、`lemma_raised_scale_suffices`、`lemma_trim_scale_bounded`、`lemma_trim_quantize_result` | 同上 |
+
+### オリジナル保存の PTS
+
+`arb-media/src/mp4.rs` は PTS 列を `quantize_save_pts` に渡す。各正の間隔が最低 1 tick を持つまで timescale を倍増し、重複・逆行の箇所で連続列の起点を更新する。既定尺と明示した末尾 hold は元時計の tick を同じ倍率で換算する。各差は 1〜2,147,483,647 tick に収め、収まらない場合は書き出しを拒否する。`lemma_save_prefix` は任意長の連続列で、どの境界まで足してもその時点の誤差が半 tick 以下であることを示す。変異は個別丸め・短い間隔の無視・末尾の取り違えと、公開契約・仕様の弱化を検査する。
 
 ### K25: オーバーレイ境界
 
@@ -77,7 +81,7 @@ Studio で選んだ半開区間 `[IN, OUT)` を、CLI・MCP と同じ映像サ�
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 
-99 体すべてが検証エラーで落ちます（`pdd-check.py --verify --mutations`）。各ミュータントは `witness` に、落ちるべき関数を 1 つ記録しています。
+従来の 99 体と保存 mux の 5 体が検証エラーで落ちます（`pdd-check.py --verify --mutations`）。各ミュータントは `witness` に、落ちるべき関数を 1 つ記録しています。
 
 | 群 | 体数 | 壊す箇所 | 落ちる場所 |
 | --- | --- | --- | --- |

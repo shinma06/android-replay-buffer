@@ -1161,6 +1161,22 @@
       "replace": "Some(c) => if segs > 20 { head } else { head.push(c) },",
       "why": "C-10。21 区間目以降の候補を取りこぼす。",
       "witness": "lemma_candidates_per_segment"
+    },
+    {
+      "id": "clock-exec-probe-order",
+      "file": "clock.rs",
+      "find": "    candidate.0 < current.0 || (candidate.0 == current.0 &&",
+      "replace": "    candidate.0 <= current.0 || (candidate.0 == current.0 &&",
+      "why": "不確かさの同点で入力順に戻す。",
+      "witness": "prefer_probe"
+    },
+    {
+      "id": "clock-contract-probe-order",
+      "file": "clock.rs",
+      "find": "ensures r == (candidate.0 < current.0",
+      "replace": "ensures r ==> (candidate.0 < current.0",
+      "why": "同時刻候補の選択を任意にする。",
+      "witness": "lemma_probe_tie"
     }
   ]
 }

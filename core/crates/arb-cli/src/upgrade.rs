@@ -163,6 +163,53 @@ mod tests {
         releaser.join().expect("join releaser");
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 96, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(8), ..Default::default()
+        })]
+        #[test]
+        fn historical_upgrade_semver_and_digest(
+            versions in proptest::array::uniform2((0..4u8,0..2u8,0..5u8,0..12u8,0..10u8)), digest in 0..4u8,
+        ) {
+            let describe = |(major, patch, stage, pre, build)| {
+                let suffix = match stage {
+                    0 => "-alpha".into(),
+                    1 => format!("-dev.{pre}"),
+                    2 => "-devfoo".into(),
+                    3 => format!("-rc.{pre}"),
+                    _ => String::new(),
+                };
+                let precedence = (
+                    major,
+                    patch,
+                    stage,
+                    if matches!(stage, 1 | 3) { pre } else { 0 },
+                );
+                (
+                    format!("{major}.0.{patch}{suffix}+{build}"),
+                    precedence,
+                    (major, patch, stage) == (2, 0, 1),
+                )
+            };
+            let (old, a, retired_old) = describe(versions[0]);
+            let (new, b, retired_new) = describe(versions[1]);
+            let id = match digest {
+                0 => Some(format!("{old}:sha256:ABCD")),
+                1 => Some(format!("{old}:sha256:ffff")),
+                2 => Some("legacy-size-mtime".into()),
+                _ => None,
+            };
+            let expected = digest != 0
+                && if retired_old != retired_new && a.0 > 0 && b.0 > 0 {
+                    retired_old
+                } else {
+                    b > a || (a == b && digest == 1)
+                };
+            proptest::prop_assert_eq!(should_replace(id.as_deref(), &old, "abcd", &new), expected);
+        }
+    }
+
     #[test]
     fn launcher_upgrade_uses_semver_precedence_and_binary_identity() {
         for (old, new, expected) in [

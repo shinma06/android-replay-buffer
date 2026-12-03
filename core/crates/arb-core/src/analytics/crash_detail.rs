@@ -796,6 +796,96 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 32, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(7), ..Default::default()
+        })]
+        #[test]
+        fn historical_deaths_require_matching_boot_pid_and_cause(
+            cases in proptest::collection::vec((0..4u8, proptest::bool::ANY, -1..=1i64), 1..=4)
+        ) {
+            let mut logs = Vec::new();
+            let mut expected = Vec::new();
+            for (i, (kind, other_boot, edge)) in cases.into_iter().enumerate() {
+                let pid = 40 + i32::try_from(i).unwrap();
+                let pkg = format!("com.example.app{pid}");
+                let start = u64::try_from(i).unwrap() * 10 + 1;
+                if kind == 0 {
+                    logs.push(row(
+                        start,
+                        "ActivityManager",
+                        Some(1000),
+                        900,
+                        99,
+                        &format!("Force stopping {pkg} appid=10123 user=0: from pid 4567"),
+                    ));
+                    logs.push(row(
+                        start + 1,
+                        "ActivityManager",
+                        Some(1000),
+                        900,
+                        100,
+                        &format!(
+                            "Killing {pid}:{pkg}/u0a123 (adj 0): stop {pkg} due to from pid 4567"
+                        ),
+                    ));
+                    expected.push((start, ProcessEventKind::ForceStop));
+                } else if kind == 1 {
+                    logs.push(row(
+                        start,
+                        "ActivityManager",
+                        Some(1000),
+                        900,
+                        100,
+                        &format!("Killing {pid}:{pkg}/u0a123 (adj 0): empty #17"),
+                    ));
+                    expected.push((start, ProcessEventKind::Killed));
+                } else if kind == 2 {
+                    logs.push(row(
+                        start,
+                        "am_anr",
+                        Some(1000),
+                        900,
+                        100,
+                        &format!("[0,{pid},{pkg},0,timeout]"),
+                    ));
+                    expected.push((start, ProcessEventKind::Anr));
+                }
+                let mut death = row(
+                    start + 2,
+                    "am_proc_died",
+                    Some(1000),
+                    900,
+                    5100,
+                    &format!("[0,{pid},{pkg}]"),
+                );
+                if let TimeAlignment::Anchored {
+                    boot_id,
+                    boottime_ns,
+                    ..
+                } = &mut death.alignment
+                {
+                    *boottime_ns += edge;
+                    if other_boot {
+                        *boot_id = "other".into();
+                        death.boot_id = Some("other".into());
+                    }
+                }
+                logs.push(death);
+                if kind >= 2 || other_boot || edge > 0 {
+                    expected.push((start + 2, ProcessEventKind::Died));
+                }
+            }
+            let mut actual: Vec<_> = extract_process_events(&logs, &[])
+                .into_iter()
+                .map(|e| (e.source_log_seq, e.kind))
+                .collect();
+            actual.sort();
+            proptest::prop_assert_eq!(actual, expected);
+        }
+    }
+
     #[test]
     fn force_stop_merges_its_kill_line_and_drops_the_death() {
         let logs = vec![

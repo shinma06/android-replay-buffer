@@ -3871,6 +3871,46 @@ pub proof fn example_logcat_jump_forward()
     assert(spans_jump(forward, jumps[0], 147, 350));
 }
 
+proof fn example_rollback_candidates(s: Seq<Triple>, jumps: Seq<usize>, cfg: ClockCfg,
+    first: Seq<Candidate>, both: Seq<Candidate>)
+    requires
+        s == seq![triple_at(100, 100, 1000), triple_at(200, 200, 1100), triple_at(300, 300, 1000), triple_at(400, 400, 1100)],
+        jumps == seq![1usize], cfg == example_cfg(),
+        first == seq![Candidate { boottime_ns: 150, half_width_ns: 0 }],
+        both == seq![Candidate { boottime_ns: 150, half_width_ns: 0 }, Candidate { boottime_ns: 350, half_width_ns: 0 }],
+    ensures
+        candidates_upto(s, jumps, cfg, 1050, None, 2) == both,
+        candidates_upto(s, jumps, cfg, 1050, Some(500i64), 2) == both,
+        candidates_upto(s, jumps, cfg, 1050, Some(320i64), 2) == both,
+        candidates_upto(s, jumps, cfg, 1050, Some(130i64), 2) == first,
+{
+    assert(jumps[0] == 1 && jumps.len() == 1);
+    assert(s[0] == triple_at(100, 100, 1000) && s[1] == triple_at(200, 200, 1100) && s[2]
+        == triple_at(300, 300, 1000) && s[3] == triple_at(400, 400, 1100));
+    reveal_with_fuel(first_wall_bracket, 3);
+    reveal_with_fuel(nearest_wall_index, 3);
+    reveal_with_fuel(candidates_upto, 3);
+    // Each segment explains the header 1050 by its own enclosing pair.
+    assert(segment_fix(s, 1050, 0, 2) == Some(WallFix { boottime_ns: 150, half_width_ns: 0, distance_ns: 50 }));
+    assert(segment_fix(s, 1050, 2, 4) == Some(WallFix { boottime_ns: 350, half_width_ns: 0, distance_ns: 50 }));
+    assert forall|read: Option<i64>|
+        read is None || read == Some(500i64) || read == Some(320i64) implies #[trigger] candidates_upto(
+        s,
+        jumps,
+        cfg,
+        1050,
+        read,
+        2,
+    ) =~= both by {
+        assert(segment_candidate(s, jumps, cfg, 1050, read, 0) == Some(both[0]));
+        assert(segment_candidate(s, jumps, cfg, 1050, read, 1) == Some(both[1]));
+    }
+    // The read ceiling of 130 + 100 drops the later candidate.
+    assert(segment_candidate(s, jumps, cfg, 1050, Some(130i64), 0) == Some(first[0]));
+    assert(segment_candidate(s, jumps, cfg, 1050, Some(130i64), 1) is None);
+    assert(candidates_upto(s, jumps, cfg, 1050, Some(130i64), 2) =~= first);
+}
+
 /// C-8, C-10 on concrete values with one wall rollback between triples 1 and 2. Both segments
 /// explain the header and only their hull remains, unless the read ceiling rules the later one
 /// out.
@@ -3930,33 +3970,17 @@ pub proof fn example_logcat_jump_rollback()
     assert(jumps[0] == 1 && jumps.len() == 1);
     assert(rollback[0] == triple_at(100, 100, 1000) && rollback[1] == triple_at(200, 200, 1100) && rollback[2]
         == triple_at(300, 300, 1000) && rollback[3] == triple_at(400, 400, 1100));
-    reveal_with_fuel(first_wall_bracket, 3);
-    reveal_with_fuel(nearest_wall_index, 3);
-    reveal_with_fuel(candidates_upto, 3);
-    reveal_with_fuel(lowest_until, 3);
-    reveal_with_fuel(highest, 3);
-    // Each segment explains the header 1050 by its own enclosing pair.
-    assert(segment_fix(rollback, 1050, 0, 2) == Some(WallFix { boottime_ns: 150, half_width_ns: 0, distance_ns: 50 }));
-    assert(segment_fix(rollback, 1050, 2, 4) == Some(WallFix { boottime_ns: 350, half_width_ns: 0, distance_ns: 50 }));
     let first = seq![Candidate { boottime_ns: 150, half_width_ns: 0 }];
     let both = seq![Candidate { boottime_ns: 150, half_width_ns: 0 }, Candidate { boottime_ns: 350, half_width_ns: 0 }];
+    assert(both.len() == 2 && first.len() == 1 && rollback.len() == 4);
     assert(both[0].boottime_ns == 150 && both[1].boottime_ns == 350);
-    assert forall|read: Option<i64>|
-        read is None || read == Some(500i64) || read == Some(320i64) implies #[trigger] candidates_upto(
-        rollback,
-        jumps,
-        cfg,
-        1050,
-        read,
-        2,
-    ) =~= both by {
-        assert(segment_candidate(rollback, jumps, cfg, 1050, read, 0) == Some(both[0]));
-        assert(segment_candidate(rollback, jumps, cfg, 1050, read, 1) == Some(both[1]));
-    }
-    // The read ceiling of 130 + 100 drops the later candidate.
-    assert(segment_candidate(rollback, jumps, cfg, 1050, Some(130i64), 0) == Some(first[0]));
-    assert(segment_candidate(rollback, jumps, cfg, 1050, Some(130i64), 1) is None);
-    assert(candidates_upto(rollback, jumps, cfg, 1050, Some(130i64), 2) =~= first);
+    assert(!read_in_any_jump(rollback, jumps, 130));
+    assert(!read_in_any_jump(rollback, jumps, 320));
+    assert(!read_in_any_jump(rollback, jumps, 500));
+    assert(!spans_any_jump(rollback, jumps, 150, 130));
+    example_rollback_candidates(rollback, jumps, cfg, first, both);
+    reveal_with_fuel(lowest_until, 3);
+    reveal_with_fuel(highest, 3);
     // A candidate that the read has passed, and the hull of both.
     assert(spans_jump(rollback, jumps[0], 150, 320));
     assert(lowest_until(both, 500, 2) == Some(150i64));
@@ -4014,6 +4038,21 @@ pub proof fn example_logcat_rollback_before_both()
     assert(candidates_upto(near, jumps, cfg, 1050, Some(147i64), 2) =~= close);
     assert(lowest_until(close, 147, 2) is None);
 }
+
+/// Prefer the tightest estimate, then the latest host sample, then the smallest offset.
+pub fn prefer_probe(candidate: (u64, i64, i64), current: (u64, i64, i64)) -> (r: bool)
+    ensures r == (candidate.0 < current.0 || (candidate.0 == current.0 &&
+        (candidate.1 > current.1 || (candidate.1 == current.1 && candidate.2 < current.2)))),
+{
+    candidate.0 < current.0 || (candidate.0 == current.0 &&
+        (candidate.1 > current.1 || (candidate.1 == current.1 && candidate.2 < current.2)))
+}
+
+/// Equal uncertainty and sample time select the lower offset independently of input order.
+pub proof fn lemma_probe_tie(u: u64, t: i64, a: i64, b: i64, preferred: bool)
+    requires call_ensures(prefer_probe, ((u, t, a), (u, t, b)), preferred),
+    ensures preferred == (a < b),
+{}
 
 } // verus!
 

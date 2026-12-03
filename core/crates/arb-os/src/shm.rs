@@ -93,23 +93,16 @@ impl PixelFormat {
     /// `stride` is narrower than a pixel row, or arithmetic overflows.
     #[must_use]
     pub fn required_buffer_bytes(self, width: u32, height: u32, stride: u32) -> Option<usize> {
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let min_row_bytes: u64 = match self {
-            Self::Bgra8 | Self::Rgba8 => u64::from(width).checked_mul(4)?,
-            Self::Rgb24 => u64::from(width).checked_mul(3)?,
-            Self::Nv12 => u64::from(width).next_multiple_of(2),
+        use arb_verified::shm::Format;
+        let format = match self {
+            Self::Bgra8 | Self::Rgba8 => Format::Packed4,
+            Self::Rgb24 => Format::Packed3,
+            Self::Nv12 => Format::Nv12,
         };
-        if u64::from(stride) < min_row_bytes {
-            return None;
-        }
-        let total_rows: u64 = match self {
-            Self::Bgra8 | Self::Rgba8 | Self::Rgb24 => u64::from(height),
-            Self::Nv12 => u64::from(height).checked_add(u64::from(height.div_ceil(2)))?,
-        };
-        let total_bytes = u64::from(stride).checked_mul(total_rows)?;
-        usize::try_from(total_bytes).ok()
+        usize::try_from(arb_verified::shm::buffer_bytes(
+            format, width, height, stride,
+        )?)
+        .ok()
     }
 }
 
@@ -236,6 +229,10 @@ struct RawSlotHeader {
 }
 
 const _: () = {
+    assert!(
+        HEADER_REGION_BYTES == 256 && SHM_SLOT_COUNT == 3 && CACHE_LINE_BYTES == 64,
+        "wire layout must match arb_verified::shm"
+    );
     assert!(
         size_of::<RawRingHeader>() == RING_HEADER_BYTES,
         "RawRingHeader must be exactly 64 bytes"
@@ -976,32 +973,12 @@ struct ShmLayout {
 
 /// Computes the ring layout for `slot_capacity` payload bytes per slot, or
 /// `None` when the capacity is zero or any size overflows `usize`.
-const fn compute_layout(slot_capacity: usize) -> Option<ShmLayout> {
-    if slot_capacity == 0 {
-        return None;
-    }
-    let Some(aligned_slot_stride) = align_up(slot_capacity, CACHE_LINE_BYTES) else {
-        return None;
-    };
-    let Some(slots) = aligned_slot_stride.checked_mul(SHM_SLOT_COUNT) else {
-        return None;
-    };
-    let Some(total_bytes) = slots.checked_add(HEADER_REGION_BYTES) else {
-        return None;
-    };
+fn compute_layout(slot_capacity: usize) -> Option<ShmLayout> {
+    let (stride, total) = arb_verified::shm::layout(u64::try_from(slot_capacity).ok()?)?;
     Some(ShmLayout {
-        aligned_slot_stride,
-        total_bytes,
+        aligned_slot_stride: usize::try_from(stride).ok()?,
+        total_bytes: usize::try_from(total).ok()?,
     })
-}
-
-const fn align_up(value: usize, align: usize) -> Option<usize> {
-    let rem = value % align;
-    if rem == 0 {
-        Some(value)
-    } else {
-        value.checked_add(align - rem)
-    }
 }
 
 struct TempFileGuard {
@@ -1478,7 +1455,7 @@ mod tests {
 
     impl SharedRingAlloc {
         fn new(slot_capacity: usize) -> Self {
-            let stride = super::align_up(slot_capacity, super::CACHE_LINE_BYTES).expect("stride");
+            let stride = slot_capacity.next_multiple_of(super::CACHE_LINE_BYTES);
             let total = super::HEADER_REGION_BYTES + super::SHM_SLOT_COUNT * stride;
             let layout = std::alloc::Layout::from_size_align(total, 64).expect("layout");
             // SAFETY: `layout` has non-zero size.
@@ -1902,7 +1879,7 @@ mod tests {
 mod kani_proofs {
     use super::{
         CACHE_LINE_BYTES, HEADER_REGION_BYTES, PixelFormat, RING_HEADER_BYTES, SHM_SLOT_COUNT,
-        SLOT_HEADER_BYTES, align_up, compute_layout,
+        SLOT_HEADER_BYTES, compute_layout,
     };
 
     fn any_format() -> PixelFormat {
@@ -1930,7 +1907,7 @@ mod kani_proofs {
 
     /// Full `u32` width/stride domain with heights up to 2^16 (every real frame, 8K
     /// included): proving two unbounded 64-bit multipliers equivalent is SAT-hard and did not
-    /// finish locally. Exactness for heights in (2^16, 2^31] is therefore not machine-checked;
+    /// finish locally. Verus checks exactness above that height;
     /// the `u64` overflow edge, reachable only above 2^31 rows, is pinned by
     /// `k8_required_buffer_bytes_rejects_u64_overflow`.
     #[kani::proof]
@@ -2006,13 +1983,10 @@ mod kani_proofs {
 
     #[kani::proof]
     fn k8_align_up_exact() {
-        let value: usize = kani::any();
-        let align = [1usize, 2, 8, CACHE_LINE_BYTES, 4096][usize::from(kani::any::<u8>() % 5)];
-        match align_up(value, align) {
-            Some(r) => {
-                assert!(r >= value && r % align == 0 && r - value < align);
-            }
-            None => assert!(value > usize::MAX - (align - 1)),
+        let value: u64 = kani::any();
+        match arb_verified::shm::aligned_stride(value) {
+            Some(r) => assert!(r >= value && r % 64 == 0 && r - value < 64),
+            None => assert!(value > u64::MAX - 63),
         }
     }
 
@@ -2023,7 +1997,8 @@ mod kani_proofs {
         let Some(l) = compute_layout(cap) else {
             assert!(
                 cap == 0
-                    || align_up(cap, CACHE_LINE_BYTES)
+                    || cap
+                        .checked_next_multiple_of(CACHE_LINE_BYTES)
                         .and_then(|s| s.checked_mul(SHM_SLOT_COUNT))
                         .and_then(|s| s.checked_add(HEADER_REGION_BYTES))
                         .is_none()

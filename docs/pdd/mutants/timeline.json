@@ -793,6 +793,46 @@
       "replace": "        scale = source;\n",
       "why": "計算した timescale を使わないと、粗い時計のまま量子化して失敗する。",
       "witness": "quantize_trim_durations"
+    },
+    {
+      "id": "timeline-save-independent-rounding",
+      "file": "timeline.rs",
+      "find": "rounded_ticks(b, scale) - rounded_ticks(a, scale)",
+      "replace": "rounded_ticks(b - a, scale)",
+      "why": "隣接差を個別に丸めると cadence の誤差が累積する。",
+      "witness": "measured_delta"
+    },
+    {
+      "id": "timeline-save-subtick-default",
+      "file": "timeline.rs",
+      "find": "if pts[i] > pts[i - 1] {\n            shortest",
+      "replace": "if false && pts[i] > pts[i - 1] {\n            shortest",
+      "why": "正の短い差を時計の引き上げから除外する。",
+      "witness": "shortest_positive_gap"
+    },
+    {
+      "id": "timeline-save-tail-default",
+      "file": "timeline.rs",
+      "find": "widened_product(tail, u64::from(factor))",
+      "replace": "widened_product(default, u64::from(factor))",
+      "why": "明示した最終 hold を既定尺に変える。",
+      "witness": "save_durations"
+    },
+    {
+      "id": "timeline-contract-save-prefix",
+      "file": "timeline.rs",
+      "find": "ticks@[j] == save_delta(pts@, j, scale, scale / source, default, save_tail(last, default))",
+      "replace": "ticks@[j] >= 1",
+      "why": "各境界と原本 PTS の対応を外す。",
+      "witness": "example_save_cadence"
+    },
+    {
+      "id": "timeline-spec-save-run",
+      "file": "timeline.rs",
+      "find": "rounded(p[i + 1] - origin, scale) - rounded(p[i] - origin, scale)",
+      "replace": "rounded(p[i + 1] - p[i], scale)",
+      "why": "各サンプルの丸めを仕様で許す。",
+      "witness": "lemma_save_prefix"
     }
   ]
 }

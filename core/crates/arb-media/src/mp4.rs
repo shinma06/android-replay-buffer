@@ -19,9 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::MediaError;
 use crate::output::{Publish, write_atomically};
 
-/// Nanoseconds per second used for tick-to-nanosecond conversion.
-pub(crate) const NANOS_PER_SEC: i128 = 1_000_000_000;
-
 /// Fixed byte length of the `VisualSampleEntry` header inside `avc1`/`avc3`.
 const VISUAL_SAMPLE_ENTRY_HEADER_LEN: usize = 78;
 
@@ -1721,7 +1718,8 @@ pub struct MuxReport {
 ///
 /// # Errors
 ///
-/// Returns [`MediaError::InvalidArgument`] if `packets` is empty or `timescale == 0`,
+/// Returns [`MediaError::InvalidArgument`] for an empty track, a zero timescale or default
+/// duration, or a sample duration exceeding the signed 32-bit player limit,
 /// [`MediaError::InvalidContainer`] if no SPS/PPS parameter sets appear in the stream, or
 /// [`MediaError::Io`] on write failure.
 pub fn mux_raw_h264_to_mp4(
@@ -1745,10 +1743,11 @@ pub fn mux_raw_h264_to_mp4(
 
 /// [`mux_raw_h264_to_mp4`] with an explicit display length for the **last** sample.
 ///
-/// `last_sample_ticks` (`Some`, non-zero) becomes the final `stts` delta, so a static screen
+/// `last_sample_ticks` (`Some`, non-zero) sets the hold in source-clock ticks, so a static screen
 /// held until the end of the saved coverage plays for its real duration (#564). `None` keeps
-/// the default frame duration. Every other sample still uses its PTS delta; the output keeps a
-/// single `avc1` entry and no `edts` / `elst`.
+/// the default frame duration. Increasing PTS use cumulative rounded boundaries. Duplicates and
+/// backwards steps use the default duration. The clock may increase to preserve short gaps.
+/// The track keeps a single `avc1` entry and has no `edts` / `elst`.
 ///
 /// # Errors
 ///
@@ -1779,13 +1778,22 @@ pub fn mux_raw_h264_to_mp4_with_last_duration(
         ));
     }
 
+    let pts: Vec<_> = packets.iter().map(|p| p.pts_ns).collect();
+    let (timescale, durations) = arb_verified::timeline::quantize_save_pts(
+        &pts,
+        timescale,
+        default_frame_duration_ticks,
+        last_sample_ticks,
+    )
+    .map_err(|why| MediaError::InvalidArgument(why.into()))?;
+
     let mut sps: Option<Vec<u8>> = None;
     let mut pps: Option<Vec<u8>> = None;
     let mut segments: Vec<MuxSegment> = Vec::new();
     let mut leading = Vec::new();
     let mut keyframe_count = 0u64;
 
-    for (idx, pkt) in packets.iter().enumerate() {
+    for (idx, (pkt, duration_ticks)) in packets.iter().zip(durations).enumerate() {
         let has_idr_nal = split_annexb_nals(&pkt.annex_b)
             .iter()
             .any(|nal| !nal.is_empty() && (nal[0] & 0x1F) == 5);
@@ -1826,23 +1834,6 @@ pub fn mux_raw_h264_to_mp4_with_last_duration(
                 "packet {idx} contained no VCL/slice NAL units"
             )));
         }
-
-        let duration_ticks = packets
-            .get(idx + 1)
-            .and_then(|next| {
-                let delta_ns = next.pts_ns.checked_sub(pkt.pts_ns)?;
-                if delta_ns <= 0 {
-                    return None;
-                }
-                let ticks = (i128::from(delta_ns) * i128::from(timescale) + NANOS_PER_SEC / 2)
-                    / NANOS_PER_SEC;
-                u32::try_from(ticks).ok().filter(|&t| t > 0)
-            })
-            .unwrap_or(default_frame_duration_ticks);
-        let duration_ticks = match last_sample_ticks {
-            Some(ticks) if idx + 1 == packets.len() => ticks,
-            _ => duration_ticks,
-        };
 
         segments
             .last_mut()

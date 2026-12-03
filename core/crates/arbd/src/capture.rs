@@ -508,8 +508,11 @@ impl CrashWindow {
             .unwrap_or(self.watermark)
     }
 
-    fn should_close(&self, now: Instant) -> bool {
-        self.pin_failed || self.watermark >= self.deadline() || now >= self.timeout
+    fn should_close(&self, now: Instant, event: DrainEvent) -> bool {
+        event == DrainEvent::Interrupted
+            || self.pin_failed
+            || self.watermark >= self.deadline()
+            || now >= self.timeout
     }
 }
 
@@ -1895,7 +1898,18 @@ impl CapturePipeline {
     pub(super) fn start_crash_window(
         &mut self,
         catalog: &Catalog,
+        pending: PendingSave,
+    ) -> Result<(), DaemonError> {
+        self.start_crash_window_with_clock(catalog, pending, || {
+            (Instant::now(), crate::time_util::current_unix_millis())
+        })
+    }
+
+    fn start_crash_window_with_clock(
+        &mut self,
+        catalog: &Catalog,
         mut pending: PendingSave,
+        admission_clock: impl FnOnce() -> (Instant, u64),
     ) -> Result<(), DaemonError> {
         catalog.create_pinned_job_with_trigger(
             pending.job_id(),
@@ -1905,8 +1919,7 @@ impl CapturePipeline {
             SaveTriggerKind::CrashAutoSave,
         )?;
         pending.guard.armed = false;
-        let now = Instant::now();
-        let now_ms = crate::time_util::current_unix_millis();
+        let (now, now_ms) = admission_clock();
         let post_ms = pending.params.post_roll_ms;
         self.crash_windows.push(CrashWindow {
             timeout: now + Duration::from_millis(post_ms + pending.params.policy.drain_timeout_ms),
@@ -1942,25 +1955,31 @@ impl CapturePipeline {
         let Some(state) = self.crash_daemon.upgrade() else {
             return;
         };
-        let stop = event == DrainEvent::Interrupted
-            || !self.is_active()
-            || !self.is_connected()
-            || state.is_shutting_down();
+        let event = if !self.is_active() || !self.is_connected() || state.is_shutting_down() {
+            DrainEvent::Interrupted
+        } else {
+            event
+        };
         let now = Instant::now();
-        if !stop && !self.crash_windows.iter().any(|w| w.should_close(now)) {
+        if !self
+            .crash_windows
+            .iter()
+            .any(|w| w.should_close(now, event))
+        {
             return;
         }
         // Flush while all subscribing windows still own their pins, including the last partial batch.
         let _ = self.flush_pending_chunk();
         let mut i = 0;
         while i < self.crash_windows.len() {
-            if !stop && !self.crash_windows[i].should_close(now) {
+            if !self.crash_windows[i].should_close(now, event) {
                 i += 1;
                 continue;
             }
             let mut w = self.crash_windows.remove(i);
             let deadline = w.deadline();
-            let reached = !w.pin_failed && !stop && w.watermark >= deadline;
+            let reached =
+                !w.pin_failed && event != DrainEvent::Interrupted && w.watermark >= deadline;
             let end = w.protected_end.min(deadline);
             if let WindowSpec::RealElapsed {
                 end_boottime_ns,
@@ -6112,6 +6131,62 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 16, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(1), ..Default::default()
+        })]
+        #[test]
+        fn historical_post_roll_starts_after_durable_admission(
+            latency in 0..5000u64, extra in 1..5000u64, post in 1..1000u64,
+            drain in 0..1000u64, disconnect in 0..3000u64,
+        ) {
+            use std::time::{Duration, Instant};
+            let detected = Instant::now();
+            for wait in [latency, latency + extra] {
+                let tmp = TempDir::new().unwrap();
+                let mut cap = open_test_pipeline(&tmp);
+                cap.begin_session("A");
+                cap.ingest_event(heartbeat_at(1_000_000)).unwrap();
+                let catalog =
+                    arb_storage::catalog::Catalog::open(tmp.path().join("cat"), tmp.path())
+                        .unwrap();
+                let mut pending = cap
+                    .phase1_pin(10, tmp.path(), SelectionPolicy::default())
+                    .unwrap();
+                pending.params.post_roll_ms = post;
+                pending.params.policy.drain_timeout_ms = drain;
+                pending.params.post_roll_deadline_boottime_ns = Some(i64::MAX);
+                let job = pending.job_id().to_owned();
+                let admitted = detected + Duration::from_millis(wait);
+                cap.start_crash_window_with_clock(&catalog, pending, || {
+                    assert!(catalog.save_job(&job).unwrap().is_some());
+                    (admitted, wait)
+                })
+                .unwrap();
+                let window = &cap.crash_windows[0];
+                let expiry = post + drain;
+                for elapsed in [
+                    0,
+                    expiry - 1,
+                    expiry,
+                    disconnect,
+                    disconnect.saturating_sub(1),
+                ] {
+                    let now = admitted + Duration::from_millis(elapsed);
+                    proptest::prop_assert_eq!(
+                        window.should_close(now, if elapsed >= disconnect { super::DrainEvent::Interrupted } else { super::DrainEvent::Progress }),
+                        elapsed >= expiry.min(disconnect)
+                    );
+                }
+                proptest::prop_assert_eq!(
+                    window.timeout.duration_since(admitted),
+                    Duration::from_millis(expiry)
+                );
+            }
+        }
+    }
+
     #[test]
     fn p1_new_boot_can_save_at_sixty_seconds() {
         let tmp = TempDir::new().unwrap();
@@ -7676,6 +7751,78 @@ mod tests {
             ev_value,
             device_path: "/dev/input/event2".to_owned(),
             raw_line: String::new(),
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 32, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(3), ..Default::default()
+        })]
+        #[test]
+        fn historical_slots_emit_independent_updates(
+            slots in 1..=5usize,
+            events in proptest::collection::vec(proptest::array::uniform5((0..4u8, 0..1080i32, 0..2400i32, 0..255u8)), 3..16)
+        ) {
+            use super::{
+                ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS,
+                EV_SYN, SYN_REPORT,
+            };
+            let mut forward = super::TouchNormalizer::default();
+            let mut backward = super::TouchNormalizer::default();
+            let mut active = vec![None; slots];
+            for batch in events {
+                let mut updates = Vec::new();
+                let mut expected = Vec::new();
+                for (i, &(command, x, y, rank)) in batch.iter().take(slots).enumerate() {
+                    let slot = i32::try_from(i).unwrap();
+                    let mut fields = vec![(ABS_MT_SLOT, slot)];
+                    let (action, position) = match (active[i], command) {
+                        (_, 0) => continue,
+                        (Some(old), 1) => {
+                            fields.push((ABS_MT_TRACKING_ID, -1));
+                            active[i] = None;
+                            (TouchAction::Up, old)
+                        }
+                        (old, _) => {
+                            if old.is_none() {
+                                fields.push((ABS_MT_TRACKING_ID, slot + 10));
+                            }
+                            fields.extend([(ABS_MT_POSITION_X, x), (ABS_MT_POSITION_Y, y)]);
+                            active[i] = Some((x, y));
+                            (
+                                if old.is_some() {
+                                    TouchAction::Move
+                                } else {
+                                    TouchAction::Down
+                                },
+                                (x, y),
+                            )
+                        }
+                    };
+                    expected.push((slot, action, position));
+                    updates.push((rank, fields));
+                }
+                updates.sort_by_key(|u| u.0);
+                for normalizer in [&mut forward, &mut backward] {
+                    for (_, fields) in &updates {
+                        for &(code, value) in fields {
+                            proptest::prop_assert!(
+                                normalizer
+                                    .ingest(&raw_evdev(EV_ABS, code, value, 10), None)
+                                    .is_empty()
+                            );
+                        }
+                    }
+                    let observed: Vec<_> = normalizer
+                        .ingest(&raw_evdev(EV_SYN, SYN_REPORT, 0, 10), None)
+                        .into_iter()
+                        .map(|e| (e.pointer_id, e.action, (e.x, e.y)))
+                        .collect();
+                    proptest::prop_assert_eq!(&observed, &expected);
+                    updates.reverse();
+                }
+            }
         }
     }
 
