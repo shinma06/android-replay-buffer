@@ -535,7 +535,7 @@ pub struct RingStoreStats {
     /// Pinned duration in nanoseconds, saturated to the range of a chunk duration.
     pub pinned_duration_ns: u64,
     /// Unpinned duration in nanoseconds, saturated after subtracting the pinned ledger.
-    unpinned_duration_ns: u64,
+    pub unpinned_duration_ns: u64,
     /// Whole seconds held by pinned chunks, converted directly from the full-width ledger.
     pub pinned_secs: u64,
     /// Whole seconds held by unpinned chunks, converted directly from the full-width ledger.
