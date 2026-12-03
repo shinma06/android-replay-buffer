@@ -132,6 +132,53 @@ class ArbViewModelsTest {
     }
 
     @Test
+    fun ringPinPressureBannerAppearsOnlyWhilePinsFillTheRetentionWindow() {
+        val calm = SystemStatusResponse(
+            pid = 100L,
+            uptimeMs = 5_000L,
+            capture = CaptureStatusView(
+                active = true,
+                connected = true,
+                serial = "emulator-5554",
+                storagePressureStopped = false,
+                videoFrames = 30L,
+                audioFrames = 0L,
+                logRecords = 10L,
+                tapRecords = 0L,
+                discontinuities = 0L,
+                staticHoldEvents = 0L,
+            ),
+            ringChunkCount = 3L,
+            ringTotalBytes = 1024L,
+            ringPinnedChunkCount = 2L,
+            activeViewports = 0L,
+            activeSaveJobs = 0L,
+            recovery = RecoverySummaryView(),
+            failedSaveJobs = 1L,
+            ringPinnedSecs = 4L,
+            ringUnpinnedSecs = 6L,
+            ringPinPressure = false,
+        )
+        val calmState = CaptureBarReducer.fromStatus(CaptureBarState(), calm)
+        assertTrue(calmState.banners.none { it.kind == CaptureBannerKind.RING_PIN_PRESSURE })
+
+        val pressured = calm.copy(ringPinnedSecs = 12L, ringUnpinnedSecs = 1L, ringPinPressure = true)
+        val banner = CaptureBarReducer.fromStatus(CaptureBarState(), pressured).banners
+            .single { it.kind == CaptureBannerKind.RING_PIN_PRESSURE }
+        assertTrue(banner.title.contains("ピン留め 12 秒"), banner.title)
+        assertTrue(banner.detail.contains("約 1 秒"), banner.detail)
+        assertTrue(banner.detail.contains("再試行または破棄"), banner.detail)
+        assertTrue(banner.detail.contains("完了を待って"), banner.detail)
+
+        // Pins released: the next status clears the banner.
+        val released = CaptureBarReducer.fromStatus(
+            CaptureBarState(),
+            pressured.copy(ringPinnedChunkCount = 0L, ringPinnedSecs = 0L, ringUnpinnedSecs = 13L, ringPinPressure = false),
+        )
+        assertTrue(released.banners.none { it.kind == CaptureBannerKind.RING_PIN_PRESSURE })
+    }
+
+    @Test
     fun storagePressureStopBannerIsStrictlyDistinctFromConnectionLost() {
         val pressureStatus = SystemStatusResponse(
             pid = 100L,

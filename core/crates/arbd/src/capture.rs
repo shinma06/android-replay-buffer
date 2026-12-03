@@ -285,6 +285,17 @@ fn decode_ring_chunk(bytes: &[u8]) -> Result<Vec<CaptureEvent>, DaemonError> {
     Ok(events)
 }
 
+/// Pinned-duration view of the Zone-1 ring for `system.status` (observability only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RingPinTelemetry {
+    /// Whole seconds of media held by pinned chunks.
+    pub pinned_secs: u64,
+    /// Whole seconds of media held by unpinned chunks.
+    pub unpinned_secs: u64,
+    /// Pins fill the ring time budget, so new unpinned history cannot accumulate.
+    pub pressure: bool,
+}
+
 /// Notification emitted by [`CapturePipeline::ingest_event`] when a live fatal `am_crash` arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashAutoSaveNotice {
@@ -1290,6 +1301,24 @@ impl CapturePipeline {
         Ok(self.ring.usage_counts()?)
     }
 
+    /// Returns the pinned and unpinned ring durations in whole seconds and whether pins
+    /// fill the ring time budget, so newly closed unpinned chunks are evicted at once
+    /// ([`arb_storage::ring::RingStoreStats::pin_duration_pressure`]). Seconds use the same floor as
+    /// [`Self::buffered_secs`] but are not capped, so an overrun stays visible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError::Storage`] if pin journals cannot be read.
+    pub fn ring_pin_telemetry(&self) -> Result<RingPinTelemetry, DaemonError> {
+        const NS_PER_SEC: u64 = 1_000_000_000;
+        let stats = self.ring.stats()?;
+        Ok(RingPinTelemetry {
+            pinned_secs: stats.pinned_duration_ns / NS_PER_SEC,
+            unpinned_secs: stats.unpinned_duration_ns() / NS_PER_SEC,
+            pressure: stats.pin_duration_pressure(self.ring.policy().max_ring_duration_ns),
+        })
+    }
+
     /// Computes the honest elapsed duration currently retained in the Zone-1 ring buffer (in
     /// whole seconds), scoped to the current serial and device boot and bounded by
     /// the configured ring duration cap.
@@ -1331,6 +1360,12 @@ impl CapturePipeline {
     #[must_use]
     pub const fn ring_store(&self) -> &RingStore<SharedDiskSpaceProvider> {
         &self.ring
+    }
+
+    /// Test-only mutable access to the Zone-1 ring for daemon-level scenarios.
+    #[cfg(test)]
+    pub(crate) const fn ring_store_mut(&mut self) -> &mut RingStore<SharedDiskSpaceProvider> {
+        &mut self.ring
     }
 
     /// Returns the most recent discontinuities recorded in the live capture session

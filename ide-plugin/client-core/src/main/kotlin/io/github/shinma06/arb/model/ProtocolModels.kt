@@ -205,6 +205,15 @@ data class SystemStatusResponse(
     val serialMismatch: Boolean = false,
     val failedSaveJobs: Long = 0,
     val oldestFailedJobId: String? = null,
+    /** Whole seconds of ring media held by save pins. Older `arbd` builds omit it (`0`). */
+    val ringPinnedSecs: Long = 0,
+    /** Whole seconds of ring media not held by any pin. Older `arbd` builds omit it (`0`). */
+    val ringUnpinnedSecs: Long = 0,
+    /**
+     * Save pins fill the ring time window, so newly recorded unpinned history is evicted at the
+     * next write. Older `arbd` builds omit it, which reads as `false`.
+     */
+    val ringPinPressure: Boolean = false,
 )
 
 data class ShutdownResponse(

@@ -54,6 +54,7 @@ enum class CaptureBannerKind {
     STREAM_GAP,
     STATIC_HOLD,
     CONFIG_WARNING,
+    RING_PIN_PRESSURE,
 }
 
 data class CaptureBanner(
@@ -210,6 +211,17 @@ object CaptureBarReducer {
                         kind = CaptureBannerKind.STATIC_HOLD,
                         title = "STATIC_HOLD: 静止画面を継続検出中（${status.capture.staticHoldEvents} 回）",
                         detail = "端末ビーコンは正常応答しており、切断ではなく画面変化なしの静止状態です。",
+                    ),
+                )
+            }
+            if (status.ringPinPressure) {
+                add(
+                    CaptureBanner(
+                        kind = CaptureBannerKind.RING_PIN_PRESSURE,
+                        title = "保存のピン留めが録画の保持時間を占有しています（ピン留め ${status.ringPinnedSecs} 秒）",
+                        detail = "保存中または保存に失敗したジョブが保護するチャンクが保持時間の上限に達しているため、" +
+                            "新しい録画は直近の約 ${status.ringUnpinnedSecs} 秒しか残りません。" +
+                            "失敗した保存ジョブを再試行または破棄するか、保存中のジョブの完了を待ってください。",
                     ),
                 )
             }

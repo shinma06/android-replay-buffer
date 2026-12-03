@@ -530,10 +530,35 @@ pub struct RingStoreStats {
     pub pinned_chunk_count: usize,
     /// Aggregate payload bytes held by pinned tracked chunks.
     pub pinned_bytes: u64,
+    /// Aggregate media duration in nanoseconds held by pinned tracked chunks.
+    pub pinned_duration_ns: u64,
     /// Creation timestamp (`PcContinuousMono` ns) of the oldest tracked chunk, if any.
     pub oldest_created_cont_ns: Option<i64>,
     /// Creation timestamp (`PcContinuousMono` ns) of the newest tracked chunk, if any.
     pub newest_created_cont_ns: Option<i64>,
+}
+
+impl RingStoreStats {
+    /// Media duration held by tracked chunks that no save job pins.
+    #[must_use]
+    pub const fn unpinned_duration_ns(&self) -> u64 {
+        self.total_duration_ns
+            .saturating_sub(self.pinned_duration_ns)
+    }
+
+    /// Whether pins alone fill the ring time budget `max_duration_ns` (INTENT-001 `D`).
+    ///
+    /// Observability only; eviction is unchanged. INTENT-001 evicts closed unpinned chunks
+    /// while the retained duration exceeds `D`, before each write. With `pinned >= D`, every
+    /// earlier unpinned chunk of positive duration is evicted by the next write, so only the
+    /// newest unpinned chunk survives. At `pinned == D` the outcome is the same as above it,
+    /// hence `>=`. `D == 0` means no time budget and never reports pressure.
+    #[must_use]
+    pub const fn pin_duration_pressure(&self, max_duration_ns: u64) -> bool {
+        self.pinned_chunk_count > 0
+            && max_duration_ns > 0
+            && self.pinned_duration_ns >= max_duration_ns
+    }
 }
 
 /// Cumulative algorithmic work counters exposed by [`RingStore`] for scale verification.
@@ -714,34 +739,34 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         ))
     }
 
-    /// Returns O(1) incremental ring usage and retention span statistics without cloning
-    /// descriptors or rescanning the pin journal directory.
+    /// Returns ring usage and retention span statistics without cloning descriptors or
+    /// rescanning the pin journal directory. Totals are O(1); the pinned figures are an exact
+    /// sum over the current pin set, so they cost O(pinned chunks), never O(all chunks).
     ///
     /// # Errors
     ///
     /// Returns [`StorageError`] if pin journal synchronization fails.
     pub fn stats(&self) -> Result<RingStoreStats, StorageError> {
-        let (pinned_chunk_count, pinned_bytes) = if let Some((_, latest_pinned)) = self
+        let latest = self
             .pin_journal
-            .sync_if_generation_changed(self.synced_pin_generation)?
-        {
-            let snapshot = latest_pinned
-                .iter()
-                .filter_map(|id| self.chunks.get(id))
-                .fold(Totals::empty(), |t, desc| {
-                    ring::ledger_insert(t, desc.budget_meta(true))
-                });
-            (snapshot.pinned_count, snapshot.pinned_bytes)
-        } else {
-            (self.totals.pinned_count, self.totals.pinned_bytes)
-        };
+            .sync_if_generation_changed(self.synced_pin_generation)?;
+        let pin_set = latest.as_ref().map_or(&self.pinned_chunks, |(_, ids)| ids);
+        // The kernel ledger summed over pinned descriptors only: its `duration_ns` is the
+        // pinned duration, and its pinned count and bytes equal the live ledger's.
+        let pinned = pin_set
+            .iter()
+            .filter_map(|id| self.chunks.get(id))
+            .fold(Totals::empty(), |t, desc| {
+                ring::ledger_insert(t, desc.budget_meta(true))
+            });
 
         Ok(RingStoreStats {
             chunk_count: self.chunks.len(),
             total_bytes: u64::try_from(self.totals.bytes).unwrap_or(u64::MAX),
             total_duration_ns: u64::try_from(self.totals.duration_ns).unwrap_or(u64::MAX),
-            pinned_chunk_count,
-            pinned_bytes: u64::try_from(pinned_bytes).unwrap_or(u64::MAX),
+            pinned_chunk_count: pinned.pinned_count,
+            pinned_bytes: u64::try_from(pinned.pinned_bytes).unwrap_or(u64::MAX),
+            pinned_duration_ns: u64::try_from(pinned.duration_ns).unwrap_or(u64::MAX),
             oldest_created_cont_ns: self.ordered_chunks.first().map(|(ts, _)| *ts),
             newest_created_cont_ns: self.ordered_chunks.last().map(|(ts, _)| *ts),
         })
@@ -1405,6 +1430,137 @@ mod tests {
                 total_bytes: self.total,
             })
         }
+    }
+
+    const SEC: u64 = 1_000_000_000;
+
+    fn pressure_ring(tmp: &TempDir, max_secs: u64) -> RingStore<MockDiskProvider> {
+        let policy = RingBudgetPolicy {
+            max_ring_bytes: 1_000_000,
+            max_ring_duration_ns: max_secs * SEC,
+            min_free_disk_bytes: 1_000,
+        };
+        let disk = MockDiskProvider::new(100_000_000, 200_000_000);
+        RingStore::open_with_disk_provider(tmp.path(), policy, disk)
+            .expect("ring store open must succeed")
+    }
+
+    fn write_secs(ring: &mut RingStore<MockDiskProvider>, id: &str, at_secs: u64, secs: u64) {
+        let at = i64::try_from(at_secs * SEC).expect("timestamp fits i64");
+        ring.write_closed_chunk(id, RingChunkKind::Video, at, secs * SEC, &[7u8; 16])
+            .expect("write must succeed");
+    }
+
+    fn unpinned_ids(ring: &RingStore<MockDiskProvider>) -> Vec<String> {
+        let pinned = ring.pinned_chunk_ids().expect("pins readable");
+        ring.chunks()
+            .into_iter()
+            .map(|d| d.chunk_id)
+            .filter(|id| !pinned.contains(id))
+            .collect()
+    }
+
+    /// Hunter 1: D = 10 s with two 6 s pinned chunks (12 s) leaves at most the newest 1 s
+    /// unpinned chunk after every write; the ring must report it until the pins are released.
+    #[test]
+    fn pinned_duration_over_time_budget_reports_pin_pressure_until_unpinned() {
+        let tmp = TempDir::new().expect("temp dir must be created");
+        let mut ring = pressure_ring(&tmp, 10);
+        write_secs(&mut ring, "p1", 0, 6);
+        write_secs(&mut ring, "p2", 6, 6);
+        ring.pin_chunks(
+            "job-failed",
+            tmp.path().join("dest"),
+            vec!["p1".to_owned(), "p2".to_owned()],
+            "2026-12-04T00:00:00Z",
+        )
+        .expect("pin must succeed");
+
+        for step in 0..5u64 {
+            write_secs(&mut ring, &format!("u{step}"), 12 + step, 1);
+            assert_eq!(
+                unpinned_ids(&ring),
+                vec![format!("u{step}")],
+                "only the newest unpinned chunk survives while pins exceed D"
+            );
+            let st = ring.stats().expect("stats");
+            assert_eq!(st.pinned_duration_ns, 12 * SEC, "pinned duration is exact");
+            assert_eq!(
+                st.unpinned_duration_ns(),
+                SEC,
+                "one 1 s unpinned chunk remains"
+            );
+            assert!(
+                st.pin_duration_pressure(10 * SEC),
+                "12 s pinned > 10 s budget"
+            );
+        }
+
+        assert!(
+            ring.unpin_job("job-failed").expect("unpin"),
+            "journal removed"
+        );
+        let st = ring.stats().expect("stats after unpin");
+        assert_eq!(st.pinned_duration_ns, 0, "no pins remain");
+        assert_eq!(
+            st.unpinned_duration_ns(),
+            13 * SEC,
+            "former pins count as unpinned"
+        );
+        assert!(
+            !st.pin_duration_pressure(10 * SEC),
+            "pressure clears with the pins"
+        );
+    }
+
+    /// Threshold proof for `>=`: at pinned == D the next write still evicts every earlier
+    /// unpinned chunk, while 1 s below D one earlier unpinned second is retained.
+    #[test]
+    fn pin_pressure_threshold_matches_eviction_at_pinned_equal_to_budget() {
+        for (pinned_secs, survivors, pressure) in [(10u64, 1usize, true), (9, 2, false)] {
+            let tmp = TempDir::new().expect("temp dir must be created");
+            let mut ring = pressure_ring(&tmp, 10);
+            write_secs(&mut ring, "p", 0, pinned_secs);
+            ring.pin_chunks(
+                "job",
+                tmp.path().join("dest"),
+                vec!["p".to_owned()],
+                "2026-12-04T00:00:00Z",
+            )
+            .expect("pin must succeed");
+            for step in 0..4u64 {
+                write_secs(&mut ring, &format!("u{step}"), pinned_secs + step, 1);
+            }
+            assert_eq!(
+                unpinned_ids(&ring).len(),
+                survivors,
+                "pinned {pinned_secs} s of D = 10 s keeps {survivors} unpinned chunk(s)"
+            );
+            let st = ring.stats().expect("stats");
+            assert_eq!(st.pinned_duration_ns, pinned_secs * SEC, "pinned duration");
+            assert_eq!(
+                st.pin_duration_pressure(10 * SEC),
+                pressure,
+                "threshold at D"
+            );
+        }
+    }
+
+    #[test]
+    fn pin_pressure_needs_a_positive_time_budget_and_a_pin() {
+        let none = super::RingStoreStats {
+            total_duration_ns: 50 * SEC,
+            ..super::RingStoreStats::default()
+        };
+        assert!(!none.pin_duration_pressure(10 * SEC), "no pinned chunk");
+        let pinned = super::RingStoreStats {
+            pinned_chunk_count: 1,
+            pinned_duration_ns: 50 * SEC,
+            total_duration_ns: 50 * SEC,
+            ..super::RingStoreStats::default()
+        };
+        assert!(!pinned.pin_duration_pressure(0), "D = 0 has no time budget");
+        assert!(pinned.pin_duration_pressure(50 * SEC), "pinned == D");
     }
 
     #[test]

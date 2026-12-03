@@ -686,6 +686,7 @@ impl DaemonState {
             ring_bytes,
             ring_pinned,
             buffered_secs,
+            ring_pins,
             post_roll_until_utc,
             clock,
         ) = {
@@ -701,6 +702,7 @@ impl DaemonState {
                 bytes,
                 pinned,
                 cap.buffered_secs(),
+                cap.ring_pin_telemetry()?,
                 cap.post_roll_until_utc(),
                 cap.device_clock_offset(),
             )
@@ -732,6 +734,9 @@ impl DaemonState {
             ring_total_bytes: ring_bytes,
             ring_pinned_chunk_count: ring_pinned,
             buffered_secs,
+            ring_pinned_secs: ring_pins.pinned_secs,
+            ring_unpinned_secs: ring_pins.unpinned_secs,
+            ring_pin_pressure: ring_pins.pressure,
             active_viewports,
             active_save_jobs: jobs.active,
             failed_save_jobs: jobs.failed,
@@ -3579,6 +3584,86 @@ mod supervisor_hardening_tests {
         state.crash_jobs.store(0, Ordering::Release);
         assert_eq!(handover(), true);
         assert!(state.dispatch("save.trigger", json!({})).is_err());
+        server.shutdown();
+    }
+
+    /// Hunter 1 through `system.status`: D = 10 s, two 6 s pinned chunks, then 1 s writes.
+    #[test]
+    fn system_status_reports_ring_pin_pressure_until_pins_release() {
+        use arb_storage::ring::RingChunkKind;
+        const SEC: u64 = 1_000_000_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let free = Arc::new(AtomicU64::new(100 * 1024 * 1024 * 1024));
+        let server = DaemonServer::start(
+            DaemonConfig::new(test_paths(&tmp))
+                .with_ring_policy(RingBudgetPolicy {
+                    max_ring_bytes: 1024 * 1024,
+                    max_ring_duration_ns: 10 * SEC,
+                    min_free_disk_bytes: 1024,
+                })
+                .with_disk_provider(SharedDiskSpaceProvider::new(Arc::new(ConfigurableDisk(
+                    Arc::clone(&free),
+                )))),
+        )
+        .unwrap();
+        let status = || server.state.dispatch("system.status", json!({})).unwrap();
+        let fresh = status();
+        assert_eq!(
+            fresh["ring_pin_pressure"], false,
+            "empty ring has no pressure"
+        );
+        assert_eq!(fresh["ring_pinned_secs"], 0);
+        assert_eq!(fresh["ring_unpinned_secs"], 0);
+
+        let write = |id: &str, at_secs: u64, secs: u64| {
+            let mut cap = server.state.lock_capture().unwrap();
+            let at = i64::try_from(at_secs * SEC).unwrap();
+            cap.ring_store_mut()
+                .write_closed_chunk(id, RingChunkKind::Video, at, secs * SEC, &[1u8; 8])
+                .unwrap();
+        };
+        write("p1", 0, 6);
+        write("p2", 6, 6);
+        server
+            .state
+            .lock_capture()
+            .unwrap()
+            .ring_store()
+            .pin_chunks(
+                "job-failed",
+                tmp.path().join("dest"),
+                vec!["p1".to_owned(), "p2".to_owned()],
+                "2026-12-04T00:00:00Z",
+            )
+            .unwrap();
+        for step in 0..3 {
+            write(&format!("u{step}"), 12 + step, 1);
+            let st = status();
+            assert_eq!(st["ring_pin_pressure"], true, "12 s pinned > D = 10 s");
+            assert_eq!(st["ring_pinned_secs"], 12);
+            assert_eq!(
+                st["ring_unpinned_secs"], 1,
+                "only the newest 1 s chunk survives"
+            );
+            assert_eq!(st["ring_pinned_chunk_count"], 2);
+        }
+
+        assert!(
+            server
+                .state
+                .lock_capture()
+                .unwrap()
+                .ring_store()
+                .unpin_job("job-failed")
+                .unwrap()
+        );
+        let released = status();
+        assert_eq!(
+            released["ring_pin_pressure"], false,
+            "pressure clears with the pins"
+        );
+        assert_eq!(released["ring_pinned_secs"], 0);
+        assert_eq!(released["ring_unpinned_secs"], 13);
         server.shutdown();
     }
 
