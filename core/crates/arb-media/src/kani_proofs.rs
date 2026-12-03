@@ -9,7 +9,8 @@
 //! `std::fmt::format` (run with `-Z stubbing`). Only the message text is replaced: every
 //! `Err`/`Ok` decision and every bound check still runs on production code.
 //!
-//! The pure integer projections also have unbounded proofs in arb-verified.
+//! K19 exercises the public collector and callback traversal over 1–17 frames. The contact
+//! kernel in `arb-verified` proves the selection for arbitrary lengths and budgets.
 
 use std::convert::Infallible;
 

@@ -22,6 +22,7 @@ on:
       - 'core/crates/arb-media/src/timeline.rs'
       - 'core/crates/arb-media/src/playback.rs'
       - 'core/crates/arb-media/src/jpeg.rs'
+      - 'core/crates/arb-media/src/contact_sheet.rs'
       - 'core/crates/arb-adb/src/wire.rs'
       - 'core/crates/arbd/src/touch_calibration.rs'
       - 'core/crates/arb-core/src/**'
@@ -64,36 +65,7 @@ jobs:
           cargo kani setup
       - name: cargo kani (${{ matrix.crate }})
         working-directory: core
-        # `-Z stubbing`: parser harnesses replace `format!` rendering and `f64::hypot` (see
-        # the `kani_proofs` module docs). Harnesses gated behind `kani-extended` are skipped.
         run: ./scripts/pdd-kani.sh ${{ matrix.crate }}
-
-  # Harnesses that did not verify within five minutes locally (docs/proofs/tcb-axioms.md §3.2).
-  # Informational only: a timeout here is recorded, never a failed workflow. K2/K4 left this set
-  # for Verus (arb-verified); the rest move to Verus until this job is removed (§2.6).
-  kani-extended:
-    if: github.event_name != 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        crate: [arb-core, arb-media, arbd]
-    name: kani-extended (${{ matrix.crate }})
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install NASM (OpenH264 build)
-        run: sudo apt-get update && sudo apt-get install -y nasm
-      - name: Install Kani
-        run: |
-          cargo install --locked kani-verifier --version 0.68.0
-          cargo kani setup
-      - name: cargo kani --features kani-extended (${{ matrix.crate }})
-        working-directory: core
-        run: >-
-          cargo kani -p ${{ matrix.crate }} --features kani-extended -Z stubbing
-          -Z unstable-options --harness-timeout 15m
 
   miri:
     runs-on: ubuntu-latest
