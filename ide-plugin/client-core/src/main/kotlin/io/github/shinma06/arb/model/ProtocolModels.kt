@@ -1,3 +1,11 @@
+/**
+ * Kotlin mirrors of the `arbd` JSON-RPC wire DTOs (SPEC-03).
+ *
+ * Wire-mirrored request/response fields are intentionally kept in step with the `arbd`
+ * SPEC-03 contracts even when the IDE UI does not surface them yet, so Gson round-trips
+ * stay lossless and a later UI can read them without a protocol change. Only pure Kotlin
+ * helpers with no wire counterpart and no caller are removed as dead code.
+ */
 package io.github.shinma06.arb.model
 
 import com.google.gson.JsonObject
@@ -6,12 +14,6 @@ const val IPC_PROTOCOL_VERSION: Int = 1
 const val JSONRPC_VERSION: String = "2.0"
 
 // ---------------- JSON-RPC 2.0 Envelope ----------------
-
-data class RpcErrorObject(
-    val code: Int,
-    val message: String,
-    val data: Any? = null,
-)
 
 data class RpcErrorDetails(
     val errorCode: String? = null,
@@ -245,7 +247,6 @@ data class ArbConfig(
     val crashAutosavePostRollMs: Long = DEFAULT_CRASH_AUTOSAVE_POST_ROLL_MS,
 ) {
     companion object {
-        const val CONFIG_SCHEMA_VERSION: Int = 1
         const val DEFAULT_SAVE_WINDOW_SECS: Int = 300
         const val MIN_SAVE_WINDOW_SECS: Int = 5
         const val MAX_SAVE_WINDOW_SECS: Int = 600
@@ -395,9 +396,6 @@ enum class SaveJobState(val wire: String) {
     COMPLETED("completed"),
     DISCARDED("discarded");
 
-    val isTerminal: Boolean
-        get() = this == COMPLETED || this == DISCARDED
-
     companion object {
         fun fromWire(value: String): SaveJobState =
             entries.firstOrNull { it.wire == value }
@@ -476,9 +474,6 @@ data class ScreenshotResult(
     val capturedAtUnixMs: Long,
     val serial: String,
 )
-
-typealias SaveScreenshotResponse = ScreenshotResult
-typealias SaveLogsResult = SaveOutcomeResponse
 
 data class SaveJobView(
     val jobId: String,
