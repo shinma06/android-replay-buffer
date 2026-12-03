@@ -13,17 +13,7 @@ struct Axis {
 
 impl Axis {
     fn project(&self, value: i32) -> Option<i32> {
-        if !(self.min..=self.max).contains(&value) {
-            return None;
-        }
-        let last_pixel = self.pixels - 1;
-        // Some drivers advertise a maximum equal to the dimension instead of its last index.
-        if self.min == 0 && (self.max == self.pixels || self.max == last_pixel) {
-            return Some(value.min(last_pixel));
-        }
-        let span = i128::from(self.max) - i128::from(self.min);
-        let offset = i128::from(value) - i128::from(self.min);
-        i32::try_from((offset * i128::from(last_pixel) + span / 2) / span).ok()
+        arb_verified::axis::project(self.min, self.max, self.pixels, value)
     }
 }
 
@@ -85,32 +75,10 @@ impl TouchCalibration {
     }
 }
 
-/// Layer-1 PDD (K6a): evdev axis projection.
-///
-/// With a symbolic `(min, max)` the divisor of the `i128` division in [`Axis::project`] is
-/// symbolic, so CBMC bit-blasts a 128-bit by 128-bit multiplier; with fixed axis bounds it is
-/// a constant. The required harnesses therefore fix the axis bounds to real touchscreen
-/// ranges and keep the value (any `i32`) symbolic. The two harnesses over symbolic `(min, max)`
-/// stay `kani-extended`.
+/// X1 cross-check of the verified projection on five real evdev axis ranges.
 #[cfg(kani)]
 mod kani_proofs {
-    #![cfg_attr(not(feature = "kani-extended"), allow(dead_code))]
     use super::Axis;
-
-    /// Realistic evdev axes: `min`/`max` within `i16` and up to 2^13 pixels. Over the full
-    /// `i32` domain the symbolic `i128` division in `project` did not finish within 13
-    /// minutes; the special-cased `min == 0` driver quirk stays reachable in this domain.
-    /// The range harness did not finish within 10 minutes with `min`/`max` limited to 8-bit
-    /// values either (6 bits: 171 seconds, 4 bits: 49 seconds).
-    fn any_axis() -> Axis {
-        let axis = Axis {
-            min: i32::from(kani::any::<i16>()),
-            max: i32::from(kani::any::<i16>()),
-            pixels: any_pixels(),
-        };
-        kani::assume(axis.min < axis.max);
-        axis
-    }
 
     fn any_pixels() -> i32 {
         i32::from(kani::any::<u16>() % (1 << 13)) + 1
@@ -153,16 +121,6 @@ mod kani_proofs {
             panic!("values inside [min, max] always project");
         };
         assert!(p1 <= p2, "projection is non-decreasing");
-    }
-
-    #[cfg_attr(feature = "kani-extended", kani::proof)]
-    fn k6_axis_project_range_and_endpoints() {
-        check_range_and_endpoints(&any_axis());
-    }
-
-    #[cfg_attr(feature = "kani-extended", kani::proof)]
-    fn k6_axis_project_monotonic() {
-        check_monotonic(&any_axis());
     }
 
     /// Real touchscreen axis ranges: 15-bit HID digitizers, 12-bit controllers, drivers that

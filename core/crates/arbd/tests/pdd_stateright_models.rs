@@ -122,7 +122,7 @@ struct S1State {
     handovers_done: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 enum S1Action {
     OpenProject(usize),
     CloseWindow(usize),
@@ -145,7 +145,21 @@ enum S1Action {
     ChildExit(usize),
 }
 
-struct S1Model;
+/// Negative controls: a second daemon that ignores the instance lock, a handover that does not
+/// wait for running work, and a parent EOF that leaves the bound daemon running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum S1Mutation {
+    #[default]
+    None,
+    LockNotExclusive,
+    HandoverIgnoresWork,
+    EofIgnored,
+}
+
+#[derive(Default)]
+struct S1Model {
+    mutation: S1Mutation,
+}
 
 impl S1State {
     fn live_daemon(&self) -> Option<usize> {
@@ -335,8 +349,8 @@ impl Model for S1Model {
                 if dm.phase != Phase::Starting {
                     return None;
                 }
-                if s.lock.is_none() {
-                    n.lock = Some(d);
+                if s.lock.is_none() || self.mutation == S1Mutation::LockNotExclusive {
+                    n.lock = s.lock.or(Some(d));
                     dm.phase = Phase::Listening;
                 } else {
                     dm.phase = Phase::ShuttingDown;
@@ -409,7 +423,7 @@ impl Model for S1Model {
                 let authorized = dm.owner == Owner::Ide(i)
                     || (dm.owner == Owner::Cli && !s.cli_alive)
                     || s.parent_dead(&dm);
-                if !authorized || dm.busy() {
+                if !authorized || (dm.busy() && self.mutation != S1Mutation::HandoverIgnoresWork) {
                     return None; // refused: no replacement
                 }
                 if !authorized {
@@ -478,7 +492,7 @@ impl Model for S1Model {
                     return None;
                 }
                 dm.saw_eof = true;
-                if !dm.busy() {
+                if !dm.busy() && self.mutation != S1Mutation::EofIgnored {
                     dm.phase = Phase::ShuttingDown;
                 }
                 n.daemons[d] = Some(dm);
@@ -627,7 +641,7 @@ impl Model for S1Model {
 
 #[test]
 fn s1_parent_bound_lifecycle_model() {
-    let states = run("S1", S1Model);
+    let states = run("S1", S1Model::default());
     assert!(
         states > 1_000,
         "S1 must explore a non-trivial interleaving space"
@@ -638,7 +652,7 @@ fn s1_parent_bound_lifecycle_model() {
 // S2 — REQ-04 data preservation, single-writer data_dir, trash grace, crash/reboot
 // =====================================================================================
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 enum Disk {
     Ok,
     Low,
@@ -653,7 +667,9 @@ struct Chunk {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum JobPhase {
-    /// Pins + params held in memory only (not yet durable).
+    /// Phase 1 wrote the materialization params and then the pin journal (both durable), but
+    /// the catalog row is not committed yet. Startup recovery admits a journal with params as
+    /// a job (`recover_provisional_jobs`), so the save survives a crash as `FailedRetryable`.
     Pinned,
     /// Phase-1 SQL commit done: pins and params are durable.
     Committed,
@@ -686,8 +702,10 @@ impl Job {
     const fn terminal(&self) -> bool {
         matches!(self.phase, JobPhase::Completed | JobPhase::Discarded)
     }
+    /// A provisional save is durable once it pinned at least one chunk: without a pin journal
+    /// there is nothing for startup recovery to admit.
     const fn durable(&self) -> bool {
-        !matches!(self.phase, JobPhase::Pinned)
+        !matches!(self.phase, JobPhase::Pinned) || self.pins != 0
     }
 }
 
@@ -739,7 +757,7 @@ struct S2State {
     boot_blackout: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 enum S2Action {
     AcquireDataLock(usize),
     WriteChunk,
@@ -776,7 +794,21 @@ enum S2Action {
 /// One clock step is the 24 h trash grace period.
 const GRACE_STEPS: u8 = 1;
 
-struct S2Model;
+/// Negative controls: each removes one guard the production code keeps (pin-aware eviction,
+/// GC re-check under the catalog transaction, staging sweep on recovery).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum S2Mutation {
+    #[default]
+    None,
+    EvictPinned,
+    PurgeWithoutRecheck,
+    RecoveryKeepsStaging,
+}
+
+#[derive(Default)]
+struct S2Model {
+    mutation: S2Mutation,
+}
 
 impl S2State {
     fn has_writer(&self) -> bool {
@@ -832,13 +864,12 @@ impl S2State {
         if let Some(mut j) = self.job {
             j.staging = None;
             match j.phase {
-                JobPhase::Pinned => {
-                    self.release_pins(j.pins);
+                JobPhase::Pinned if j.pins == 0 => {
                     self.job = None;
                     self.just_recovered = true;
                     return;
                 }
-                JobPhase::Committed | JobPhase::Staged | JobPhase::Renamed => {
+                JobPhase::Pinned | JobPhase::Committed | JobPhase::Staged | JobPhase::Renamed => {
                     j.phase = JobPhase::FailedRetryable;
                 }
                 JobPhase::Registered => j.phase = JobPhase::Completed,
@@ -961,7 +992,11 @@ impl Model for S2Model {
                     n.chunks[slot] = Some(chunk);
                 } else {
                     // Oldest-first eviction of closed unpinned chunks only (slot 0 is oldest).
-                    let victim = (0..2).find(|&i| s.chunks[i].is_some_and(|c| !c.pinned))?;
+                    let victim = if self.mutation == S2Mutation::EvictPinned {
+                        0
+                    } else {
+                        (0..2).find(|&i| s.chunks[i].is_some_and(|c| !c.pinned))?
+                    };
                     if s.chunks[victim].is_some_and(|c| c.pinned) {
                         n.pinned_evicted = true;
                     }
@@ -1110,7 +1145,9 @@ impl Model for S2Model {
             }
             S2Action::Discard => {
                 let mut j = s.job?;
-                if j.terminal() || !j.durable() {
+                // Production `Catalog::discard_job` requires a committed catalog row; provisional
+                // `Pinned` jobs are durable across crashes (`durable()`) but not yet in the catalog.
+                if j.terminal() || matches!(j.phase, JobPhase::Pinned) {
                     return None;
                 }
                 j.phase = JobPhase::Discarded;
@@ -1167,7 +1204,7 @@ impl Model for S2Model {
                 }
                 n.gc_marked = false;
                 // Re-check under the catalog write transaction before deleting anything.
-                if s.purge_allowed() {
+                if s.purge_allowed() || self.mutation == S2Mutation::PurgeWithoutRecheck {
                     let mut b = s.bundle?;
                     b.state = BState::Purged;
                     n.bundle = Some(b);
@@ -1217,7 +1254,13 @@ impl Model for S2Model {
                 n.clock += 1;
             }
             S2Action::DaemonCrashAndRecover | S2Action::BinaryUpgrade => {
+                let staging = s.job.and_then(|j| j.staging);
                 n.recover();
+                if self.mutation == S2Mutation::RecoveryKeepsStaging {
+                    if let Some(j) = n.job.as_mut() {
+                        j.staging = staging;
+                    }
+                }
             }
             S2Action::HostReboot => {
                 if s.boot >= 1 {
@@ -1386,7 +1429,7 @@ impl Model for S2Model {
 
 #[test]
 fn s2_data_preservation_model() {
-    let states = run("S2", S2Model);
+    let states = run("S2", S2Model::default());
     assert!(
         states > 1_000,
         "S2 must explore a non-trivial interleaving space"
@@ -1455,7 +1498,7 @@ struct S3State {
     lock_order_violation: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 enum S3Action {
     StartCapture,
     StaleWorkerEvent,
@@ -1474,7 +1517,21 @@ enum S3Action {
     LockStep(usize),
 }
 
-struct S3Model;
+/// Negative controls: a worker token that is not checked, a watchdog that tears the session
+/// down without recording the gap, and a shutdown that keeps the session running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum S3Mutation {
+    #[default]
+    None,
+    StaleAccepted,
+    GaplessWatchdog,
+    ShutdownKeepsCapturing,
+}
+
+#[derive(Default)]
+struct S3Model {
+    mutation: S3Mutation,
+}
 
 impl S3State {
     fn stop_session(&mut self) {
@@ -1564,7 +1621,8 @@ impl Model for S3Model {
                 let g = s.stale_worker_gen?;
                 n.stale_worker_gen = None;
                 // Workers carry their generation token; mismatching events are dropped.
-                if g == s.generation && s.video == Video::Live {
+                let token_ok = g == s.generation || self.mutation == S3Mutation::StaleAccepted;
+                if token_ok && s.video == Video::Live {
                     n.video = Video::Eof;
                 }
             }
@@ -1580,7 +1638,7 @@ impl Model for S3Model {
                     return None;
                 }
                 n.stop_session();
-                n.gap_recorded = true;
+                n.gap_recorded = self.mutation != S3Mutation::GaplessWatchdog || s.gap_recorded;
             }
             S3Action::AudioEof => {
                 if s.audio != Audio::Active {
@@ -1629,7 +1687,9 @@ impl Model for S3Model {
                 }
                 n.shutting_down = true;
                 n.capture_enabled = false; // runtime only; persisted flag is kept
-                n.stop_session();
+                if self.mutation != S3Mutation::ShutdownKeepsCapturing {
+                    n.stop_session();
+                }
             }
             S3Action::BeginSaveDrain => {
                 if s.drain.is_some_and(|d| !d.complete) || s.video != Video::Live {
@@ -1805,7 +1865,7 @@ impl Model for S3Model {
 
 #[test]
 fn s3_live_media_discontinuity_model() {
-    let states = run("S3", S3Model);
+    let states = run("S3", S3Model::default());
     assert!(
         states > 1_000,
         "S3 must explore a non-trivial interleaving space"
@@ -2199,3 +2259,12 @@ impl Model for WatchModel {
 fn s5_crash_watcher_model() {
     run("S5", WatchModel);
 }
+
+#[path = "pdd_replay/common.rs"]
+mod replay_common;
+#[path = "pdd_replay/s1_lifecycle.rs"]
+mod s1_replay;
+#[path = "pdd_replay/s2_storage.rs"]
+mod s2_replay;
+#[path = "pdd_replay/s3_capture.rs"]
+mod s3_replay;

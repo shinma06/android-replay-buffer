@@ -123,18 +123,11 @@ pub fn trim_video_time_range(
     let invalid = |msg: &str| MediaError::InvalidArgument(msg.to_owned());
     let plan = crate::timeline::plan_time_range_trim(&pts, end, in_time_ns, out_time_ns)
         .map_err(invalid)?;
-    // A cut straddling a frame boundary can be shorter than two source ticks.
-    // Raise precision only when the source clock cannot give each frame one tick.
-    let span = u128::from(out_time_ns - in_time_ns);
-    let count =
-        u128::try_from(plan.durations_ns.len()).map_err(|_| invalid("sample count overflow"))?;
-    let mut scale = track.timescale();
-    if count > 1 && (span * u128::from(scale) + 500_000_000) / 1_000_000_000 < count {
-        scale = u32::try_from((count * 1_000_000_000).div_ceil(span))
-            .map_err(|_| invalid("timescale overflow"))?;
-    }
-    let ticks = crate::timeline::quantize_durations_ns_to_ticks(&plan.durations_ns, scale)
-        .map_err(invalid)?;
+    // A cut straddling a frame boundary can be shorter than two source ticks, so the
+    // timescale is raised when the source clock cannot give each frame one tick.
+    let (scale, ticks) =
+        crate::timeline::quantize_trim_durations(&plan.durations_ns, track.timescale())
+            .map_err(invalid)?;
     // Clocks finer than 1 ns can truncate a positive length to zero.
     let duration =
         crate::mp4::ticks_to_ns_unsigned(ticks.iter().map(|&n| u64::from(n)).sum(), scale).max(1);

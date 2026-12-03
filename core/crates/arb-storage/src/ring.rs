@@ -18,6 +18,7 @@ use arb_core::state::{RingBudgetPolicy, RingChunkStatus};
 use arb_core::time::{DiscontinuityEvent, DiscontinuityKind};
 use arb_os::OsError;
 use arb_os::fs::{DiskSpaceInfo, fsync_dir, fsync_file, query_disk_space};
+use arb_verified::ring::{self, ChunkMeta, OrderedChunks, RingPlan, Totals};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -152,6 +153,19 @@ pub struct RingChunkDescriptor {
 }
 
 impl RingChunkDescriptor {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "membership in the locked pin snapshot"
+    )]
+    fn budget_meta(&self, pinned: bool) -> ChunkMeta {
+        ChunkMeta {
+            bytes: self.bytes,
+            duration_ns: self.duration_ns,
+            closed: self.status == RingChunkStatus::Closed,
+            pinned,
+        }
+    }
+
     fn end_key(&self) -> (i64, String) {
         (
             self.created_cont_ns
@@ -550,11 +564,8 @@ pub struct RingStore<D: DiskSpaceProvider = OsDiskSpaceProvider> {
     span_ends: BTreeSet<(i64, String)>,
     descriptor_snapshots: AtomicU64,
     evictable_order: BTreeSet<(i64, String)>,
-    total_bytes: u128,
-    total_duration_ns: u128,
+    totals: Totals,
     pinned_chunks: BTreeSet<String>,
-    pinned_tracked_count: usize,
-    pinned_bytes: u128,
     synced_pin_generation: u64,
     discontinuities: Vec<DiscontinuityEvent>,
     pressure_active: bool,
@@ -607,24 +618,17 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         let mut ordered_chunks = BTreeSet::new();
         let mut span_ends = BTreeSet::new();
         let mut evictable_order = BTreeSet::new();
-        let mut total_bytes: u128 = 0;
-        let mut total_duration_ns: u128 = 0;
-        let mut pinned_tracked_count: usize = 0;
-        let mut pinned_bytes: u128 = 0;
-
-        for desc in chunks.values() {
+        let recovered = chunks.values().map(|desc| {
             let order_key = (desc.created_cont_ns, desc.chunk_id.clone());
             ordered_chunks.insert(order_key.clone());
             span_ends.insert(desc.end_key());
-            total_bytes = total_bytes.saturating_add(u128::from(desc.bytes));
-            total_duration_ns = total_duration_ns.saturating_add(u128::from(desc.duration_ns));
-            if pinned_chunks.contains(&desc.chunk_id) {
-                pinned_tracked_count = pinned_tracked_count.saturating_add(1);
-                pinned_bytes = pinned_bytes.saturating_add(u128::from(desc.bytes));
-            } else if desc.status == RingChunkStatus::Closed {
+            let meta = desc.budget_meta(pinned_chunks.contains(&desc.chunk_id));
+            if ring::evictable(meta) {
                 evictable_order.insert(order_key);
             }
-        }
+            meta
+        });
+        let totals = ring::ledger_recover(ChunkCursor(recovered));
 
         Ok(Self {
             ring_dir,
@@ -637,11 +641,8 @@ impl<D: DiskSpaceProvider> RingStore<D> {
             span_floor: i64::MIN,
             descriptor_snapshots: AtomicU64::new(0),
             evictable_order,
-            total_bytes,
-            total_duration_ns,
+            totals,
             pinned_chunks,
-            pinned_tracked_count,
-            pinned_bytes,
             synced_pin_generation,
             discontinuities: Vec::new(),
             pressure_active: false,
@@ -708,7 +709,7 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         self.pin_journal.sync_cache_locked(&mut pins)?;
         Ok((
             self.chunks.len(),
-            u64::try_from(self.total_bytes).unwrap_or(u64::MAX),
+            u64::try_from(self.totals.bytes).unwrap_or(u64::MAX),
             pins.pinned.len(),
         ))
     }
@@ -724,23 +725,21 @@ impl<D: DiskSpaceProvider> RingStore<D> {
             .pin_journal
             .sync_if_generation_changed(self.synced_pin_generation)?
         {
-            let mut count = 0_usize;
-            let mut bytes = 0_u128;
-            for id in &latest_pinned {
-                if let Some(desc) = self.chunks.get(id) {
-                    count = count.saturating_add(1);
-                    bytes = bytes.saturating_add(u128::from(desc.bytes));
-                }
-            }
-            (count, bytes)
+            let snapshot = latest_pinned
+                .iter()
+                .filter_map(|id| self.chunks.get(id))
+                .fold(Totals::empty(), |t, desc| {
+                    ring::ledger_insert(t, desc.budget_meta(true))
+                });
+            (snapshot.pinned_count, snapshot.pinned_bytes)
         } else {
-            (self.pinned_tracked_count, self.pinned_bytes)
+            (self.totals.pinned_count, self.totals.pinned_bytes)
         };
 
         Ok(RingStoreStats {
             chunk_count: self.chunks.len(),
-            total_bytes: u64::try_from(self.total_bytes).unwrap_or(u64::MAX),
-            total_duration_ns: u64::try_from(self.total_duration_ns).unwrap_or(u64::MAX),
+            total_bytes: u64::try_from(self.totals.bytes).unwrap_or(u64::MAX),
+            total_duration_ns: u64::try_from(self.totals.duration_ns).unwrap_or(u64::MAX),
             pinned_chunk_count,
             pinned_bytes: u64::try_from(pinned_bytes).unwrap_or(u64::MAX),
             oldest_created_cont_ns: self.ordered_chunks.first().map(|(ts, _)| *ts),
@@ -973,14 +972,9 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         self.sync_pin_state(&pins);
         let mut purged = Vec::new();
         for chunk_id in chunk_ids {
-            if self.pinned_chunks.contains(chunk_id) {
-                continue;
-            }
-            let is_closed = self
-                .chunks
-                .get(chunk_id)
-                .is_some_and(|c| c.status == RingChunkStatus::Closed);
-            if !is_closed {
+            if !self.chunks.get(chunk_id).is_some_and(|desc| {
+                ring::evictable(desc.budget_meta(self.pinned_chunks.contains(chunk_id)))
+            }) {
                 continue;
             }
             self.delete_tracked_chunk(chunk_id)?;
@@ -1023,18 +1017,9 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         if descriptor.created_cont_ns >= self.span_floor {
             self.span_ends.insert(descriptor.end_key());
         }
-        self.total_bytes = self
-            .total_bytes
-            .saturating_add(u128::from(descriptor.bytes));
-        self.total_duration_ns = self
-            .total_duration_ns
-            .saturating_add(u128::from(descriptor.duration_ns));
-        if self.pinned_chunks.contains(&descriptor.chunk_id) {
-            self.pinned_tracked_count = self.pinned_tracked_count.saturating_add(1);
-            self.pinned_bytes = self
-                .pinned_bytes
-                .saturating_add(u128::from(descriptor.bytes));
-        } else if descriptor.status == RingChunkStatus::Closed {
+        let meta = descriptor.budget_meta(self.pinned_chunks.contains(&descriptor.chunk_id));
+        self.totals = ring::ledger_insert(self.totals, meta);
+        if ring::evictable(meta) {
             self.evictable_order.insert(order_key);
         }
         self.chunks.insert(descriptor.chunk_id.clone(), descriptor);
@@ -1057,40 +1042,28 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         if removed.created_cont_ns >= self.span_floor {
             self.span_ends.remove(&removed.end_key());
         }
+        let meta = removed.budget_meta(self.pinned_chunks.contains(chunk_id));
         let order_key = (removed.created_cont_ns, removed.chunk_id);
         self.ordered_chunks.remove(&order_key);
         self.evictable_order.remove(&order_key);
-        self.total_bytes = self.total_bytes.saturating_sub(u128::from(removed.bytes));
-        self.total_duration_ns = self
-            .total_duration_ns
-            .saturating_sub(u128::from(removed.duration_ns));
-        if self.pinned_chunks.contains(chunk_id) {
-            self.pinned_tracked_count = self.pinned_tracked_count.saturating_sub(1);
-            self.pinned_bytes = self.pinned_bytes.saturating_sub(u128::from(removed.bytes));
-        }
+        self.totals = ring::ledger_remove(self.totals, meta);
     }
 
     fn sync_pin_state(&mut self, cache: &PinJournalCache) {
         let Some((new_gen, new_pinned)) = cache.snapshot(self.synced_pin_generation) else {
             return;
         };
-        for unpinned_id in self.pinned_chunks.difference(&new_pinned) {
-            if let Some(desc) = self.chunks.get(unpinned_id) {
-                self.pinned_tracked_count = self.pinned_tracked_count.saturating_sub(1);
-                self.pinned_bytes = self.pinned_bytes.saturating_sub(u128::from(desc.bytes));
-                if desc.status == RingChunkStatus::Closed {
-                    self.evictable_order
-                        .insert((desc.created_cont_ns, desc.chunk_id.clone()));
+        for id in self.pinned_chunks.symmetric_difference(&new_pinned) {
+            if let Some(desc) = self.chunks.get(id) {
+                let pinned = new_pinned.contains(id);
+                let old = desc.budget_meta(!pinned);
+                self.totals = ring::ledger_set_pin(self.totals, old, pinned);
+                let key = (desc.created_cont_ns, id.clone());
+                if ring::evictable(ChunkMeta { pinned, ..old }) {
+                    self.evictable_order.insert(key);
+                } else {
+                    self.evictable_order.remove(&key);
                 }
-            }
-        }
-
-        for pinned_id in new_pinned.difference(&self.pinned_chunks) {
-            if let Some(desc) = self.chunks.get(pinned_id) {
-                self.pinned_tracked_count = self.pinned_tracked_count.saturating_add(1);
-                self.pinned_bytes = self.pinned_bytes.saturating_add(u128::from(desc.bytes));
-                self.evictable_order
-                    .remove(&(desc.created_cont_ns, desc.chunk_id.clone()));
             }
         }
 
@@ -1110,94 +1083,92 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         journal.sync_cache_locked(&mut pins)?;
         self.sync_pin_state(&pins);
 
-        let pinned_bytes = u64::try_from(self.pinned_bytes).unwrap_or(u64::MAX);
+        let pinned_bytes = u64::try_from(self.totals.pinned_bytes).unwrap_or(u64::MAX);
         let host_free_bytes = disk.available_bytes;
         let min_free_disk_bytes = self.policy.min_free_disk_bytes;
-        if host_free_bytes < min_free_disk_bytes
-            || host_free_bytes.saturating_sub(incoming_bytes) < min_free_disk_bytes
-        {
-            let event = DiscontinuityEvent {
-                kind: DiscontinuityKind::StoragePressureStop,
-                stream: None,
-                boot_id: None,
-                start_boottime_ns: None,
-                end_boottime_ns: None,
-                pc_cont_start_ns: observed_cont_ns,
-                pc_cont_end_ns: None,
-                delta_ns: None,
-                detail: Some(format!(
-                    "host free bytes ({host_free_bytes}) below safety floor ({min_free_disk_bytes}); pinned {pinned_bytes} B preserved"
-                )),
-            };
-            // One discontinuity per pressure episode, not one per rejected write.
-            if !self.pressure_active {
-                self.pressure_active = true;
-                self.discontinuities.push(event.clone());
-            }
-            return Err(StorageError::StoragePressureStop {
-                host_free_bytes,
-                min_free_disk_bytes,
-                pinned_bytes,
-                event: Box::new(event),
-            });
-        }
-
-        if incoming_bytes > self.policy.max_ring_bytes {
-            return Err(StorageError::InvalidArgument {
-                name: "incoming_bytes",
-                reason: "chunk exceeds ring byte budget".into(),
-            });
-        }
-
-        let max_bytes = u128::from(self.policy.max_ring_bytes);
-        let max_duration = u128::from(self.policy.max_ring_duration_ns);
-        let incoming = u128::from(incoming_bytes);
-        let mut sim_bytes = self.total_bytes;
-        let mut sim_duration_ns = self.total_duration_ns;
         let mut evict_chunk_ids = Vec::new();
-
-        if sim_bytes + incoming > max_bytes || sim_duration_ns > max_duration {
-            for (_, chunk_id) in &self.evictable_order {
-                let over_bytes = sim_bytes + incoming > max_bytes;
-                let over_duration = sim_duration_ns > max_duration;
-                if !over_bytes && !over_duration {
-                    break;
-                }
-                self.eviction_candidates_scanned =
-                    self.eviction_candidates_scanned.saturating_add(1);
-                if self.pinned_chunks.contains(chunk_id) {
-                    continue;
-                }
-                let Some(desc) = self.chunks.get(chunk_id) else {
-                    continue;
-                };
-                if desc.status != RingChunkStatus::Closed {
-                    continue;
-                }
-                evict_chunk_ids.push(chunk_id.clone());
-                sim_bytes = sim_bytes.saturating_sub(u128::from(desc.bytes));
-                sim_duration_ns = sim_duration_ns.saturating_sub(u128::from(desc.duration_ns));
+        let candidates = self.evictable_order.iter().filter_map(|(_, id)| {
+            self.eviction_candidates_scanned = self.eviction_candidates_scanned.saturating_add(1);
+            let desc = self.chunks.get(id)?;
+            let meta = desc.budget_meta(self.pinned_chunks.contains(id));
+            if ring::evictable(meta) {
+                evict_chunk_ids.push(id.clone());
             }
-        }
-
-        if sim_bytes + incoming > max_bytes {
-            return Err(StorageError::RingFullPinned {
-                remaining_bytes: u64::try_from(sim_bytes).unwrap_or(u64::MAX),
-                incoming_bytes,
-                max_ring_bytes: self.policy.max_ring_bytes,
-                pinned_bytes,
-            });
+            Some(meta)
+        });
+        match ring::plan_eviction(
+            &mut ChunkCursor(candidates),
+            self.totals,
+            incoming_bytes,
+            host_free_bytes,
+            self.policy.into(),
+        ) {
+            RingPlan::Allow { evict_count } => {
+                debug_assert_eq!(
+                    evict_count,
+                    evict_chunk_ids.len(),
+                    "verified eligible prefix"
+                );
+                evict_chunk_ids.truncate(evict_count);
+            }
+            RingPlan::StopStoragePressure => {
+                let event = DiscontinuityEvent {
+                    kind: DiscontinuityKind::StoragePressureStop,
+                    stream: None,
+                    boot_id: None,
+                    start_boottime_ns: None,
+                    end_boottime_ns: None,
+                    pc_cont_start_ns: observed_cont_ns,
+                    pc_cont_end_ns: None,
+                    delta_ns: None,
+                    detail: Some(format!(
+                        "host free bytes ({host_free_bytes}) cannot fit {incoming_bytes} B and safety floor ({min_free_disk_bytes}); pinned {pinned_bytes} B preserved"
+                    )),
+                };
+                // One discontinuity per pressure episode, not one per rejected write.
+                if !self.pressure_active {
+                    self.pressure_active = true;
+                    self.discontinuities.push(event.clone());
+                }
+                return Err(StorageError::StoragePressureStop {
+                    host_free_bytes,
+                    min_free_disk_bytes,
+                    pinned_bytes,
+                    event: Box::new(event),
+                });
+            }
+            RingPlan::ChunkTooLarge => {
+                return Err(StorageError::InvalidArgument {
+                    name: "incoming_bytes",
+                    reason: "chunk exceeds ring byte budget".into(),
+                });
+            }
+            RingPlan::StopRingFullPinned { remaining_bytes } => {
+                return Err(StorageError::RingFullPinned {
+                    remaining_bytes: u64::try_from(remaining_bytes).unwrap_or(u64::MAX),
+                    incoming_bytes,
+                    max_ring_bytes: self.policy.max_ring_bytes,
+                    pinned_bytes,
+                });
+            }
         }
 
         self.pressure_active = false;
-        let mut evicted = Vec::with_capacity(evict_chunk_ids.len());
-        for chunk_id in evict_chunk_ids {
+        for chunk_id in &evict_chunk_ids {
             // The journal lock covers planning and deletion.
-            self.delete_tracked_chunk(&chunk_id)?;
+            self.delete_tracked_chunk(chunk_id)?;
             self.chunks_evicted += 1;
-            evicted.push(chunk_id);
         }
-        Ok(evicted)
+        Ok(evict_chunk_ids)
+    }
+}
+
+// TCB-26: the next B-tree entry projects to the next element of the mathematical sequence.
+struct ChunkCursor<I>(I);
+
+impl<I: Iterator<Item = ChunkMeta>> OrderedChunks for ChunkCursor<I> {
+    fn pop(&mut self) -> Option<ChunkMeta> {
+        self.0.next()
     }
 }
 

@@ -70,9 +70,14 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --manifest-path core/Cargo.toml --workspace --no-deps
+      - name: PDD Kit static gates (anti-cheat self-test, manifest lockstep, arb-verified scan)
+        run: |
+          python3 core/scripts/pdd-check.py --self-test
+          python3 core/scripts/pdd-check.py --static-only
       - name: Helper script self-tests
         run: |
           python3 core/scripts/devin_verify_player_matrix.py --self-test
+          python3 core/scripts/release_manifest.py --self-test
           python3 core/scripts/package_distribution.py --self-test
           python3 core/scripts/verify_release_bundle.py --self-test
           bash core/scripts/build-linux-release-container.sh --self-test
@@ -202,11 +207,14 @@ jobs:
         run: cargo doc --manifest-path core/Cargo.toml --workspace --no-deps
       - name: License check
         run: python3 core/scripts/check-licenses.py --manifest-path core/Cargo.toml
-      - name: Architecture structural guards (RS-1..RS-5)
-        run: python3 core/scripts/check-architecture.py
+      - name: Architecture structural guards (RS-1..RS-7)
+        run: |
+          python3 core/scripts/check-architecture.py --self-test
+          python3 core/scripts/check-architecture.py
       - name: Helper script self-tests
         run: |
           python3 core/scripts/devin_verify_player_matrix.py --self-test
+          python3 core/scripts/release_manifest.py --self-test
           python3 core/scripts/package_distribution.py --self-test
           python3 core/scripts/verify_release_bundle.py --self-test
           python3 core/scripts/release_gate_summary.py --self-test
@@ -279,14 +287,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          # origin/main..HEAD の変更概要を本文に載せるため全履歴を取得する。
+          fetch-depth: 0
           persist-credentials: false
-      - name: Publish rolling prerelease with assembled 3-OS universal CI artifacts
+      - name: Publish rolling early release (5 assets, same title/body generator as release.yml)
         shell: bash
         run: |
           set -euo pipefail
-          # develop だけがローリング prerelease `early` を公開する。
+          # develop だけがローリング prerelease `early` を公開する（GitHub Releases は Stable と early の 2 本のみ）。
           TAG="early"
-          TITLE="Android Replay Buffer early"
           current="$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH_NAME" -q .object.sha)"
           if [ "$current" != "$SHA" ]; then
             echo "$BRANCH_NAME moved to $current; skipping superseded $SHA"
@@ -305,32 +314,27 @@ jobs:
             --version "$ver" \
             --input-dir "$raw" \
             --out-dir "$dist"
-          shopt -s nullglob
-          zips=("$dist"/*.zip)
-          [ "${#zips[@]}" -ge 4 ] || { echo "expected at least 4 ZIPs (3 bundles + universal plugin), found ${#zips[@]}"; exit 1; }
-          plugin_zips=("$dist"/arb-ide-plugin-"${ver}".zip)
-          [ "${#plugin_zips[@]}" -eq 1 ] || { echo "expected one universal plugin ZIP, found ${#plugin_zips[@]}"; exit 1; }
-          names=()
-          for z in "${zips[@]}"; do names+=("$(basename "$z")"); done
-          dups="$(printf '%s\n' "${names[@]}" | sort | uniq -d)"
-          [ -z "$dups" ] || { echo "duplicate asset names: $dups"; exit 1; }
+          # release_manifest.py は 4 ZIP + SHA256SUMS.txt の厳密な 5 点（重複・古いファイル・SHA-256 不一致なし）を検証してから
+          # タイトルと本文を作る。release.yml の Stable と同じ生成器・同じ 4 セクションの本文。
+          title_file="$RUNNER_TEMP/early-title.txt"
           notes="$RUNNER_TEMP/early-notes.md"
-          {
-            echo "# $TITLE"
-            echo
-            echo "\`$BRANCH_NAME\` の最新の開発版です。Linux・macOS・WindowsのCIは通っていますが、VMでのIDE・エミュレータ受入はしていません。正式版は [Latest](https://github.com/$GH_REPO/releases/latest) を使ってください。"
-            echo
-            echo "- Commit: \`$SHA\`"
-            echo "- CI: $RUN_URL"
-            echo
-            echo "## 配布物（SHA-256）"
-            for z in "${zips[@]}"; do
-              n="$(basename "$z")"
-              echo "- [\`$n\`](https://github.com/$GH_REPO/releases/download/$TAG/$n): \`$(sha256sum "$z" | cut -d' ' -f1)\`"
-            done
-          } > "$notes"
+          python3 core/scripts/release_manifest.py \
+            --channel early \
+            --version "$ver" \
+            --repo "$GH_REPO" \
+            --sha "$SHA" \
+            --run-url "$RUN_URL" \
+            --validate-assets "$dist" \
+            --title-out "$title_file" \
+            --body-out "$notes"
+          TITLE="$(cat "$title_file")"
+          shopt -s nullglob
+          files=("$dist"/*)
+          [ "${#files[@]}" -eq 5 ] || { echo "expected exactly 5 release assets, found ${#files[@]}"; exit 1; }
+          names=()
+          for f in "${files[@]}"; do names+=("$(basename "$f")"); done
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${zips[@]}" --clobber
+            gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --prerelease --latest=false --title "$TITLE" --notes-file "$notes"
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$SHA" -F force=true > /dev/null
             gh release view "$TAG" --json assets -q '.assets[].name' | while read -r asset; do
@@ -339,5 +343,5 @@ jobs:
               if [ "$keep" -eq 0 ]; then gh release delete-asset "$TAG" "$asset" -y; fi
             done
           else
-            gh release create "$TAG" "${zips[@]}" --target "$SHA" --prerelease --latest=false --title "$TITLE" --notes-file "$notes"
+            gh release create "$TAG" "${files[@]}" --target "$SHA" --prerelease --latest=false --title "$TITLE" --notes-file "$notes"
           fi

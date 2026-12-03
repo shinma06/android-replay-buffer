@@ -739,13 +739,11 @@ fn parse_sync_samples(
 }
 
 pub(crate) fn ticks_to_ns_signed(ticks: i64, timescale: u32) -> i64 {
-    let scaled = i128::from(ticks) * NANOS_PER_SEC / i128::from(timescale);
-    i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
+    arb_verified::ticks::ticks_to_ns_signed(ticks, timescale)
 }
 
 pub(crate) fn ticks_to_ns_unsigned(ticks: u64, timescale: u32) -> u64 {
-    let scaled = u128::from(ticks) * 1_000_000_000u128 / u128::from(timescale);
-    u64::try_from(scaled).unwrap_or(u64::MAX)
+    arb_verified::ticks::ticks_to_ns_unsigned(ticks, timescale)
 }
 
 fn parse_trak(trak: &[u8], file_len: u64) -> Result<Option<ParsedTrack>, MediaError> {
@@ -2677,11 +2675,25 @@ mod miri_pure_tests {
                 prop_assert!(e.windows(2).all(|w| w[0].0 < w[1].0));
             }
             let _ = parse_stsz(&data, file_len);
-            let cfg = AvccConfig { raw_avcc: Vec::new(), nal_length_size: nls, sps: vec![vec![0x67]], pps: vec![vec![0x68]] };
+            let mut cfg = AvccConfig { raw_avcc: Vec::new(), nal_length_size: nls, sps: vec![vec![0x67]], pps: vec![vec![0x68]] };
             for mode in [ParamSetMode::Omit, ParamSetMode::Prepend, ParamSetMode::PrependIfMissing] {
                 let mut out = Vec::new();
                 avcc_sample_to_annexb(&data, &cfg, mode, &mut out);
+                if nls == 4 && mode == ParamSetMode::Omit {
+                    prop_assert!(out.len() <= data.len());
+                }
+                if !(1..=4).contains(&nls) {
+                    prop_assert!(out.len() <= 10);
+                }
             }
+            // Four arbitrary prefix bytes almost always declare a truncated NAL. Exercise
+            // the copy on a complete NAL as well, reusing the same random payload.
+            let mut framed = u32::try_from(data.len()).expect("bounded payload").to_be_bytes().to_vec();
+            framed.extend_from_slice(&data);
+            cfg.nal_length_size = 4;
+            let mut out = Vec::new();
+            avcc_sample_to_annexb(&framed, &cfg, ParamSetMode::Omit, &mut out);
+            prop_assert_eq!(out.len(), if data.is_empty() { 0 } else { framed.len() });
         }
     }
 }

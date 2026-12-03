@@ -14,25 +14,32 @@ else
     exit 1
 fi
 
-echo "==> [1/7] cargo fmt --check"
+echo "==> [1/10] cargo fmt --check"
 cargo fmt --manifest-path "${CORE_DIR}/Cargo.toml" --all --check
 
-echo "==> [2/7] cargo clippy --all-targets -- -D warnings"
+echo "==> [2/10] cargo clippy --all-targets -- -D warnings"
 cargo clippy --manifest-path "${CORE_DIR}/Cargo.toml" --workspace --all-targets -- -D warnings
 
-echo "==> [3/7] cargo test"
+echo "==> [3/10] cargo test"
 cargo test --manifest-path "${CORE_DIR}/Cargo.toml" --workspace
 
-echo "==> [4/7] license check (GPL/AGPL-free guard)"
+echo "==> [4/10] license check (GPL/AGPL-free guard)"
 python3 "${CORE_DIR}/scripts/check-licenses.py" --manifest-path "${CORE_DIR}/Cargo.toml"
 
-echo "==> [5/7] architecture structural guards (RS-1..RS-6)"
+echo "==> [5/10] architecture structural guards (RS-1..RS-7, RS-7 self-test)"
+python3 "${CORE_DIR}/scripts/check-architecture.py" --self-test
 python3 "${CORE_DIR}/scripts/check-architecture.py"
 
-echo "==> [6/7] sara check --strict"
+echo "==> [6/10] PDD Kit anti-cheat self-test (every rule catches its bypass)"
+python3 "${CORE_DIR}/scripts/pdd-check.py" --self-test
+
+echo "==> [7/10] PDD Kit static gates (manifest lockstep + arb-verified anti-cheat; no Verus needed)"
+python3 "${CORE_DIR}/scripts/pdd-check.py" --static-only
+
+echo "==> [8/10] sara check --strict"
 (cd "${REPO_ROOT}" && "${SARA_BIN}" check --strict -c docs/sara.toml)
 
-echo "==> [7/7] REQ -> downstream SPEC coverage check"
+echo "==> [9/10] REQ -> downstream SPEC coverage check"
 (cd "${REPO_ROOT}" && "${SARA_BIN}" report matrix --format json -c docs/sara.toml) | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
@@ -54,5 +61,9 @@ if orphans:
     sys.exit(1)
 print(f"req-coverage-check: OK ({len(reqs)}/{len(reqs)} REQ items satisfied by downstream SPEC)")
 '
+
+echo "==> [10/10] release assets: title/body/SHA256SUMS generator and packager self-tests"
+python3 "${CORE_DIR}/scripts/release_manifest.py" --self-test
+python3 "${CORE_DIR}/scripts/package_distribution.py" --self-test
 
 echo "==> ALL VERIFICATION GATES PASSED"

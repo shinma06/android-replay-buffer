@@ -1,0 +1,286 @@
+{
+  "schema": 1,
+  "kernel": "coverage",
+  "mutants": [
+    {
+      "id": "coverage-exec-clip-start",
+      "file": "coverage.rs",
+      "find": "s.0.max(after)",
+      "replace": "s.0",
+      "why": "V-2。重なった左側を再計上する。",
+      "witness": "covered_in_window"
+    },
+    {
+      "id": "coverage-exec-clip-end",
+      "file": "coverage.rs",
+      "find": "s.1.min(hi)",
+      "replace": "s.1",
+      "why": "V-1。窓終端で切り詰めない。",
+      "witness": "covered_in_window"
+    },
+    {
+      "id": "coverage-exec-backtrack",
+      "file": "coverage.rs",
+      "find": "after = end;",
+      "replace": "after = start;",
+      "why": "V-2。次の区間に重複部分を残す。",
+      "witness": "covered_in_window"
+    },
+    {
+      "id": "coverage-exec-total",
+      "file": "coverage.rs",
+      "find": "total += u64::try_from(i128::from(end)",
+      "replace": "total = u64::try_from(i128::from(end)",
+      "why": "V-3・V-4。直前までの被覆を捨てる。",
+      "witness": "covered_in_window"
+    },
+    {
+      "id": "coverage-exec-w0-tie",
+      "file": "coverage.rs",
+      "find": "if ts[i] < w0",
+      "replace": "if ts[i] <= w0",
+      "why": "V-5。窓先頭のフレームを引き継ぐ。",
+      "witness": "latest_before"
+    },
+    {
+      "id": "coverage-exec-latest-index",
+      "file": "coverage.rs",
+      "find": "return Some(i);",
+      "replace": "return Some(0);",
+      "why": "V-5。最後の適格な添字を捨てる。",
+      "witness": "latest_before"
+    },
+    {
+      "id": "coverage-exec-span-lower",
+      "file": "coverage.rs",
+      "find": "s.0 <= from && from <= to && to <= s.1",
+      "replace": "from <= to && to <= s.1",
+      "why": "V-6。区間より前のフレームを採用する。",
+      "witness": "contains_span"
+    },
+    {
+      "id": "coverage-exec-span-upper",
+      "file": "coverage.rs",
+      "find": "s.0 <= from && from <= to && to <= s.1",
+      "replace": "s.0 <= from && from <= to",
+      "why": "V-6。W0 に届かない区間を採用する。",
+      "witness": "contains_span"
+    },
+    {
+      "id": "coverage-exec-span-direction",
+      "file": "coverage.rs",
+      "find": "s.0 <= from && from <= to && to <= s.1",
+      "replace": "s.0 <= from && to <= s.1",
+      "why": "V-6。逆転した区間を許す。",
+      "witness": "contains_span"
+    },
+    {
+      "id": "coverage-exec-span-found",
+      "file": "coverage.rs",
+      "find": "if contains_span(spans[i], from, to) { return true; }",
+      "replace": "if contains_span(spans[i], from, to) { return false; }",
+      "why": "V-6。適格な単一区間を見落とす。",
+      "witness": "spans_cover"
+    },
+    {
+      "id": "coverage-exec-gap-equal",
+      "file": "coverage.rs",
+      "find": "i128::from(t) - i128::from(end) <= i128::from(gap)",
+      "replace": "i128::from(t) - i128::from(end) < i128::from(gap)",
+      "why": "V-7。許容間隔ちょうどの証拠を失う。",
+      "witness": "fresh_at"
+    },
+    {
+      "id": "coverage-exec-gap-saturation",
+      "file": "coverage.rs",
+      "find": "i128::from(t) - i128::from(end) <= i128::from(gap)",
+      "replace": "(i128::from(t) - i128::from(end)).min(i128::from(i64::MAX)) <= i128::from(gap)",
+      "why": "V-7。i64::MAX を超える差が期間内に化ける。",
+      "witness": "fresh_at"
+    },
+    {
+      "id": "coverage-exec-ignore-key",
+      "file": "coverage.rs",
+      "find": "if !same_key || end.is_none()",
+      "replace": "if end.is_none()",
+      "why": "V-7。異なる boot や寸法を連結する。",
+      "witness": "ledger_step"
+    },
+    {
+      "id": "coverage-exec-close-data",
+      "file": "coverage.rs",
+      "find": "AliveStep::Close => DataStep::Reopen",
+      "replace": "AliveStep::Close => DataStep::Keep",
+      "why": "V-7。期限後のデータで新しい区間を開始しない。",
+      "witness": "ledger_step"
+    },
+    {
+      "id": "coverage-exec-beacon-open",
+      "file": "coverage.rs",
+      "find": "None => AliveStep::Keep,\n        Some(e) => if t <= e { AliveStep::Keep } else if fresh_at",
+      "replace": "None => AliveStep::Extend,\n        Some(e) => if t <= e { AliveStep::Keep } else if fresh_at",
+      "why": "V-7。開始前のビーコンで延長を許す。",
+      "witness": "alive_step"
+    },
+    {
+      "id": "coverage-exec-beacon-stale",
+      "file": "coverage.rs",
+      "find": "} else { AliveStep::Close },\n    }\n}",
+      "replace": "} else { AliveStep::Extend },\n    }\n}",
+      "why": "V-7。期限後のビーコンで延長する。",
+      "witness": "alive_step"
+    },
+    {
+      "id": "coverage-spec-length",
+      "file": "coverage.rs",
+      "find": "&&& out == length(p)",
+      "replace": "&&& true",
+      "why": "V-4。二つの実行結果と被覆長の結び付きを消す。",
+      "witness": "lemma_append_result"
+    },
+    {
+      "id": "coverage-spec-bound",
+      "file": "coverage.rs",
+      "find": "&&& out <= vstd::math::max(0, hi as int - lo)",
+      "replace": "&&& true",
+      "why": "V-1。公開される窓幅の上限を消す。",
+      "witness": "lemma_coverage_result"
+    },
+    {
+      "id": "coverage-spec-sound",
+      "file": "coverage.rs",
+      "find": "&&& sound(spans@, spans@.len() as int, p, lo, hi)",
+      "replace": "&&& true",
+      "why": "V-2。互いに素で入力内にあるという公開保証を消す。",
+      "witness": "lemma_coverage_result"
+    },
+    {
+      "id": "coverage-spec-sorted-only",
+      "file": "coverage.rs",
+      "find": "&&& sorted(spans@) ==> forall",
+      "replace": "&&& false ==> forall",
+      "why": "V-3。開始順の入力にも和集合の保証がなくなる。",
+      "witness": "lemma_coverage_result"
+    },
+    {
+      "id": "coverage-spec-exact-direction",
+      "file": "coverage.rs",
+      "find": "== (lo <= t < hi && member(spans@, spans@.len() as int, t))",
+      "replace": "==> (lo <= t < hi && member(spans@, spans@.len() as int, t))",
+      "why": "V-3。観測された点を全て含む逆方向の含意を落とす。",
+      "witness": "lemma_coverage_result"
+    },
+    {
+      "id": "coverage-spec-largest",
+      "file": "coverage.rs",
+      "find": "forall|j: int| i < j < ts.len() ==> ts@[j] >= w0,",
+      "replace": "true,",
+      "why": "V-5。最大の添字であるという約束を失う。",
+      "witness": "lemma_latest_result"
+    },
+    {
+      "id": "coverage-spec-none",
+      "file": "coverage.rs",
+      "find": "None => forall|j: int| 0 <= j < ts.len() ==> ts@[j] >= w0,",
+      "replace": "None => true,",
+      "why": "V-5。候補があっても None を認める。",
+      "witness": "lemma_latest_result"
+    },
+    {
+      "id": "coverage-spec-carry",
+      "file": "coverage.rs",
+      "find": "ensures r == contains_evidence",
+      "replace": "ensures r ==> contains_evidence",
+      "why": "V-6。含まれる区間を見落としてよい契約になる。",
+      "witness": "lemma_span_result"
+    },
+    {
+      "id": "coverage-spec-span-upper",
+      "file": "coverage.rs",
+      "find": "s[i]).0 <= a <= b <= s[i].1",
+      "replace": "s[i]).0 <= a <= b",
+      "why": "V-6。仕様と実装が共に上端を無視しても拒否する。",
+      "witness": "lemma_span_result"
+    },
+    {
+      "id": "coverage-spec-beacon",
+      "file": "coverage.rs",
+      "find": "ensures r == match end {\n        None => AliveStep::Keep",
+      "replace": "ensures end.is_some() ==> r == match end {\n        None => AliveStep::Keep",
+      "why": "V-7。未開始のビーコンへの保証をなくす。",
+      "witness": "lemma_alive_result"
+    },
+    {
+      "id": "coverage-spec-data-key",
+      "file": "coverage.rs",
+      "find": "ensures r == match end {\n        Some(e) if same_key",
+      "replace": "ensures same_key ==> r == match end {\n        Some(e) if same_key",
+      "why": "V-7。キー変更時の再開始を保証しない。",
+      "witness": "lemma_data_result"
+    },
+    {
+      "id": "coverage-spec-fresh-unsigned",
+      "file": "coverage.rs",
+      "find": "ensures r == (0 <= t as int - end <= gap)",
+      "replace": "ensures r == (t as int - end <= gap)",
+      "why": "V-7。比較が逆向きの時刻を現在の証拠にする。",
+      "witness": "lemma_scalar_result"
+    },
+    {
+      "id": "coverage-spec-order",
+      "file": "coverage.rs",
+      "find": "&&& sorted(h.0)",
+      "replace": "&&& true",
+      "why": "V-8。帰納的不変条件から閉区間の整列を消す。",
+      "witness": "lemma_order_result"
+    },
+    {
+      "id": "coverage-spec-close-drop",
+      "file": "coverage.rs",
+      "find": "Some(v) => h.0.push(v)",
+      "replace": "Some(v) => h.0",
+      "why": "V-8。直前の開区間を履歴から失う。",
+      "witness": "lemma_order_result"
+    },
+    {
+      "id": "coverage-spec-reopen-origin",
+      "file": "coverage.rs",
+      "find": "(DataStep::Reopen, _) => (closed(h), Some((t, t)))",
+      "replace": "(DataStep::Reopen, _) => (closed(h), Some((0, t)))",
+      "why": "V-7。新規区間の原点を観測時刻からずらす。",
+      "witness": "lemma_history_result"
+    },
+    {
+      "id": "coverage-spec-overclaim",
+      "file": "coverage.rs",
+      "find": "ensures x == 5, y == 8",
+      "replace": "ensures x == 8, y == 8",
+      "why": "V-3・F2。順不同のままでも完全な和集合と誤認する。",
+      "witness": "example_unsorted_result"
+    },
+    {
+      "id": "coverage-spec-domain",
+      "file": "coverage.rs",
+      "find": "-> (out: u64)\n    ensures",
+      "replace": "-> (out: u64)\n    requires lo < hi,\n    ensures",
+      "why": "V-1。空・逆転窓を呼出可能な入力から外す。",
+      "witness": "lemma_coverage_domain"
+    },
+    {
+      "id": "coverage-spec-step-end-absent",
+      "file": "coverage.rs",
+      "find": "match h.1 { Some(s) => Some(s.1), None => None }",
+      "replace": "match h.1 { Some(s) => None::<i64>, None => None }",
+      "why": "V-7・V-8。開いた区間を各遷移に渡さず、延長と期限切れの閉鎖を帰納から外す。",
+      "witness": "lemma_order_result"
+    },
+    {
+      "id": "coverage-spec-step-end-start",
+      "file": "coverage.rs",
+      "find": "match h.1 { Some(s) => Some(s.1), None => None }",
+      "replace": "match h.1 { Some(s) => Some(s.0), None => None }",
+      "why": "V-7。最後の証拠ではなく区間の開始から許容間隔を測る。",
+      "witness": "lemma_order_result"
+    }
+  ]
+}

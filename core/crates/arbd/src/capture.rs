@@ -44,7 +44,7 @@ use arb_core::bundle::{
 };
 use arb_core::config::{AudioCaptureMode, CaptureMode};
 use arb_core::coverage::{
-    CarryCandidate, CoverageLedger, CoverageSnapshot, VideoCoverageKey, coverage_duration_for_key,
+    CarryCandidate, CoverageLedger, CoverageSnapshot, VideoCoverageKey,
     coverage_duration_in_window, covering_end, select_carry_in,
 };
 use arb_core::gesture::{GestureKind, TouchPoint, classify_stroke, touch_slop};
@@ -467,6 +467,19 @@ pub struct PendingSave {
 
 fn post_roll_ns(ms: u64) -> i64 {
     i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX)
+}
+
+/// Nearest integer parts-per-million of the configured pin fraction. The cast saturates, so a
+/// NaN or negative fraction admits no charged pin and an oversized one cannot wrap; the
+/// verified admission check accepts every `u32`.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float-to-integer `as` saturates and maps NaN to zero"
+)]
+fn pin_fraction_ppm(fraction: f64) -> u32 {
+    (fraction * 1_000_000.0).round() as u32
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1874,12 +1887,15 @@ impl CapturePipeline {
         )
     }
 
+    /// Opens the post-roll window once the crash job is durable. The host-time fallback is
+    /// anchored here, not at detection: the admission (free-space probe, pin journal, catalog
+    /// row) runs under the ingest lock, so its latency is not device silence and must not be
+    /// charged to `post_roll_ms + drain_timeout_ms`. Otherwise a slow admission closes the
+    /// window at the next event as timed out, before the queued events reach the deadline.
     pub(super) fn start_crash_window(
         &mut self,
         catalog: &Catalog,
         mut pending: PendingSave,
-        now: Instant,
-        now_ms: u64,
     ) -> Result<(), DaemonError> {
         catalog.create_pinned_job_with_trigger(
             pending.job_id(),
@@ -1889,6 +1905,8 @@ impl CapturePipeline {
             SaveTriggerKind::CrashAutoSave,
         )?;
         pending.guard.armed = false;
+        let now = Instant::now();
+        let now_ms = crate::time_util::current_unix_millis();
         let post_ms = pending.params.post_roll_ms;
         self.crash_windows.push(CrashWindow {
             timeout: now + Duration::from_millis(post_ms + pending.params.policy.drain_timeout_ms),
@@ -2602,8 +2620,35 @@ impl CapturePipeline {
         own_job: Option<&str>,
         selected: &[String],
     ) -> Result<(), DaemonError> {
+        let bytes =
+            arb_verified::ring::chargeable_pin_bytes(self.other_job_pin_union(own_job, selected)?);
+        let max_ring_bytes = self.ring.policy().max_ring_bytes;
+        let ppm = pin_fraction_ppm(self.max_pinned_fraction);
+        if !arb_verified::ring::check_pin_budget_ppm(bytes, max_ring_bytes, ppm) {
+            #[expect(
+                clippy::as_conversions,
+                clippy::cast_precision_loss,
+                reason = "diagnostic ratio only; the admission decision uses exact integers"
+            )]
+            let fraction = bytes as f64 / max_ring_bytes.max(1) as f64;
+            return Err(DaemonError::PinBudget {
+                pinned_fraction: fraction,
+                max_fraction: self.max_pinned_fraction,
+                failed_save_jobs: 0,
+            });
+        }
+        Ok(())
+    }
+
+    /// Project the journal under the capture lock. None means that no other
+    /// job holds a pin; shared IDs contribute to the union exactly once.
+    fn other_job_pin_union(
+        &self,
+        own_job: Option<&str>,
+        selected: &[String],
+    ) -> Result<Option<u128>, DaemonError> {
         if self.ring.pinned_chunk_ids()?.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut protected: BTreeSet<String> = self
             .ring
@@ -2614,27 +2659,16 @@ impl CapturePipeline {
             .flat_map(|record| record.pinned_chunk_ids)
             .collect();
         if protected.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         protected.extend(selected.iter().cloned());
-        let bytes = protected
-            .iter()
-            .filter_map(|id| self.ring.descriptor(id))
-            .fold(0u64, |sum, c| sum.saturating_add(c.bytes));
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_precision_loss,
-            reason = "configured ring capacity is at most 64 GiB and exactly representable in f64"
-        )]
-        let fraction = bytes as f64 / self.ring.policy().max_ring_bytes.max(1) as f64;
-        if fraction > self.max_pinned_fraction {
-            return Err(DaemonError::PinBudget {
-                pinned_fraction: fraction,
-                max_fraction: self.max_pinned_fraction,
-                failed_save_jobs: 0,
-            });
-        }
-        Ok(())
+        Ok(Some(
+            protected
+                .iter()
+                .filter_map(|id| self.ring.descriptor(id))
+                .map(|c| u128::from(c.bytes))
+                .sum(),
+        ))
     }
 
     /// Builds the immutable [`Phase2Plan`] for already-pinned `chunk_ids`.
@@ -2954,6 +2988,34 @@ fn stream_gap(start: i64, end: i64, detail: String) -> DiscontinuityEvent {
     }
 }
 
+/// Startup recovery of saves, in the order `DaemonServer::start` runs it (S2 / S13).
+///
+/// A save that crashed after Phase 1 pinned its window (pin journal and materialization
+/// parameters are both durable) but before its catalog row was committed is first admitted as
+/// a `Pinned` job; [`Catalog::recover_on_startup_with_pins`] then turns every interrupted job
+/// into `FailedRetryable`, releases the journals of finished jobs and re-creates journals
+/// missing for active ones.
+///
+/// # Errors
+///
+/// Returns [`DaemonError`] if the pin journal, a parameter file or the catalog cannot be read
+/// or written.
+pub fn recover_saves_on_startup(
+    data_dir: &Path,
+    catalog: &Catalog,
+    pins: &PinJournal,
+    now_utc: &str,
+) -> Result<
+    (
+        arb_storage::catalog::RecoveryReport,
+        arb_storage::catalog::PinReconcileReport,
+    ),
+    DaemonError,
+> {
+    recover_provisional_jobs(data_dir, catalog, pins)?;
+    Ok(catalog.recover_on_startup_with_pins(now_utc, pins)?)
+}
+
 pub(super) fn recover_provisional_jobs(
     data_dir: &Path,
     catalog: &Catalog,
@@ -3109,19 +3171,27 @@ fn window_coverage_ms(
     };
     let window = &params.window;
     let (lo, hi) = (window.ingest_start_cont_ns(), window.ingest_end_cont_ns());
-    let boot = window.boot_id().to_owned();
-    let video: Vec<_> = coverage
+    let boot = window.boot_id();
+    let mut video: Vec<_> = coverage
         .video
         .iter()
         .filter(|c| c.key.boot_id == boot)
         .cloned()
         .collect();
+    let mut logcat: Vec<_> = coverage
+        .logcat
+        .iter()
+        .filter(|c| c.key == boot)
+        .cloned()
+        .collect();
+    video.sort_unstable_by_key(|c| c.start_ns);
+    logcat.sort_unstable_by_key(|c| c.start_ns);
     let video_ms = video_from.map_or(0, |from| {
         coverage_duration_in_window(&video, lo.max(from), hi) / 1_000_000
     });
     (
         Some(video_ms),
-        Some(coverage_duration_for_key(&coverage.logcat, &boot, lo, hi) / 1_000_000),
+        Some(coverage_duration_in_window(&logcat, lo, hi) / 1_000_000),
     )
 }
 
@@ -6578,6 +6648,52 @@ mod tests {
     }
 
     #[test]
+    fn pin_fraction_rounds_to_ppm_and_admission_is_total_at_the_edges() {
+        use arb_verified::ring::check_pin_budget_ppm;
+        for (fraction, ppm) in [
+            (0.5, 500_000),
+            (1.0, 1_000_000),
+            (0.0, 0),
+            (-0.25, 0),
+            (f64::NAN, 0),
+            (f64::NEG_INFINITY, 0),
+            (0.000_000_4, 0),
+            (0.000_000_6, 1),
+            (0.333_333_7, 333_334),
+            (2.0, 2_000_000),
+            (f64::INFINITY, u32::MAX),
+        ] {
+            assert_eq!(
+                super::pin_fraction_ppm(fraction),
+                ppm,
+                "fraction {fraction}"
+            );
+        }
+        // No other pin owner charges zero bytes, which every fraction and quota admits.
+        assert!(check_pin_budget_ppm(0, 0, 0));
+        assert!(check_pin_budget_ppm(0, u64::MAX, 0));
+        // A NaN or non-positive fraction admits no charged pin instead of every pin.
+        assert!(!check_pin_budget_ppm(
+            1,
+            u64::MAX,
+            super::pin_fraction_ppm(f64::NAN)
+        ));
+        // Equality is admitted; one byte more is not. A zero quota counts as one byte.
+        assert!(check_pin_budget_ppm(50, 100, 500_000));
+        assert!(!check_pin_budget_ppm(51, 100, 500_000));
+        assert!(check_pin_budget_ppm(1, 0, 1_000_000));
+        assert!(!check_pin_budget_ppm(1, 0, 999_999));
+        assert!(!check_pin_budget_ppm(2, 0, 1_000_000));
+        // Fractions above one and charges beyond the scaling range stay exact.
+        assert!(check_pin_budget_ppm(200, 100, 2_000_000));
+        assert!(!check_pin_budget_ppm(201, 100, 2_000_000));
+        assert!(!check_pin_budget_ppm(u128::MAX, u64::MAX, u32::MAX));
+        let widest = u128::from(u64::MAX) * u128::from(u32::MAX) / 1_000_000;
+        assert!(check_pin_budget_ppm(widest, u64::MAX, u32::MAX));
+        assert!(!check_pin_budget_ppm(widest + 1, u64::MAX, u32::MAX));
+    }
+
+    #[test]
     fn failed_jobs_rescue_at_900_seconds_once_and_respect_pin_capacity() {
         use serde_json::json;
         use std::sync::atomic::Ordering;
@@ -7311,6 +7427,36 @@ mod tests {
             window_anchor: None,
             host_clock_anchor: None,
         }
+    }
+
+    #[test]
+    fn window_coverage_counts_unsorted_video_and_logcat_intervals() {
+        use arb_core::coverage::{CoverageInterval, CoverageSnapshot, VideoCoverageKey};
+
+        let mut params = t6h_gesture_params(None, None);
+        let boot = params.window.boot_id();
+        let mut snapshot = CoverageSnapshot::default();
+        for (start_ns, end_ns) in [(5_000_000, 10_000_000), (0, 3_000_000)] {
+            snapshot.video.push(CoverageInterval {
+                key: VideoCoverageKey {
+                    boot_id: boot.to_owned(),
+                    width: 1080,
+                    height: 2400,
+                },
+                start_ns,
+                end_ns,
+            });
+            snapshot.logcat.push(CoverageInterval {
+                key: boot.to_owned(),
+                start_ns,
+                end_ns,
+            });
+        }
+        params.coverage = Some(snapshot);
+        assert_eq!(
+            super::window_coverage_ms(&params, Some(1_000_000)),
+            (Some(7), Some(8))
+        );
     }
 
     fn t6h_touch_sample(

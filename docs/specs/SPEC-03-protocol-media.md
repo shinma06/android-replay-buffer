@@ -81,7 +81,7 @@ satisfies:
 | ログ | 各端の映像フレームの端末時刻を使い、スリープをまたいでも同じ boot の記録を選ぶ。同期した主行は IN を含み OUT を除く。出力の相対時刻原点は IN |
 | 入力 | 同期した境界横断スワイプは時刻で軌跡を補間し両端を切る。焼き込みでは静止映像でも押下・軌跡・解放・フェードに合わせて保持時間を分割し、操作が見える区間だけ描画する |
 
-K13 の 5 ハーネスは区間・時間保存・表示同値・不正入力・ティック量子化を扱う。実際に書いた動画・AAC・ログ・入力の照合は G3 と実デーモン試験を通す。[メディア計画](../../core/crates/arb-media/src/timeline.rs)・[AAC 切り出し](../../core/crates/arb-media/src/audio/realtime.rs)・[G3](../../core/crates/arb-media/tests/pdd_g3_media_props.rs)・[四ストリーム統合試験](../../core/crates/arbd/tests/t2b_mcp_share_audio_e2e.rs)
+区間の交差、tick 量子化、timescale の引き上げは [`arb-verified::timeline`](../../core/crates/arb-verified/src/timeline.rs) が任意の枚数と `u64` 全域で証明し（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)）、`arb-media` はそれを呼ぶだけで整数の判定を持たない。K13 の 5 ハーネスは同じ入口の区間・時間保存・表示同値・不正入力・ティック量子化を小さな入力で照合する。実際に書いた動画・AAC・ログ・入力の照合は G3 と実デーモン試験を通す。[メディア計画](../../core/crates/arb-media/src/timeline.rs)・[AAC 切り出し](../../core/crates/arb-media/src/audio/realtime.rs)・[G3](../../core/crates/arb-media/tests/pdd_g3_media_props.rs)・[四ストリーム統合試験](../../core/crates/arbd/tests/t2b_mcp_share_audio_e2e.rs)
 
 ### バンドル出力と共有動画
 
@@ -112,4 +112,4 @@ K13 の 5 ハーネスは区間・時間保存・表示同値・不正入力・�
 
 `export.trim` と `export.share_mp4` は焼き込み前の選択枚数 `source_frame_count` と、公開した動画のサンプル数 `exported_frame_count` を返す。`encoding_mode` は焼き込みで再エンコードした場合に `reencode_overlay`、それ以外は `stream_copy`。静止フレームを操作の開始・終了時刻で分割して枚数が変わった場合だけ `frame_count_note: overlay_split_held_frames` が付く。共有 MP4 を生成しないトリムでは、バンドルの動画の枚数を返す。
 
-焼き込みは長い静止区間を分割し、各 stts デルタを正の符号付き 32 bit に収める（K25）。共有 MP4 の一時ファイルを再読込し、サンプル表から映像と音声の尺を測る。再生できない映像デルタ、または要求した映像尺との 250 ms を超える差を検出すると、公開前に `VIDEO_DURATION_INTEGRITY` を返す。応答の requested_duration_ns、actual_video_stream_duration_ns、actual_audio_stream_duration_ns、duration_verified で確認できる。画面境界は同一 boot のライフサイクルログ以降の先頭フレームで、描画完了は画像で確認する。
+焼き込みは長い静止区間を分割し、各 stts デルタを正の符号付き 32 bit に収める（K25）。境界列は 0 で始まり OUT で終わり、全ての画像・操作の開始時刻を通る。この性質は INTENT-003 が任意長で証明する。共有 MP4 の一時ファイルを再読込し、サンプル表から映像と音声の尺を測る。再生できない映像デルタ、または要求した映像尺との 250 ms を超える差を検出すると、公開前に `VIDEO_DURATION_INTEGRITY` を返す。応答の requested_duration_ns、actual_video_stream_duration_ns、actual_audio_stream_duration_ns、duration_verified で確認できる。画面境界は同一 boot のライフサイクルログ以降の先頭フレームで、描画完了は画像で確認する。

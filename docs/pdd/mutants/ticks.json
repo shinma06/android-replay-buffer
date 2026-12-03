@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "kernel": "ticks",
+  "mutants": [
+    {
+      "id": "ticks-exec-negative-floor",
+      "file": "ticks.rs",
+      "find": "Ok(n) => if ticks < 0 { -n }",
+      "replace": "Ok(n) => if ticks < 0 { if (mag * 1_000_000_000) % u128::from(timescale) == 0 { -n } else { -n - 1 } }",
+      "why": "K9-2。余りのある負の商を床に丸める。",
+      "witness": "ticks_to_ns_signed"
+    },
+    {
+      "id": "ticks-exec-negative-overflow",
+      "file": "ticks.rs",
+      "find": "Err(_) => if ticks < 0 { i64::MIN }",
+      "replace": "Err(_) => if ticks < 0 { i64::MAX }",
+      "why": "K9-2。負の飽和先を逆にする。",
+      "witness": "ticks_to_ns_signed"
+    },
+    {
+      "id": "ticks-exec-signed-micros",
+      "file": "ticks.rs",
+      "find": "(mag * 1_000_000_000)",
+      "replace": "(mag * 1_000_000)",
+      "why": "K9-2・K9-5。符号付き変換を μs にする。",
+      "witness": "ticks_to_ns_signed"
+    },
+    {
+      "id": "ticks-exec-premature-division",
+      "file": "ticks.rs",
+      "find": "(u128::from(ticks) * 1_000_000_000) / u128::from(timescale)",
+      "replace": "(u128::from(ticks) / u128::from(timescale)) * 1_000_000_000",
+      "why": "K9-1。最初に除算して端数を失う。",
+      "witness": "ticks_to_ns_unsigned"
+    },
+    {
+      "id": "ticks-exec-unsigned-wrap",
+      "file": "ticks.rs",
+      "find": "u64::try_from(q).unwrap_or(u64::MAX)",
+      "replace": "u64::try_from(q).unwrap_or(0)",
+      "why": "K9-1。飽和時に 0 に戻す。",
+      "witness": "ticks_to_ns_unsigned"
+    },
+    {
+      "id": "ticks-exec-drop-sign",
+      "file": "ticks.rs",
+      "find": "Ok(n) => if ticks < 0 { -n } else { n }",
+      "replace": "Ok(n) => n",
+      "why": "K9-2・K9-3。負の時刻の符号を落とす。",
+      "witness": "ticks_to_ns_signed"
+    },
+    {
+      "id": "ticks-exec-positive-overflow",
+      "file": "ticks.rs",
+      "find": "Err(_) => if ticks < 0 { i64::MIN } else { i64::MAX }",
+      "replace": "Err(_) => i64::MIN",
+      "why": "K9-2。正の飽和先を逆にする。",
+      "witness": "ticks_to_ns_signed"
+    },
+    {
+      "id": "ticks-exec-unsigned-micros",
+      "file": "ticks.rs",
+      "find": "u128::from(ticks) * 1_000_000_000",
+      "replace": "u128::from(ticks) * 1_000_000",
+      "why": "K9-1・K9-5。符号なしの変換を μs にする。",
+      "witness": "ticks_to_ns_unsigned"
+    },
+    {
+      "id": "ticks-exec-lose-magnitude",
+      "file": "ticks.rs",
+      "find": "if ticks < 0 { -wide } else { wide }",
+      "replace": "wide",
+      "why": "K9-2。負の入力を符号なしへ直接変換して 0 に落とす。",
+      "witness": "ticks_to_ns_signed"
+    },
+    {
+      "id": "ticks-exec-nearest-not-floor",
+      "file": "ticks.rs",
+      "find": "(u128::from(ticks) * 1_000_000_000)",
+      "replace": "(u128::from(ticks) * 1_000_000_000 + u128::from(timescale) / 2)",
+      "why": "K9-1。切り捨てを最近接にする。",
+      "witness": "ticks_to_ns_unsigned"
+    },
+    {
+      "id": "ticks-spec-loose-unsigned-low",
+      "file": "ticks.rs",
+      "find": "ensures ns == vstd::math::min(u64::MAX",
+      "replace": "ensures ns <= vstd::math::min(u64::MAX",
+      "why": "K9-1。任意の過小値を許す。",
+      "witness": "example_tick_result"
+    },
+    {
+      "id": "ticks-spec-loose-unsigned-high",
+      "file": "ticks.rs",
+      "find": "ensures ns == vstd::math::min(u64::MAX",
+      "replace": "ensures ns >= vstd::math::min(u64::MAX",
+      "why": "K9-1。任意の過大値を許す。",
+      "witness": "example_tick_result"
+    },
+    {
+      "id": "ticks-spec-loose-signed",
+      "file": "ticks.rs",
+      "find": "ensures ns == vstd::math::max(i64::MIN",
+      "replace": "ensures ns >= vstd::math::max(i64::MIN",
+      "why": "K9-2。負の値をゼロに変えられる。",
+      "witness": "example_tick_result"
+    },
+    {
+      "id": "ticks-spec-floor-negative",
+      "file": "ticks.rs",
+      "find": "-quotient(-(t as int), scale)",
+      "replace": "((t as int) * 1_000_000_000) / (scale as int)",
+      "why": "K9-2。数学的な床を負の時刻にも適用する。",
+      "witness": "example_tick_result"
+    },
+    {
+      "id": "ticks-spec-early-saturation",
+      "file": "ticks.rs",
+      "find": "vstd::math::min(u64::MAX as int, quotient",
+      "replace": "vstd::math::min(u64::MAX - 1, quotient",
+      "why": "K9-1。飽和点を 1 減らす。",
+      "witness": "example_tick_result"
+    },
+    {
+      "id": "ticks-spec-unsigned-domain",
+      "file": "ticks.rs",
+      "find": "requires timescale > 0,\n    ensures ns == vstd::math::min",
+      "replace": "requires timescale > 1,\n    ensures ns == vstd::math::min",
+      "why": "K9-1。正当な timescale 1 を排除する。",
+      "witness": "lemma_public_domain"
+    },
+    {
+      "id": "ticks-spec-signed-domain",
+      "file": "ticks.rs",
+      "find": "requires timescale > 0,\n    ensures ns == vstd::math::max",
+      "replace": "requires timescale > 1,\n    ensures ns == vstd::math::max",
+      "why": "K9-2。符号付き変換で timescale 1 を排除する。",
+      "witness": "lemma_public_domain"
+    },
+    {
+      "id": "ticks-spec-round-trip-overclaim",
+      "file": "ticks.rs",
+      "find": "requires 1 <= ts <= 500_000_000, quotient",
+      "replace": "requires 1 <= ts <= 1_000_000_000, quotient",
+      "why": "K9-6。3 tick・800 MHz で成り立たない範囲まで逆変換を主張する。",
+      "witness": "lemma_round_trip_result"
+    },
+    {
+      "id": "ticks-spec-round-trip-first-false",
+      "file": "ticks.rs",
+      "find": "requires 1 <= ts <= 500_000_000, quotient",
+      "replace": "requires 1 <= ts <= 500_000_003, quotient",
+      "why": "K9-6。逆変換が最初に破れる 500,000,003 Hz（166,666,668 tick）まで主張を広げる。",
+      "witness": "lemma_round_trip_result"
+    }
+  ]
+}

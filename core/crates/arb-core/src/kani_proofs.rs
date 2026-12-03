@@ -5,11 +5,11 @@
 //!
 //! Compiled only under `cargo kani` (`cfg(kani)`); unwinding assertions stay enabled.
 //!
-//! Harnesses gated by `cfg_attr(feature = "kani-extended", kani::proof, ...)` did not verify
-//! within five minutes locally (Kani 0.68 / CBMC 6.11). They run only with
-//! `cargo kani -p <crate> --features kani-extended` and in the non-blocking `kani-extended`
-//! job of `.github/workflows/pdd-kani.yml`; `docs/proofs/tcb-axioms.md` §3 lists them.
-#![cfg_attr(not(feature = "kani-extended"), allow(dead_code))]
+//! Every harness here is required. The select, clock, ring, stride and coverage kernels in
+//! `arb_verified` prove K2, K3, K4, K7 decimation and K14 for arbitrary lengths, so their harnesses here are lightweight CBMC
+//! cross-checks of those kernels and their wrappers (X1 seam). K6 monotonicity on displays that
+//! are not a power of two rests on the IEEE 754 rounding axiom TCB-29
+//! (`docs/proofs/tcb-axioms.md`).
 
 // K11 (PDD G8): live audio policy harnesses, kept in their own file.
 mod k11_audio_policy;
@@ -35,9 +35,11 @@ use crate::state::{
     RingEvictionPlanner, RingWriteDecision, SaveJob, SaveJobEvent, SaveJobState,
 };
 use crate::time::{
-    ClockTimeline, ClockTimelineConfig, DeviceClockTriple, PcSyncProbe, TimeAlignment,
-    TimestampSemantics, UncertaintyReason,
+    ClockTimeline, ClockTimelineConfig, PcSyncProbe, TimeAlignment, TimestampSemantics,
+    UncertaintyReason,
 };
+use arb_verified::clock::Triple;
+use arb_verified::select::{AlignMeta, RecMeta, WinKind, WinMeta};
 
 fn any_boot() -> String {
     if kani::any() {
@@ -45,10 +47,6 @@ fn any_boot() -> String {
     } else {
         "b".to_owned()
     }
-}
-
-fn any_alignment() -> TimeAlignment {
-    alignment_of(kani::any::<u8>() % 3)
 }
 
 fn alignment_of(variant: u8) -> TimeAlignment {
@@ -349,71 +347,14 @@ fn k2_select_records_equals_trim_with_empty_sidecar_n1() {
     k2_equivalence(1);
 }
 
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_select_records_equals_trim_with_empty_sidecar_n2() {
-    k2_equivalence(2);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(5))]
-fn k2_select_records_equals_trim_with_empty_sidecar_n3() {
-    k2_equivalence(3);
-}
-
-/// K2 prior-sidecar body for concrete counts; split per shape because the symbolic-count
-/// variant exhausted CBMC memory.
-fn k2_prior_sidecar(n_prior: usize, n_main: usize) {
-    let prior = any_records(n_prior, 100);
-    let main = any_records(n_main, 0);
-    let prior_truncated = usize::from(kani::any::<u8>() % 4);
-    let window = small_window("a");
-    let policy = any_policy();
-    let p = select_for_trim_with_truncated(main, prior, prior_truncated, &window, &policy);
-    assert!(
-        p.main.iter().all(|r| r.payload < 100),
-        "prior sidecar never promoted to main"
-    );
-    assert_eq!(
-        p.main.len() + p.unanchored.len() + p.unanchored_truncated_count + p.excluded_count,
-        n_main + n_prior + prior_truncated,
-        "conservation incl. prior sidecar and prior truncated count"
-    );
-    assert!(p.unanchored.len() <= policy.max_unanchored_records);
-    let bytes: usize = p.unanchored.iter().map(|r| r.estimated_bytes).sum();
-    assert!(bytes <= policy.max_unanchored_bytes);
-    // Prior entries are admitted first: a new record can only sit before none of them.
-    let mut seen_new = false;
-    for r in &p.unanchored {
-        if r.payload < 100 {
-            seen_new = true;
-        } else {
-            assert!(
-                !seen_new,
-                "prior sidecar entries are quarantined before new records"
-            );
-        }
-    }
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_prior_sidecar_none_main_two() {
-    k2_prior_sidecar(0, 2);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_prior_sidecar_one_consumes_budget_first() {
-    k2_prior_sidecar(1, 1);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k2_prior_sidecar_two_consumes_budget_first() {
-    k2_prior_sidecar(2, 1);
-}
-
 // K2 slice level: the real `partition_with` core that `select_records` /
-// `select_for_trim_with_truncated` call, run on fixed stack arrays of `Copy` records whose
-// membership is symbolic (the composed classifier `classify_record` is K1's job). No `String`,
-// `TimeAlignment` or output `Vec` is built, which is what ran the full-`Vec` harnesses above
-// out of memory.
+// `select_for_trim_with_truncated` call, which applies the same verified `Pass::advance`
+// transition as `arb_verified::select::partition`. It runs on fixed stack arrays of `Copy` records whose
+// membership is symbolic: `k2_meta` gives each record the kernel alignment that has exactly that
+// membership in `K2_WINDOW_NS` (classification over the full domain is K1's job). No `String`
+// or `TimeAlignment` is built, which is what ran the full-`Vec` harnesses above out of memory.
+// The result is checked against an independent record-by-record reference walk, so these
+// harnesses are a differential cross-check of the verified kernel and of the glue around it.
 #[derive(Debug, Clone, Copy)]
 struct K2Rec {
     tag: u8,
@@ -422,7 +363,7 @@ struct K2Rec {
     bytes: usize,
 }
 
-/// Never read: `partition_with` takes membership from its `classify` argument.
+/// Never read: `partition_with` takes the kernel's view of a record from its `meta_of` argument.
 static K2_ALIGNMENT: TimeAlignment = TimeAlignment::Unanchored {
     pc_ingest_cont_ns: 0,
     reason: UncertaintyReason::NoClockAnchor,
@@ -443,6 +384,36 @@ impl AlignedRecord for K2Rec {
 /// Prior sidecar records carry tags `>= K2_PRIOR`.
 const K2_PRIOR: u8 = 100;
 const K2_MAX: usize = 4;
+/// Time interval of the slice window; `k2_meta` places every record relative to it.
+const K2_WINDOW_NS: (i64, i64) = (0, 10);
+
+/// The kernel's view of `r`: an alignment whose membership in `K2_WINDOW_NS` is `r.membership`.
+fn k2_meta(r: &K2Rec) -> RecMeta {
+    let align = match r.membership {
+        Membership::InRange => AlignMeta::Anchored {
+            same_boot: true,
+            boottime_ns: 5,
+            half_width_ns: 0,
+        },
+        Membership::OutOfRange => AlignMeta::Anchored {
+            same_boot: true,
+            boottime_ns: 20,
+            half_width_ns: 0,
+        },
+        Membership::UncertainTime(UncertainPlacement::PartialOverlap) => AlignMeta::Bounded {
+            same_boot: true,
+            lo_ns: 5,
+            hi_ns: 20,
+        },
+        Membership::UncertainTime(UncertainPlacement::UnanchoredProximity) => AlignMeta::Unanchored,
+    };
+    RecMeta {
+        align,
+        ingest_ns: r.ingest,
+        bytes: r.bytes,
+        frame_index: None,
+    }
+}
 
 fn any_k2_rec(tag: u8) -> K2Rec {
     K2Rec {
@@ -497,14 +468,20 @@ fn k2_slice_case<const P: usize, const M: usize>(prior_truncated: usize) -> K2Ou
         main,
         prior,
         prior_truncated,
-        ingest_window,
+        WinMeta {
+            kind: WinKind::RealElapsed,
+            start_ns: K2_WINDOW_NS.0,
+            end_ns: K2_WINDOW_NS.1,
+            ingest_start_ns: ingest_window.0,
+            ingest_end_ns: ingest_window.1,
+        },
         &policy,
         |r| {
             assert!(
                 r.tag < K2_PRIOR,
                 "prior sidecar records are never classified"
             );
-            r.membership
+            k2_meta(r)
         },
         |lane, r| {
             out[out_len] = (lane, r.tag);
@@ -725,22 +702,6 @@ fn k3_elapsed_same_boot() {
     }
 }
 
-fn timeline_with_triples(n: usize) -> ClockTimeline {
-    let mut tl = ClockTimeline::new(ClockTimelineConfig::new());
-    let mut i = 0;
-    while i < n {
-        let t = DeviceClockTriple {
-            boot_id: "a".to_owned(),
-            boottime_ns: kani::any(),
-            monotonic_ns: kani::any(),
-            realtime_ns: kani::any(),
-        };
-        let _ = tl.ingest_device_triple(t, kani::any());
-        i += 1;
-    }
-    tl
-}
-
 fn assert_well_formed(al: &TimeAlignment) {
     if let TimeAlignment::Bounded {
         min_boottime_ns,
@@ -752,79 +713,13 @@ fn assert_well_formed(al: &TimeAlignment) {
     }
 }
 
-/// Split per concrete triple count: the symbolic-count variant exceeded the 15-minute CBMC
-/// timebox (three fully symbolic `ingest_device_triple` calls). Even one triple stays
-/// `kani-extended`: building any `ClockTimeline` goes through `ingest_device_triple`, whose
-/// `BTreeMap<String, BootEpochState>` entry, `String` clone and `Vec<DiscontinuityEvent>`
-/// drop glue exhaust CBMC memory (> 30 GB), with or without a `std::fmt::format` stub; a
-/// single concrete-key `BTreeMap` insert alone takes ~31 s.
-fn k3_map_device_boot_isolated(n: usize) {
-    let tl = timeline_with_triples(n);
-    let mono: i64 = kani::any();
-    let al = tl.map_device_monotonic("a", mono, TimestampSemantics::InputEventTime, 7);
-    assert_well_formed(&al);
-    let cross = tl.map_device_monotonic("b", mono, TimestampSemantics::InputEventTime, 7);
-    assert!(
-        matches!(cross, TimeAlignment::Unanchored { .. }),
-        "cross-boot never anchored"
-    );
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k3_map_device_one_triple_no_panic_and_boot_isolated() {
-    k3_map_device_boot_isolated(1);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k3_map_device_two_triples_no_panic_and_boot_isolated() {
-    k3_map_device_boot_isolated(2);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(4))]
-fn k3_map_device_monotonic_monotone_on_two_triples() {
-    let tl = timeline_with_triples(2);
-    let (m1, m2): (i64, i64) = (kani::any(), kani::any());
-    kani::assume(m1 <= m2);
-    let a1 = tl.map_device_monotonic("a", m1, TimestampSemantics::InputEventTime, 0);
-    let a2 = tl.map_device_monotonic("a", m2, TimestampSemantics::InputEventTime, 0);
-    if let (
-        TimeAlignment::Anchored {
-            boottime_ns: b1, ..
-        },
-        TimeAlignment::Anchored {
-            boottime_ns: b2, ..
-        },
-    ) = (&a1, &a2)
-    {
-        assert!(b1 <= b2, "anchored monotonic mapping is order preserving");
-    }
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(5))]
-fn k3_map_logcat_wall_no_panic_and_causal_ceiling() {
-    let n = usize::from(kani::any::<u8>() % 3) + 1;
-    let tl = timeline_with_triples(n);
-    let header: i64 = kani::any();
-    let read: Option<i64> = if kani::any() { Some(kani::any()) } else { None };
-    let al = tl.map_logcat_wall("a", header, read, 3);
-    assert_well_formed(&al);
-    if let (TimeAlignment::Anchored { boottime_ns, .. }, Some(read_bt)) = (&al, read) {
-        let tol = i128::from(tl.config().wall_jump_threshold_ns);
-        assert!(
-            i128::from(*boottime_ns) <= i128::from(read_bt) + tol,
-            "never after read ceiling"
-        );
-    }
-    let cross = tl.map_logcat_wall("b", header, read, 3);
-    assert!(matches!(cross, TimeAlignment::Unanchored { .. }));
-}
-
-// K3 slice level: the real `map_*_in_epoch` bodies that `map_device_monotonic` /
-// `map_logcat_wall` call once `epochs.get(boot_id)` has selected a boot epoch, run on fixed
-// stack arrays instead of a `ClockTimeline` built through `ingest_device_triple`.
-fn any_triple() -> DeviceClockTriple {
-    DeviceClockTriple {
-        boot_id: "a".to_owned(),
+// K3 slice level: the real `map_*_in_epoch` wrappers that `map_device_monotonic` /
+// `map_logcat_wall` call once `epochs.get(boot_id)` has selected a boot epoch (TCB-15), run on
+// fixed stack arrays. `arb_verified::clock` proves the placement for arbitrary lengths
+// (`docs/pdd/INTENT-007-clock-mapping.md`); these cross-check the kernel together with the
+// lifting to `TimeAlignment` on up to three triples.
+fn any_triple() -> Triple {
+    Triple {
         boottime_ns: kani::any(),
         monotonic_ns: kani::any(),
         realtime_ns: kani::any(),
@@ -855,7 +750,7 @@ fn assert_tagged(al: &TimeAlignment, boot_id: &str, pc_ingest_cont_ns: i64) {
     }
 }
 
-fn k3_slice_monotonic_no_panic(triples: &[DeviceClockTriple], mono: i64) -> TimeAlignment {
+fn k3_slice_monotonic_no_panic(triples: &[Triple], mono: i64) -> TimeAlignment {
     let cfg = any_config();
     let al = ClockTimeline::map_monotonic_in_epoch(
         &cfg,
@@ -904,6 +799,9 @@ fn k3_slice_map_monotonic_two_triples_no_panic_and_boot_tagged() {
 
 /// Domain: the ingest invariant. `ingest_device_triple` drops a triple whose `monotonic_ns` or
 /// `boottime_ns` is below the previous one, so an epoch's triples are non-decreasing in both.
+/// Two triples form one pair, inside which anchors keep the order of their timestamps. Across
+/// three or more triples only `b1 - half_width_1 <= b2` holds (finding F1, proved as
+/// `arb_verified::clock::lemma_monotonic_order`).
 #[kani::proof]
 #[kani::unwind(4)]
 fn k3_slice_map_monotonic_monotone_on_two_ingest_ordered_triples() {
@@ -932,15 +830,14 @@ fn k3_slice_map_monotonic_monotone_on_two_ingest_ordered_triples() {
         },
     ) = (map(m1), map(m2))
     {
-        assert!(b1 <= b2, "anchored monotonic mapping is order preserving");
+        assert!(b1 <= b2, "anchors inside one pair keep the timestamp order");
     }
 }
 
-/// `wall_jump_indices` ranges over every strictly increasing index set with `idx + 1 < n`
-/// (what `ingest_device_triple` can record), independent of the triples: a superset of the
-/// reachable epochs.
+/// `wall_jump_indices` must be strictly increasing with `idx + 1 < n`, which is what
+/// `arb_verified::clock::ingest_triple` records (C-1).
 fn k3_slice_logcat_ceiling(
-    triples: &[DeviceClockTriple],
+    triples: &[Triple],
     wall_jump_indices: &[usize],
     read: Option<i64>,
     cfg: &ClockTimelineConfig,
@@ -1036,7 +933,8 @@ fn k3_slice_logcat_jump_between(
     let (jump_start, jump_end) = (t0.boottime_ns, t1.boottime_ns);
     kani::assume(jump_start <= jump_end);
     if let Some(forward) = forward_jump {
-        kani::assume((t0.wall_offset_ns() <= t1.wall_offset_ns()) == forward);
+        let wall_offset = |t: &Triple| i128::from(t.realtime_ns) - i128::from(t.boottime_ns);
+        kani::assume((wall_offset(t0) <= wall_offset(t1)) == forward);
     }
     let read = region.map(|r| {
         let read_bt: i64 = kani::any();
@@ -1154,45 +1052,20 @@ fn k3_slice_map_logcat_wall_two_triples_jump_between_without_read() {
     assert_tagged(&al, "a", 3);
 }
 
-/// Three triples, every reachable wall-jump index set (`idx + 1 < 3`).
-#[cfg_attr(feature = "kani-extended", kani::proof, kani::unwind(5))]
-fn k3_slice_map_logcat_wall_three_triples_with_jumps_causal_ceiling() {
-    let jumps: &[usize] = match kani::any::<u8>() % 3 {
-        0 => &[0],
-        1 => &[1],
-        _ => &[0, 1],
-    };
-    k3_slice_logcat_ceiling(
-        &[any_triple(), any_triple(), any_triple()],
-        jumps,
-        any_read(),
-        &any_config(),
-    );
-}
-
 // ---------------------------------------------------------------- K4
 /// One-byte chunk IDs: `chunk_id` breaks `created_cont_ns` ties in the planner's sort and is
 /// compared for pin protection, so longer IDs only add `memcmp` work.
 const IDS: [&str; 4] = ["a", "b", "c", "d"];
 
-fn any_chunks(n: usize, small: bool) -> Vec<RingChunkMeta> {
+fn any_chunks(n: usize) -> Vec<RingChunkMeta> {
     let mut v = Vec::new();
     let mut i = 0;
     while i < n {
-        let bytes: u64 = if small {
-            u64::from(kani::any::<u8>())
-        } else {
-            kani::any()
-        };
         v.push(RingChunkMeta {
             chunk_id: IDS[i].to_owned(),
             created_cont_ns: i64::from(kani::any::<i8>()),
-            duration_ns: if small {
-                u64::from(kani::any::<u8>())
-            } else {
-                kani::any()
-            },
-            bytes,
+            duration_ns: u64::from(kani::any::<u8>()),
+            bytes: u64::from(kani::any::<u8>()),
             status: if kani::any() {
                 RingChunkStatus::Open
             } else {
@@ -1253,19 +1126,11 @@ struct K4Case {
     decision: RingWriteDecision,
 }
 
-fn k4_case(n: usize, small: bool) -> K4Case {
-    let chunks = any_chunks(n, small);
+fn k4_case(n: usize) -> K4Case {
+    let chunks = any_chunks(n);
     let policy = RingBudgetPolicy {
-        max_ring_bytes: if small {
-            u64::from(kani::any::<u16>())
-        } else {
-            kani::any()
-        },
-        max_ring_duration_ns: if small {
-            u64::from(kani::any::<u16>())
-        } else {
-            kani::any()
-        },
+        max_ring_bytes: u64::from(kani::any::<u16>()),
+        max_ring_duration_ns: u64::from(kani::any::<u16>()),
         min_free_disk_bytes: kani::any(),
     };
     let (incoming, free): (u64, u64) = (kani::any(), kani::any());
@@ -1279,6 +1144,10 @@ fn k4_case(n: usize, small: bool) -> K4Case {
     }
 }
 
+fn k4_eligible(chunk: &RingChunkMeta) -> bool {
+    chunk.status == RingChunkStatus::Closed && chunk.pin == PinStatus::Unpinned
+}
+
 /// Safety half of K4: every evicted ID names an evictable input chunk (REQ-04), an allowed
 /// write fits the byte quota and the free-space floor, and every stop decision is justified.
 fn check_plan_safety(c: &K4Case) {
@@ -1288,16 +1157,21 @@ fn check_plan_safety(c: &K4Case) {
             let mut freed: u128 = 0;
             for id in evict_chunk_ids {
                 let i = chunk_index(&c.chunks, id);
-                assert!(c.chunks[i].is_evictable(), "REQ-04 pin protection");
+                assert!(k4_eligible(&c.chunks[i]), "REQ-04 pin protection");
                 freed += u128::from(c.chunks[i].bytes);
             }
             assert!(total - freed + u128::from(c.incoming) <= u128::from(c.policy.max_ring_bytes));
-            assert!(c.free.saturating_sub(c.incoming) >= c.policy.min_free_disk_bytes);
+            assert!(
+                c.free
+                    .checked_sub(c.incoming)
+                    .is_some_and(|after| after >= c.policy.min_free_disk_bytes)
+            );
         }
         RingWriteDecision::StopStoragePressure { .. } => {
             assert!(
-                c.free < c.policy.min_free_disk_bytes
-                    || c.free.saturating_sub(c.incoming) < c.policy.min_free_disk_bytes
+                c.free
+                    .checked_sub(c.incoming)
+                    .is_none_or(|after| after < c.policy.min_free_disk_bytes)
             );
         }
         RingWriteDecision::ChunkTooLarge => {
@@ -1307,7 +1181,7 @@ fn check_plan_safety(c: &K4Case) {
             let protected: u128 = c
                 .chunks
                 .iter()
-                .filter(|m| !m.is_evictable())
+                .filter(|m| !k4_eligible(m))
                 .map(|m| u128::from(m.bytes))
                 .sum();
             assert!(protected + u128::from(c.incoming) > u128::from(c.policy.max_ring_bytes));
@@ -1319,125 +1193,12 @@ fn check_plan_safety(c: &K4Case) {
     }
 }
 
-/// Ordering half of K4 (reachable only with two or more chunks): evicted IDs are strictly
-/// increasing in planner order and older than every evictable chunk kept. For distinct keys
-/// this is "oldest-first prefix of the evictable chunks", checked without re-sorting a
-/// symbolic-length `Vec`.
-fn check_plan_order(c: &K4Case) {
-    if let RingWriteDecision::Allow { evict_chunk_ids } = &c.decision {
-        let n = c.chunks.len();
-        let mut evicted = [false; IDS.len()];
-        let mut prev: Option<usize> = None;
-        for id in evict_chunk_ids {
-            let i = chunk_index(&c.chunks, id);
-            if let Some(p) = prev {
-                assert!(older(&c.chunks, p, i), "oldest-first order");
-            }
-            prev = Some(i);
-            evicted[i] = true;
-        }
-        let mut kept = 0;
-        while kept < n {
-            if c.chunks[kept].is_evictable() && !evicted[kept] {
-                let mut e = 0;
-                while e < n {
-                    if evicted[e] {
-                        assert!(older(&c.chunks, e, kept), "oldest-first prefix");
-                    }
-                    e += 1;
-                }
-            }
-            kept += 1;
-        }
-    }
-}
-
-fn check_plan(n: usize, small: bool) {
-    let c = k4_case(n, small);
-    check_plan_safety(&c);
-    check_plan_order(&c);
-}
-
 /// One chunk: the safety half only, since the ordering obligations need two chunks.
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::stub(alloc::slice::stable_sort, stable_sort_stub)]
 fn k4_ring_eviction_plan_realistic_sizes_n1() {
-    check_plan_safety(&k4_case(1, true));
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_realistic_sizes_n2() {
-    check_plan(2, true);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_realistic_sizes_n3() {
-    check_plan(3, true);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_realistic_sizes_n4() {
-    check_plan(4, true);
-}
-
-/// Same one-chunk safety half over full-`u64` sizes. Kept `kani-extended` conservatively: it took
-/// 24 s locally but 68 s on the CI Linux runner (docs/proofs/tcb-axioms.md §3.1). Splitting it per
-/// `(status, pin)` or per evictable/protected chunk, or switching to MiniSat or Kissat, did not
-/// bring a single harness below 17 s locally (one SAT call dominates).
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n1() {
-    check_plan_safety(&k4_case(1, false));
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n2() {
-    check_plan(2, false);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n3() {
-    check_plan(3, false);
-}
-
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(6),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_ring_eviction_plan_extreme_u64_n4() {
-    check_plan(4, false);
+    check_plan_safety(&k4_case(1));
 }
 
 // K4 slice level: the real `plan_refs` core that `RingEvictionPlanner::plan` calls, run on a
@@ -1501,7 +1262,7 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
     while i < N {
         total += u128::from(chunks[i].bytes);
         total_dur += u128::from(chunks[i].duration_ns);
-        if chunks[i].is_evictable() {
+        if k4_eligible(&chunks[i]) {
             evictable_n += 1;
         } else {
             protected += u128::from(chunks[i].bytes);
@@ -1511,8 +1272,9 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
         }
         i += 1;
     }
-    let pressure = free < policy.min_free_disk_bytes
-        || free.saturating_sub(incoming) < policy.min_free_disk_bytes;
+    let pressure = free
+        .checked_sub(incoming)
+        .is_none_or(|after| after < policy.min_free_disk_bytes);
     let max_bytes = u128::from(policy.max_ring_bytes);
     let max_dur = u128::from(policy.max_ring_duration_ns);
     let inc = u128::from(incoming);
@@ -1528,7 +1290,7 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
             while j < evict_count {
                 let e = chunk_index(chunks, &order[j].chunk_id);
                 assert!(e < N, "evicted index names an input chunk");
-                assert!(chunks[e].is_evictable(), "REQ-04 pin protection");
+                assert!(k4_eligible(&chunks[e]), "REQ-04 pin protection");
                 assert!(
                     j == 0 || older(chunks, chunk_index(chunks, &order[j - 1].chunk_id), e),
                     "oldest-first order"
@@ -1552,7 +1314,7 @@ fn k4_slice_case<const N: usize>(chunks: &[RingChunkMeta; N], small: bool) -> Ri
                 let mut e = 0;
                 while e < N {
                     assert!(
-                        !chunks[kept].is_evictable()
+                        !k4_eligible(&chunks[kept])
                             || evicted[kept]
                             || !evicted[e]
                             || older(chunks, e, kept),
@@ -1607,13 +1369,13 @@ fn k4_cover_order<const N: usize>(chunks: &[RingChunkMeta; N], plan: RingPlan) {
     );
     kani::cover!(
         matches!(plan, RingPlan::Allow { evict_count: 1 })
-            && chunks.iter().filter(|c| c.is_evictable()).count() >= 2,
+            && chunks.iter().filter(|c| k4_eligible(c)).count() >= 2,
         "oldest evicted, younger evictable kept"
     );
     kani::cover!(
         matches!(plan, RingPlan::Allow { evict_count } if evict_count >= 1)
-            && chunks[N - 2].is_evictable()
-            && chunks[N - 1].is_evictable()
+            && k4_eligible(&chunks[N - 2])
+            && k4_eligible(&chunks[N - 1])
             && chunks[N - 2].created_cont_ns == chunks[N - 1].created_cont_ns,
         "created_cont_ns tie broken by chunk_id"
     );
@@ -1639,7 +1401,7 @@ fn k4_cover_pin_blocks(plan: RingPlan) {
 fn k4_cover_pin_skipped(chunks: &[RingChunkMeta; 2], pinned: usize, plan: RingPlan) {
     kani::cover!(
         matches!(plan, RingPlan::Allow { evict_count: 1 })
-            && chunks[1 - pinned].is_evictable()
+            && k4_eligible(&chunks[1 - pinned])
             && older(chunks, pinned, 1 - pinned),
         "older pinned chunk skipped, younger chunk evicted"
     );
@@ -1687,8 +1449,9 @@ fn k4_slice_plan_n2_pinned_pinned() {
     );
 }
 
-/// Full-`u64` sizes, one chunk: the slice core replaces the `Vec`/`String` path of
-/// `k4_ring_eviction_plan_extreme_u64_n1` and proves the full contract, not only safety.
+/// Full-`u64` sizes, one chunk: the full contract, not only safety. Arbitrary chunk counts and
+/// the full `u64`/`u128` domain are proved unboundedly by `arb_verified::ring` (Verus); this
+/// harness stays as a lightweight CBMC cross-check of that kernel (X1 seam).
 #[kani::proof]
 #[kani::unwind(2)]
 #[kani::stub(alloc::slice::stable_sort, stable_sort_stub)]
@@ -1700,20 +1463,6 @@ fn k4_slice_plan_extreme_u64_n1() {
         "full-u64 chunk evicted"
     );
     k4_cover_pin_blocks(plan);
-}
-
-/// Full-`u64` sizes, two chunks. Kept `kani-extended`: 18 s locally, too little margin for the
-/// ~2.8x slower CI runner.
-#[cfg_attr(
-    feature = "kani-extended",
-    kani::proof,
-    kani::unwind(3),
-    kani::stub(alloc::slice::stable_sort, stable_sort_stub)
-)]
-fn k4_slice_plan_extreme_u64_n2() {
-    let chunks = [any_chunk(0, None, false), any_chunk(1, None, false)];
-    let plan = k4_slice_case(&chunks, false);
-    k4_cover_order(&chunks, plan);
 }
 
 // ---------------------------------------------------------------- K5
@@ -1987,34 +1736,6 @@ fn k5_bundle_lifecycle() {
 }
 
 // ---------------------------------------------------------------- K6 (arb-core half)
-/// The bounds half is promoted as `k6_map_touch_to_frame_bounds_and_domain`. Monotonicity
-/// compares two symbolic `f64` divisions and stays `kani-extended`: it did not finish within
-/// 250 s even with fixed `1080 -> 460` dimensions.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_map_touch_to_frame_bounds_and_monotonic() {
-    let dw: u32 = kani::any();
-    let dh: u32 = kani::any();
-    let fw: u32 = kani::any();
-    let fh: u32 = kani::any();
-    kani::assume(dw > 0 && dh > 0 && fw > 0 && fh > 0);
-    kani::assume(dw <= 1 << 14 && dh <= 1 << 14 && fw <= 1 << 14 && fh <= 1 << 14);
-    let x1: f64 = kani::any();
-    let x2: f64 = kani::any();
-    let y: f64 = kani::any();
-    let r1 = map_touch_to_frame(x1, y, Some(dw), Some(dh), fw, fh);
-    let r2 = map_touch_to_frame(x2, y, Some(dw), Some(dh), fw, fh);
-    if let Some((px, py)) = r1 {
-        assert!(px >= 0.0 && px <= f64::from(fw - 1) && py >= 0.0 && py <= f64::from(fh - 1));
-    } else {
-        assert!(!(x1 >= 0.0 && x1 <= f64::from(dw) && y >= 0.0 && y <= f64::from(dh)));
-    }
-    if let (Some((p1, _)), Some((p2, _))) = (r1, r2) {
-        if x1 <= x2 {
-            assert!(p1 <= p2, "monotonic non-decreasing");
-        }
-    }
-}
-
 /// Bounds half of K6 with symbolic display/frame dimensions (`<= 2^14`, including `0`), every
 /// display-geometry shape and arbitrary `f64` coordinates (including NaN and infinities).
 #[kani::proof]
@@ -2093,7 +1814,7 @@ fn k6_axis_monotone_on_integer_pixels(axis_x: bool, display: u32, frame: u32) {
 }
 
 /// Domain: every `f64` in `0.0..=display` (`NaN` / out of range map to `None`, covered by
-/// `k6_map_touch_to_frame_bounds_and_monotonic`'s bounds half), concrete dimensions.
+/// `k6_map_touch_to_frame_bounds_and_domain`), concrete dimensions.
 fn k6_axis_monotone_on_any_f64(axis_x: bool, display: u32, frame: u32) {
     let (c1, c2): (f64, f64) = (kani::any(), kani::any());
     let d = f64::from(display);
@@ -2131,17 +1852,6 @@ fn k6_monotonic_y_integer_pixels_2160_to_1080() {
     k6_axis_monotone_on_integer_pixels(false, 2160, 1080);
 }
 
-/// Domain: integer pixels, symbolic dimensions up to 4096. CBMC ceiling: symbolic divisor
-/// exceeded five minutes.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_monotonic_x_integer_pixels_symbolic_dims_le_4096() {
-    let (display, frame): (u32, u32) = (kani::any(), kani::any());
-    kani::assume(0 < display && display <= 4096 && 0 < frame && frame <= 4096);
-    let (u1, u2): (u32, u32) = (kani::any(), kani::any());
-    kani::assume(u1 <= u2 && u2 <= display);
-    k6_axis_monotone(true, f64::from(u1), f64::from(u2), display, frame);
-}
-
 /// Power-of-two dimensions: `/ 1024` and `* 512` only shift the exponent. (A `1 -> 1` frame
 /// is not a monotonicity check: `min(frame - 1)` clamps every output to `0`.)
 #[kani::proof]
@@ -2160,17 +1870,10 @@ fn k6_monotonic_x_any_f64_pow2_1_to_1024() {
     k6_axis_monotone_on_any_f64(true, 1, 1024);
 }
 
-/// CBMC ceiling: symbolic `f64` division by a non-power-of-two constant (`/ 1080`) alone
-/// exceeded five minutes.
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_monotonic_x_any_f64_1080_to_460() {
-    k6_axis_monotone_on_any_f64(true, 1080, 460);
-}
-
-#[cfg_attr(feature = "kani-extended", kani::proof)]
-fn k6_monotonic_y_any_f64_2400_to_1024() {
-    k6_axis_monotone_on_any_f64(false, 2400, 1024);
-}
+// Every `f64` on a display that is not a power of two is out of CBMC's reach: one symbolic
+// division by such a constant (`/ 1080`) did not finish. Monotonicity there follows from IEEE 754
+// round-to-nearest being monotone (TCB-29) and is sampled by the proptest
+// `gesture::tests::map_touch_to_frame_is_monotone`.
 
 // ---------------------------------------------------------------- K7
 fn any_finite_point() -> TouchPoint {

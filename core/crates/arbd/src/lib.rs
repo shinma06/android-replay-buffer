@@ -135,6 +135,7 @@ pub struct DaemonConfig {
     pub faults: Arc<FaultInjection>,
     ring_policy_overridden: bool,
     parent_bound: bool,
+    handover_owner: Option<String>,
 }
 
 impl DaemonConfig {
@@ -149,6 +150,7 @@ impl DaemonConfig {
             faults: Arc::new(FaultInjection::default()),
             ring_policy_overridden: false,
             parent_bound: false,
+            handover_owner: None,
         }
     }
 
@@ -158,6 +160,14 @@ impl DaemonConfig {
     #[must_use]
     pub const fn bound_to_parent(mut self) -> Self {
         self.parent_bound = true;
+        self
+    }
+
+    /// Sets the token a parent-bound daemon requires from `system.shutdown_for_handover`.
+    /// Without it the daemon reads `ARB_HANDOVER_OWNER`, which the spawning IDE sets.
+    #[must_use]
+    pub fn with_handover_owner(mut self, owner: impl Into<String>) -> Self {
+        self.handover_owner = Some(owner.into());
         self
     }
 
@@ -2437,9 +2447,12 @@ impl DaemonServer {
         // discarded / unknown jobs are released and journals missing for active jobs are
         // re-created, so a crash between `complete_job` and `unpin_job` cannot leak pins.
         let pin_journal = PinJournal::open(&config.paths.data_dir)?;
-        capture::recover_provisional_jobs(&config.paths.data_dir, &catalog, &pin_journal)?;
-        let (recovery, pin_reconcile) =
-            catalog.recover_on_startup_with_pins(&utc_now_iso8601(), &pin_journal)?;
+        let (recovery, pin_reconcile) = capture::recover_saves_on_startup(
+            &config.paths.data_dir,
+            &catalog,
+            &pin_journal,
+            &utc_now_iso8601(),
+        )?;
 
         let (crash_tx, crash_rx) = mpsc::channel();
         let mut capture = CapturePipeline::open(
@@ -2495,8 +2508,9 @@ impl DaemonServer {
             build_id,
             binary_mtime_secs,
             parent_bound: config.parent_bound,
-            handover_owner: std::env::var("ARB_HANDOVER_OWNER")
-                .ok()
+            handover_owner: config
+                .handover_owner
+                .or_else(|| std::env::var("ARB_HANDOVER_OWNER").ok())
                 .filter(|s| !s.is_empty()),
         });
 
@@ -2890,8 +2904,6 @@ fn pin_crash_notice(state: &DaemonState, cap: &mut CapturePipeline, notice: &Cra
     if state.is_shutting_down() {
         return;
     }
-    let now = Instant::now();
-    let now_ms = current_unix_millis();
     let cfg = state
         .user_config
         .lock()
@@ -2963,7 +2975,7 @@ fn pin_crash_notice(state: &DaemonState, cap: &mut CapturePipeline, notice: &Cra
         }
     }
 
-    let result = schedule_crash_save(state, cap, notice, &cfg, &save_target, (now, now_ms));
+    let result = schedule_crash_save(state, cap, notice, &cfg, &save_target);
     if let Err(err) = result {
         state
             .crash_autosave_gate
@@ -2985,7 +2997,6 @@ fn schedule_crash_save(
     notice: &CrashAutoSaveNotice,
     cfg: &ArbConfig,
     save_target: &Path,
-    detected_at: (Instant, u64),
 ) -> Result<(), DaemonError> {
     if cfg.output_dir_override.is_some() {
         state.resolve_output_dir(
@@ -3002,7 +3013,7 @@ fn schedule_crash_save(
         save_target,
     )?;
     if cfg.crash_autosave_post_roll_ms > 0 {
-        cap.start_crash_window(&state.catalog, pending, detected_at.0, detected_at.1)?;
+        cap.start_crash_window(&state.catalog, pending)?;
         state.crash_window_changed.notify_one();
         return Ok(());
     }

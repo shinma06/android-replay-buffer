@@ -1,9 +1,12 @@
 name: Release
-# 正式版: main 上のタグ vX.Y.Z で、3 OS の自己完結配布 ZIP と IDE プラグイン ZIP を GitHub Release に添付する。
-# タグ vX.Y.Z は正式版（--latest）。vX.Y.Z-alpha.N / -beta.N / -rc.N はプレリリース（--prerelease --latest=false）
-# として公開し、正式版の「最新」扱いにはしない。それ以外の形式のタグは公開前に失敗させる。
+# 正式版: main 上の注釈付きタグ vX.Y.Z で、3 OS の自己完結配布 ZIP と IDE プラグイン ZIP を GitHub Release に添付する。
+# GitHub Releases は「最新の正式版（main, vX.Y.Z）」と「ローリング early（develop）」の 2 本だけを保つ。
+# プレリリースタグ（-alpha / -beta / -rc）は扱わず、vX.Y.Z 以外のタグは公開前に失敗させる。
 # 判定は core/scripts/package_distribution.py --classify-tag が行い、--self-test で検証する。
-# develop の early プレリリースは ci.yml の `early` ジョブが担当する。この workflow はブランチ push では動かない。
+# タイトル・本文・配布物 5 点（4 ZIP + SHA256SUMS.txt）の組み立てと検証は core/scripts/release_manifest.py
+# （ci.yml の early ジョブと同じ単一正本）が行う。本文の「変更概要」は docs/releases/vX.Y.Z.md が必須。
+# 公開後、early と今回の版以外の古い GitHub Release を削除する（Git タグは履歴として残す）。
+# この workflow はブランチ push では動かない。
 on:
   push:
     tags: ['v*.*.*']
@@ -19,21 +22,33 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
       gh_release_flags: ${{ steps.version.outputs.gh_release_flags }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Classify release tag (stable vX.Y.Z vs prerelease -alpha/-beta/-rc.N)
+      - name: Classify release tag (stable vX.Y.Z only)
         id: version
         run: |
           set -euo pipefail
           python3 core/scripts/package_distribution.py \
             --classify-tag "$GITHUB_REF_NAME" \
             --github-output "$GITHUB_OUTPUT" \
-            || { echo "::error::$GITHUB_REF_NAME is not a release tag (expected vX.Y.Z or vX.Y.Z-alpha.N/-beta.N/-rc.N)"; exit 1; }
+            || { echo "::error::$GITHUB_REF_NAME is not a release tag (expected vX.Y.Z; -alpha/-beta/-rc tags are not published)"; exit 1; }
+      - name: Require an annotated tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          kind="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" -q .object.type)"
+          [ "$kind" = "tag" ] || { echo "::error::$GITHUB_REF_NAME must be an annotated tag (git tag -a), found '$kind'"; exit 1; }
+      - name: Require curated release notes docs/releases/vX.Y.Z.md
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s "docs/releases/v${RELEASE_VERSION}.md" || { echo "::error::docs/releases/v${RELEASE_VERSION}.md is required for a Stable release (start from docs/releases/TEMPLATE.md)"; exit 1; }
       - name: Require core/Cargo.toml version to match the tag
         # arbd / arb-cli / arb-tray --version は core/Cargo.toml の版を表示する。タグと食い違う配布物を公開しない。
         env:
@@ -157,18 +172,21 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_VERSION: ${{ needs.verify-tag.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.1
         with:
           pattern: release-*
           path: raw-dist
           merge-multiple: true
-      - name: Assemble universal 3-OS release artifacts
-        env:
-          RELEASE_VERSION: ${{ needs.verify-tag.outputs.version }}
+      - name: Assemble the 5 release assets (universal plugin + 3 OS bundles + SHA256SUMS.txt)
         run: |
           set -euo pipefail
           python3 core/scripts/package_distribution.py \
@@ -177,19 +195,46 @@ jobs:
             --input-dir raw-dist \
             --out-dir dist
           ls -lh dist
-      - name: Publish GitHub Release
+      - name: Render title and body, validate the exact asset set (release_manifest.py)
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          GH_RELEASE_FLAGS: ${{ needs.verify-tag.outputs.gh_release_flags }}
-          IS_PRERELEASE: ${{ needs.verify-tag.outputs.prerelease }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          python3 core/scripts/release_manifest.py \
+            --channel stable \
+            --version "$RELEASE_VERSION" \
+            --repo "$GH_REPO" \
+            --sha "$GITHUB_SHA" \
+            --run-url "$RUN_URL" \
+            --validate-assets dist \
+            --title-out "$RUNNER_TEMP/release-title.txt" \
+            --body-out "$RUNNER_TEMP/release-body.md"
+          cat "$RUNNER_TEMP/release-title.txt"; echo
+      - name: Publish GitHub Release
+        env:
+          GH_RELEASE_FLAGS: ${{ needs.verify-tag.outputs.gh_release_flags }}
+        run: |
+          set -euo pipefail
+          [ "$GH_RELEASE_FLAGS" = "--latest" ] || { echo "::error::unexpected release flags '$GH_RELEASE_FLAGS'"; exit 1; }
           ls -lh dist
-          case "$GH_RELEASE_FLAGS" in
-            "--latest") [ "$IS_PRERELEASE" = "false" ] ;;
-            "--prerelease --latest=false") [ "$IS_PRERELEASE" = "true" ] ;;
-            *) echo "::error::unexpected release flags '$GH_RELEASE_FLAGS'"; exit 1 ;;
-          esac
-          # shellcheck disable=SC2086 # flags are a fixed, validated word list
-          gh release create "$GITHUB_REF_NAME" dist/*.zip --verify-tag --generate-notes $GH_RELEASE_FLAGS
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "$(cat "$RUNNER_TEMP/release-title.txt")" \
+            --notes-file "$RUNNER_TEMP/release-body.md" \
+            --latest
+      - name: Delete superseded GitHub Releases (only early and this release remain; Git tags are kept)
+        run: |
+          set -euo pipefail
+          gh release list --limit 1000 --json tagName -q '.[].tagName' | while read -r old; do
+            [ -n "$old" ] || continue
+            if [ "$old" = "early" ] || [ "$old" = "$GITHUB_REF_NAME" ]; then continue; fi
+            # never delete a Stable release that is newer than the one just published. Anything that is not a
+            # plain vX.Y.Z (retired -alpha/-beta/-rc releases, stray tags) is not Stable and is removed.
+            if [[ "$old" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] \
+              && [ "$(printf '%s\n%s\n' "$old" "$GITHUB_REF_NAME" | sort -V | tail -n 1)" != "$GITHUB_REF_NAME" ]; then
+              echo "::warning::keeping $old (newer than $GITHUB_REF_NAME)"; continue
+            fi
+            echo "Deleting superseded release $old (its Git tag is kept)"
+            gh release delete "$old" -y
+          done
+          gh release list --limit 20

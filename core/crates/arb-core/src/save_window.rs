@@ -1,4 +1,9 @@
 //! Selection of the end of a manual save window on the host continuous clock.
+//!
+//! The decisions are made by the Verus-verified kernel `arb_verified::select` (W1/W2 of
+//! `docs/pdd/INTENT-002-time-selection-and-window-identity.md`); this module only maps its
+//! values to the serde types.
+use arb_verified::select::{self as kernel, AnchorKind};
 use serde::{Deserialize, Serialize};
 
 /// Which observation fixed the end of the save window.
@@ -46,28 +51,21 @@ pub fn resolve_save_window_anchor(
     observed_latest_ns: Option<i64>,
     retained_newest_ns: Option<i64>,
 ) -> Result<SaveWindowAnchor, SaveWindowAnchorError> {
-    if active {
-        let anchor = host_now_ns
-            .max(observed_latest_ns)
-            .or(retained_newest_ns)
+    let anchor =
+        kernel::resolve_anchor(active, host_now_ns, observed_latest_ns, retained_newest_ns)
             .ok_or(SaveWindowAnchorError::CaptureNotRunning)?;
-        return Ok(SaveWindowAnchor {
-            kind: SaveWindowAnchorKind::LiveNow,
-            anchor_pc_cont_ns: anchor,
-            retained_buffer_age_ns: None,
-        });
-    }
-    let retained = retained_newest_ns.ok_or(SaveWindowAnchorError::CaptureNotRunning)?;
-    let anchor = host_now_ns.map_or(retained, |now| now.min(retained));
     Ok(SaveWindowAnchor {
-        kind: SaveWindowAnchorKind::RetainedBufferEnd,
-        anchor_pc_cont_ns: anchor,
-        retained_buffer_age_ns: host_now_ns.map(|now| now.saturating_sub(anchor).unsigned_abs()),
+        kind: match anchor.kind {
+            AnchorKind::LiveNow => SaveWindowAnchorKind::LiveNow,
+            AnchorKind::RetainedBufferEnd => SaveWindowAnchorKind::RetainedBufferEnd,
+        },
+        anchor_pc_cont_ns: anchor.anchor_ns,
+        retained_buffer_age_ns: anchor.retained_age_ns,
     })
 }
 
 /// Closed time bounds for a window ending at `end_ns`.
 #[must_use]
 pub const fn save_window_bounds(end_ns: i64, duration_ns: u64) -> (i64, i64) {
-    (end_ns.saturating_sub_unsigned(duration_ns), end_ns)
+    kernel::save_window_bounds(end_ns, duration_ns)
 }

@@ -1031,17 +1031,11 @@ fn overlay_times(
         }
         add(expiry)?;
     }
-    let mut bounded = Vec::with_capacity(starts.len().saturating_add(1));
-    crate::timeline::overlay_boundaries(starts, end, |boundary| {
-        if bounded.len() > crate::mp4::MAX_TRACK_SAMPLES {
-            return Err(MediaError::InvalidArgument(
-                "overlay exceeds track sample limit".into(),
-            ));
-        }
-        bounded.push(boundary);
-        Ok(())
-    })?;
-    Ok(bounded)
+    let starts: Vec<_> = starts.into_iter().collect();
+    // One boundary more than the samples it delimits.
+    let limit = crate::mp4::MAX_TRACK_SAMPLES.saturating_add(1);
+    crate::timeline::overlay_schedule(&starts, end, limit)
+        .ok_or_else(|| MediaError::InvalidArgument("overlay exceeds track sample limit".into()))
 }
 
 /// Burns gestures on an already cut video. Split held pictures at each gesture boundary,
@@ -1098,7 +1092,7 @@ pub fn burn_in_taps_time_range(
         .collect::<Result<Vec<_>, _>>()?;
     let mut schedule = Vec::with_capacity(ticks.len());
     for (index, (&time, &ticks)) in starts.iter().zip(&ticks).enumerate() {
-        let source = pts.partition_point(|&p| p <= time).saturating_sub(1);
+        let source = crate::timeline::picture_at(pts, time).unwrap_or(0);
         schedule.push(crate::codec::OverlaySample {
             source: u64::try_from(source).unwrap_or(u64::MAX),
             index: u64::try_from(index).unwrap_or(u64::MAX),
