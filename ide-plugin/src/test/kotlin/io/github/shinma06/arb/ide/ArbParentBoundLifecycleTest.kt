@@ -13,13 +13,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
  * Android Studio-parented lifecycle of [ArbdDaemonService] against the real `arbd` and `arb-tray`
- * binaries ("Studio alive => running, Studio gone => not running").
+ * binaries ("Studio alive => running, Studio gone => the daemon Studio started is not running";
+ * a healthy standalone daemon is reused and left running).
  *
  * `arb-tray` runs with `--headless` here so the real process lifecycle (lock, stdin watch, quit
  * path) is exercised on CI runners that have no tray host; the IDE launches it without that flag.
@@ -125,31 +125,34 @@ class ArbParentBoundLifecycleTest {
     }
 
     @Test
-    fun unmanagedRunningArbdIsTakenOverAtStartupAndStoppedOnDispose(@TempDir tmp: Path) {
+    fun healthyStandaloneArbdIsReusedAtStartupAndSurvivesDispose(@TempDir tmp: Path) {
         val paths = hermeticPaths(tmp)
-        val leftover = ArbdProcessManager(paths = paths, searchRoot = repoRoot())
+        // The recorder a human started outside the IDE (`arb-tray`, `arb-cli`): same build, healthy.
+        val standalone = ArbdProcessManager(paths = paths, searchRoot = repoRoot())
             .connectOrSpawn(Duration.ofSeconds(30))
-        leftover.client.close()
-        val leftoverProc = assertNotNull(leftover.spawnedProcess)
-        assertFalse(leftover.hello.parentBound, "precondition: an unbound daemon is running")
+        standalone.client.close()
+        val standaloneProc = assertNotNull(standalone.spawnedProcess)
+        assertFalse(standalone.hello.parentBound, "precondition: a standalone daemon is running")
 
         val h = Harness(paths, repoRoot())
-        var daemon: Process? = null
         try {
             h.service.ensureParentBoundLifecycleStarted()
-            assertTrue(leftoverProc.waitFor(30, TimeUnit.SECONDS), "the unbound daemon must be stopped")
-            daemon = assertNotNull(h.processManager.managedDaemonProcess(), "the IDE must own the replacement")
             val hello = h.service.withClient { it.systemHello(false) }
-            assertTrue(hello.parentBound)
-            assertNotEquals(leftover.hello.pid, hello.pid)
+            assertEquals(standalone.hello.pid, hello.pid, "Studio reuses the healthy standalone daemon")
+            assertFalse(hello.parentBound, "the reused daemon stays standalone")
+            assertEquals(null, h.processManager.managedDaemonProcess(), "Studio owns no daemon of its own")
+            assertFalse(h.service.stopManagedDaemon(), "Studio never stops a daemon it did not start")
         } finally {
             h.service.dispose()
-            if (leftoverProc.isAlive) leftoverProc.destroyForcibly()
         }
-        val d = assertNotNull(daemon)
-        assertTrue(d.waitFor(30, TimeUnit.SECONDS), "dispose() must stop the adopted-by-replacement arbd")
-        assertEquals(0, d.exitValue())
-        assertFalse(endpointAnswers(paths))
+        try {
+            // Studio exit: the human's recorder keeps running (L-3).
+            assertFalse(standaloneProc.waitFor(1, TimeUnit.SECONDS), "dispose() must not stop the standalone arbd")
+            assertTrue(endpointAnswers(paths), "the standalone arbd still answers after dispose()")
+        } finally {
+            runCatching { ArbdRpcClient.connect(paths.ipcEndpoint(), paths.os).use { it.systemShutdown() } }
+            if (!standaloneProc.waitFor(30, TimeUnit.SECONDS)) standaloneProc.destroyForcibly()
+        }
     }
 
     @Test

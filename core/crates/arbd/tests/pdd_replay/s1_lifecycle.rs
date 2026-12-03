@@ -9,8 +9,10 @@
 //! exit is `DaemonServer::shutdown` (locks released on return).
 //!
 //! IDE-side steps (supervisor decisions, project windows, tray, process death) are the Kotlin
-//! supervisor's and the OS's; they change no daemon state here and are checked by the
-//! real-process `parent_bound_lifecycle_e2e` and `ArbdParentBoundLifecycleTest`. Outside this
+//! supervisor's and the OS's; they change no daemon state here. The same traces are replayed on
+//! the real `ArbdProcessManager` and real `arbd` processes by the Kotlin
+//! `PddS1LifecycleTraceReplayTest`, which runs those steps (the start decision, the version
+//! gate of a handover, dispose, a parent killed). Outside this
 //! projection: an EOF while work is running (production drains the post-roll early and recovers
 //! it on the next start instead of staying in `Listening`), handovers authorised only because the
 //! owner died (production requires the owner token and lets the EOF stop the daemon), and an IDE

@@ -83,5 +83,10 @@
     {"action":{"ChildExit":1},"expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0,"stopRecorded":false}},
     {"action":"CliDaemonStop","expect":{"daemons":[{"phase":"shutting_down","owner":"cli","parentBound":false,"busy":false},null],"lock":0,"stopRecorded":true}},
     {"action":{"ChildExit":0},"expect":{"daemons":[null,null],"lock":null,"stopRecorded":true}}
+  ]},
+  {"name": "healthy-standalone-daemon-is-reused-and-outlives-the-ide", "init": 1, "steps": [
+    {"action":"CliExit","expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0,"stopRecorded":false}},
+    {"action":{"SupervisorTick":0},"expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0,"stopRecorded":false}},
+    {"action":{"Dispose":0},"expect":{"daemons":[{"phase":"listening","owner":"cli","parentBound":false,"busy":false},null],"lock":0,"stopRecorded":false}}
   ]}
 ]

@@ -46,7 +46,8 @@ Android Replay Buffer（ARB）は Android Studio、CLI、MCP、トレイから�
 | IDE がクラッシュまたは `kill -9` で終了 | 親付き子の stdin に EOF が届く。デーモンは受付・キャプチャを停止しロックを解放する。トレイも終了する。PID の再利用に依存しない |
 | CLI 単体起動 | stdin EOF 終了は明示フラグのときだけ有効。単体で起動した常駐デーモンは CLI 終了後も使える |
 | 別の IDE が所有する親付きデーモンに接続 | `system.hello.parent_bound` を確認し共有する。自分が所有しない親付きプロセスを停止してはならない |
-| 親なしデーモンから引継ぎ | `system.shutdown_for_handover` が保存等の処理中・viewport 使用中なら拒否。親付きデーモンの更新には所有確認値も必要。未対応の旧版では所有者の終了を待つ |
+| 稼働中の単体デーモン（親なし）に IDE が接続 | 同じ版以上で正常なら、そのまま使う。IDE は置き換えず、IDE 終了時にも止めない。人が IDE の外で始めた録画は IDE を閉じても続く |
+| 古いデーモンの更新・明示的な再起動で引継ぎ | `system.shutdown_for_handover` が保存等の処理中・viewport 使用中なら拒否。親付きデーモンの更新には所有確認値も必要。未対応の旧版では所有者の終了を待つ。引継ぎは更新と人が選んだ再起動に限り、正常な同版デーモンを親付きにするためには行わない |
 
 `system.hello` はプロトコル版と `build_id` を返す。監視は停止した子を再起動する。古い独自バイナリが EOF フラグを拒否した場合は通常終了時の回収に限られる。[デーモンの実装](../../core/crates/arbd/src/lib.rs)・[IDE の所有者](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ide/ArbdDaemonService.kt)・[VER-33](../verifications/VER-33-ide-parent-bound-lifecycle.md)
 

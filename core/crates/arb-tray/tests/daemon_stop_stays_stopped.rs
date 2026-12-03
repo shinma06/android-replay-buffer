@@ -55,6 +55,8 @@ fn command(bin: &Path, paths: &ArbPaths) -> Command {
         .arg(&paths.runtime_dir)
         .env("ARB_DAEMON_PATH", sibling_bin("arbd"))
         .env("ARB_ADB_PATH", paths.data_dir.join("no-adb"))
+        // The default auto-start wait (5 s) is for a desktop; a loaded CI runner starts slower.
+        .env("ARB_AUTO_START_TIMEOUT_MS", "60000")
         .env_remove("ARB_DAEMON_BIN")
         .stdin(Stdio::null());
     cmd
