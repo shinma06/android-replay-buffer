@@ -1411,6 +1411,26 @@ pub fn quantize_save_pts(pts: &[i64], source: u32, default: u32, last: Option<u3
     }
 }
 
+/// One sample consumes either a measured gap or an explicit/default hold. The returned
+/// origin is the first PTS of the run containing the following sample.
+fn save_step(pts: &[i64], i: usize, origin: i64, scale: u32, factor: u32, default: u32, tail: u32) -> (r: (u128, i64))
+    requires
+        i < pts.len(), origin == run_origin(pts@, i as int), origin <= pts@[i as int],
+        factor > 0, default > 0, tail > 0,
+        i + 1 < pts.len() && pts@[i + 1] > pts@[i as int] ==> (pts@[i + 1] - pts@[i as int]) * scale >= 1_000_000_000,
+    ensures
+        r.0 >= 1, r.0 == save_delta(pts@, i as int, scale, factor, default, tail),
+        i + 1 < pts.len() ==> r.1 == run_origin(pts@, i + 1) && r.1 <= pts@[i + 1],
+{
+    if i + 1 == pts.len() {
+        (widened_product(tail, u64::from(factor)), origin)
+    } else if pts[i + 1] <= pts[i] {
+        (widened_product(default, u64::from(factor)), pts[i + 1])
+    } else {
+        (measured_delta(origin, pts[i], pts[i + 1], scale), origin)
+    }
+}
+
 fn save_durations(pts: &[i64], scale: u32, factor: u32, default: u32, tail: u32) -> (r: Result<Vec<u32>, &'static str>)
     requires
         pts.len() > 0, default > 0, tail > 0, factor > 0,
@@ -1435,15 +1455,8 @@ fn save_durations(pts: &[i64], scale: u32, factor: u32, default: u32, tail: u32)
                 && ticks@[j] == save_delta(pts@, j, scale, factor, default, tail),
         decreases pts.len() - i,
     {
-        let duration = if i + 1 == pts.len() {
-            widened_product(tail, u64::from(factor))
-        } else if pts[i + 1] <= pts[i] {
-            origin = pts[i + 1];
-            widened_product(default, u64::from(factor))
-        } else {
-            measured_delta(origin, pts[i], pts[i + 1], scale)
-        };
-        assert(duration == save_delta(pts@, i as int, scale, factor, default, tail));
+        let (duration, next_origin) = save_step(pts, i, origin, scale, factor, default, tail);
+        origin = next_origin;
         if duration > 2_147_483_647 {
             assert(save_delta(pts@, i as int, scale, factor, default, tail) > i32::MAX);
             return Err("save sample duration exceeds signed stts limit");

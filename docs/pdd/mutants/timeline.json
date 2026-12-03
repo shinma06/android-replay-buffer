@@ -816,7 +816,7 @@
       "find": "widened_product(tail, u64::from(factor))",
       "replace": "widened_product(default, u64::from(factor))",
       "why": "明示した最終 hold を既定尺に変える。",
-      "witness": "save_durations"
+      "witness": "save_step"
     },
     {
       "id": "timeline-contract-save-prefix",

@@ -86,7 +86,7 @@
 
 | 項目 | 値 |
 |---|---|
-| Verus | **522 verified / 0 errors / 反則 0**。`arb-verified` の 13 モジュールを一括検証する（§2.5） |
+| Verus | **523 verified / 0 errors / 反則 0**。`arb-verified` の 13 モジュールを一括検証する（§2.5） |
 | ミューテーション非空虚 | **457 / 457 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
 | TCB 公理 | TCB-01〜31。§4 に各仮定と自動試験・未検証の境界を記録する |
 | Kani 必須集合 | **166 本**（`arb-core` 115、`arb-media` 34、`arbd` 10、`arb-os` 5、`arb-adb` 2）。通常構成の `cargo kani list -Z stubbing --format json` で数える |
@@ -217,7 +217,7 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | 検証 | `python3 core/scripts/pdd-check.py --verify`（`verus --edition=2024 --crate-type=lib --no-cheating --output-json`）。`--no-cheating` が止めない抜け道は同じスクリプトの静的ゲートが禁じる |
 | 非空虚 | `python3 core/scripts/pdd-check.py --verify --mutations`。`docs/pdd/mutants/*.json` の全ミュータントが検証エラーで落ちること。各ミュータントは `witness` に書いた関数、なければそのファイルのモジュールで判定する。witness のないミュータントの生存は crate 全体の `--no-cheating` 実行だけが決める |
 | 頻度 | `core/scripts/verify.sh` が自己試験と静的ゲートを毎回、`.github/workflows/pdd-verus.yml` が検証・ミューテーション・レシートを実行 |
-| 現況 | 13 モジュール、522 verified / 0 errors / 反則 0。ミュータント 457 / 457 撃墜（§1.7） |
+| 現況 | 13 モジュール、523 verified / 0 errors / 反則 0。ミュータント 457 / 457 撃墜（§1.7） |
 
 | カーネル | 証明する性質（意図書） | ミュータント | 本番の委譲先（RS-7 の監視対象） | 置き換えた Kani |
 |---|---|---|---|---|
