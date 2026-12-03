@@ -45,6 +45,15 @@ HUMAN_MANAGED_RPC = {
 # (a comment does not count) and must not grow a hand-rolled copy of the delegated arithmetic.
 # rel path -> (kernel module, forbidden production patterns)
 RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\s*\(\s*u128\s*::\s*from\b", r"\bhost_free_bytes\s*\.\s*saturating_sub\s*\(")
+# Scaling by one second and then dividing, however it is spelled: `x * N /`, `(x * N) /`,
+# `x.saturating_mul(N) /`, `N * x /`, a method division, an `as` cast or a literal suffix.
+# `mp4.rs` holds two wrappers and one kernel call satisfies the delegation check, so these must
+# catch a copy of either. The round-half-up `(.. + NANOS_PER_SEC / 2) / NANOS_PER_SEC` is not one.
+_NS_LITERAL = r"1_000_000_000(?:_?[iu](?:64|128))?"
+_NS = rf"(?:NANOS_PER_SEC(?:\s+as\s+[iu]\d+)?|{_NS_LITERAL})"
+_DIVIDE = r"(?:/|\.\s*(?:div_euclid|div_floor|div_ceil|checked_div|wrapping_div|saturating_div)\s*\()"
+TICK_ARITHMETIC = (rf"(?:\*\s*{_NS}\s*\)?|\b{_NS}\s*\)|\b{_NS_LITERAL})\s*{_DIVIDE}",
+                   rf"\b{_NS}\s*\*[^;]*?{_DIVIDE}")
 S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-storage/src/ring.rs": ("ring", RING_ARITHMETIC),
     "arb-core/src/state.rs": ("ring", (RING_ARITHMETIC[1],)),
@@ -52,7 +61,7 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-core/src/save_window.rs": ("select", ()),
     "arb-core/src/video_commit.rs": ("video_commit", ()),
     "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
-    "arb-media/src/mp4.rs": ("ticks", (r"\*\s*NANOS_PER_SEC\s*/", r"1_000_000_000u128\s*/")),
+    "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
     "arb-media/src/timeline.rs": ("timeline", ()),
     "arbd/src/capture.rs": ("ring", ()),
     "arbd/src/touch_calibration.rs": ("axis", (r"\bspan\s*/\s*2\b",)),
@@ -459,8 +468,17 @@ def self_test() -> int:
     snippets = {
         r"\bspan\s*/\s*2\b": ["span / 2"],
         r"\blong\s*/\s*2\b": ["long / 2"],
-        r"\*\s*NANOS_PER_SEC\s*/": ["ticks * NANOS_PER_SEC / timescale"],
-        r"1_000_000_000u128\s*/": ["ticks * 1_000_000_000u128 / timescale"],
+        TICK_ARITHMETIC[0]: ["ticks * NANOS_PER_SEC / timescale", "(ticks * NANOS_PER_SEC) / timescale",
+                             "(ticks\n    * NANOS_PER_SEC\n)\n    / timescale",
+                             "ticks.saturating_mul(NANOS_PER_SEC) / timescale",
+                             "(ticks * NANOS_PER_SEC).div_euclid(timescale)",
+                             "ticks * NANOS_PER_SEC as u128 / timescale",
+                             "ticks * 1_000_000_000u128 / timescale", "ticks * 1_000_000_000 / timescale",
+                             "(ticks * 1_000_000_000) / timescale", "ticks * 1_000_000_000_u128 / timescale",
+                             "ticks.saturating_mul(1_000_000_000) / timescale",
+                             "ticks * (1_000_000_000u128 / timescale)"],
+        TICK_ARITHMETIC[1]: ["NANOS_PER_SEC * ticks / timescale", "1_000_000_000 * ticks / timescale",
+                             "(1_000_000_000u128 * ticks).div_euclid(timescale)"],
         RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
                              "t.saturating_add\n    (u128\n    ::from(x))"],
         RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],

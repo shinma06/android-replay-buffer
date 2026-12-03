@@ -68,19 +68,21 @@ proof fn lemma_axis_ratio(min: i32, max: i32, pixels: i32, v: i32)
     crate::tile::lemma_half_up(ideal(min, pixels, v), span, last);
 }
 
+/// States A-1..A-6 without the model predicates, so widening `pixel_axis` or changing `ideal`
+/// together with the executable still breaks this theorem.
 pub proof fn lemma_projection_result(min: i32, max: i32, pixels: i32, v: i32, r: Option<i32>)
     requires project.ensures((min, max, pixels, v), r),
     ensures
         r.is_some() <==> (min < max && pixels > 0 && min <= v <= max),
         r matches Some(p) ==> {
             let span = max - min;
-            let delta = p * span - ideal(min, pixels, v);
+            let delta = p * span - (v - min) * (pixels - 1);
+            let driver = min == 0 && (max == pixels || max == pixels - 1);
             &&& 0 <= p < pixels
             &&& v == min ==> p == 0
             &&& v == max ==> p == pixels - 1
-            &&& pixel_axis(min, max, pixels) ==> p == vstd::math::min(v as int, pixels - 1)
-            &&& !pixel_axis(min, max, pixels) ==> -(span / 2) <= delta <= span / 2
-                && -span < 2 * delta <= span
+            &&& driver ==> p == vstd::math::min(v as int, pixels - 1)
+            &&& !driver ==> -(span / 2) <= delta <= span / 2 && -span < 2 * delta <= span
         },
 {
     if r.is_some() {
@@ -106,13 +108,28 @@ pub proof fn lemma_public_domain(min: i32, max: i32, pixels: i32, v: i32)
 {}
 
 /// Consumer observations for the inclusive upper bound, half ties and dimension-as-max drivers.
-pub proof fn example_projection_result(invalid: Option<i32>, end: Option<i32>, tie: Option<i32>, quirk: Option<i32>)
+pub proof fn example_projection_result(
+    invalid: Option<i32>,
+    end: Option<i32>,
+    tie: Option<i32>,
+    quirk: Option<i32>,
+)
     requires
         project.ensures((7, 7, 2, 7), invalid),
         project.ensures(((-1) as i32, 1, 2, 1), end),
         project.ensures(((-1) as i32, 1, 2, 0), tie),
         project.ensures((0, 3, 3, 2), quirk),
-    ensures invalid == None::<i32>, end == Some(1i32), tie == Some(1i32), quirk == Some(2i32),
+    ensures
+        invalid == None::<i32>,
+        end == Some(1i32),
+        tie == Some(1i32),
+        quirk == Some(2i32),
+{}
+
+/// A maximum one past the dimension is an ordinary axis: 1 of 0..=3 on 2 pixels rounds to pixel 0.
+pub proof fn example_wide_axis_result(wide: Option<i32>)
+    requires project.ensures((0, 3, 2, 1), wide),
+    ensures wide == Some(0i32),
 {}
 
 } // verus!

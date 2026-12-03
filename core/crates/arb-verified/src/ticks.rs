@@ -154,10 +154,15 @@ pub proof fn example_tick_result(frac: i64, low: i64, high: i64, duration: u64, 
         duration == 333_333_333, cap == u64::MAX,
 {}
 
-/// A concrete counterexample to extending K9-6 to every timescale up to one billion.
-pub proof fn example_round_trip_limit(ns: u64)
-    requires ticks_to_ns_unsigned.ensures((3, 800_000_000), ns),
-    ensures crate::timeline::rounded(ns as int, 800_000_000) == 2,
+/// Counterexamples to extending K9-6: 800 MHz, and 500,000,003 Hz, the first timescale at
+/// which the round trip loses a tick (it still holds at 500,000,001 and 500,000,002).
+pub proof fn example_round_trip_limit(ns: u64, first: u64)
+    requires
+        ticks_to_ns_unsigned.ensures((3, 800_000_000), ns),
+        ticks_to_ns_unsigned.ensures((166_666_668, 500_000_003), first),
+    ensures
+        crate::timeline::rounded(ns as int, 800_000_000) == 2,
+        crate::timeline::rounded(first as int, 500_000_003) == 166_666_667,
 {}
 
 } // verus!

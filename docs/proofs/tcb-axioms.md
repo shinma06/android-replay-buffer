@@ -224,9 +224,9 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | `video_commit` | 映像先頭の復号性と確定前検査の整合 | 3（`ring.json` 内） | `arb-core/src/video_commit.rs` | なし（K15 は必須集合に残す） |
 | `select` | 時刻 3 値選別・保存窓・保存とトリムの分割・実時間の閉区間導出を任意長で証明（[INTENT-002](../pdd/INTENT-002-time-selection-and-window-identity.md)） | 50 | `arb-core/src/selection.rs`、`save_window.rs`、`arbd/src/trim_range.rs` | K2 の拡張集合 5 本を退役 |
 | `timeline` | 正規化・床検索・トリム交差・量子化・焼き込み境界列を任意長・`u64`/`i64` 全域で証明（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)） | 99 | `arb-media/src/timeline.rs` | なし（K10・K13・K25 は異種交差として必須集合に残す） |
-| `axis` | 校正の有効範囲、端点、全 i32 軸の単調性・最近接丸め・ドライバー特例（[INTENT-004](../pdd/INTENT-004-touch-axis-projection.md)） | 12 | `arbd/src/touch_calibration.rs` | K6-Axis の拡張 2 本。固定軸の必須 10 本を保持 |
+| `axis` | 校正の有効範囲、端点、全 i32 軸の単調性・最近接丸め・ドライバー特例（[INTENT-004](../pdd/INTENT-004-touch-axis-projection.md)） | 14 | `arbd/src/touch_calibration.rs` | K6-Axis の拡張 2 本。固定軸の必須 10 本を保持 |
 | `tile` | 全 u32 寸法の範囲・向き・最近接比率・短辺の単調性（[INTENT-005](../pdd/INTENT-005-tile-fit.md)） | 14 | `arb-media/src/jpeg.rs` | K23 の拡張 1 本。必須の境界検査を保持 |
-| `ticks` | 正の全 timescale の飽和変換・単調性・ゼロ方向への丸めと、500 MHz 以下での非飽和往復（[INTENT-006](../pdd/INTENT-006-tick-conversion.md)） | 18 | `arb-media/src/mp4.rs` | K9 の tick 拡張 5 本。必須の timescale 1 を保持 |
+| `ticks` | 正の全 timescale の飽和変換・単調性・ゼロ方向への丸めと、500 MHz 以下での非飽和往復（[INTENT-006](../pdd/INTENT-006-tick-conversion.md)） | 19 | `arb-media/src/mp4.rs` | K9 の tick 拡張 5 本。必須の timescale 1 を保持 |
 
 ### 2.6 `kani-extended` の退役計画
 

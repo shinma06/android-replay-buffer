@@ -97,6 +97,22 @@
       "replace": "min <= max && pixels > 0 && min <= v <= max\n}",
       "why": "A-1。幅 0 の校正を有効にする。",
       "witness": "example_projection_result"
+    },
+    {
+      "id": "axis-spec-wide-driver",
+      "file": "axis.rs",
+      "find": "min == 0 && (max == pixels || max == pixels - 1)\n}",
+      "replace": "min == 0 && (max == pixels || max == pixels - 1 || max == pixels + 1)\n}",
+      "why": "A-5・A-6。画素数より 1 大きい最大値も特例に含め、最近接丸めの対象から外す。",
+      "witness": "lemma_projection_result"
+    },
+    {
+      "id": "axis-spec-clamp-wide-axis",
+      "file": "axis.rs",
+      "find": "min == 0 && (max == pixels || max == pixels - 1)\n}",
+      "replace": "min == 0 && max >= pixels - 1\n}",
+      "why": "A-5・A-6。最大値が最後の添字以上の軸をすべて切り詰めだけにする。",
+      "witness": "example_wide_axis_result"
     }
   ]
 }

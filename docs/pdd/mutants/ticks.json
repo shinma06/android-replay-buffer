@@ -145,6 +145,14 @@
       "replace": "requires 1 <= ts <= 1_000_000_000, quotient",
       "why": "K9-6。3 tick・800 MHz で成り立たない範囲まで逆変換を主張する。",
       "witness": "lemma_round_trip_result"
+    },
+    {
+      "id": "ticks-spec-round-trip-first-false",
+      "file": "ticks.rs",
+      "find": "requires 1 <= ts <= 500_000_000, quotient",
+      "replace": "requires 1 <= ts <= 500_000_003, quotient",
+      "why": "K9-6。逆変換が最初に破れる 500,000,003 Hz（166,666,668 tick）まで主張を広げる。",
+      "witness": "lemma_round_trip_result"
     }
   ]
 }
