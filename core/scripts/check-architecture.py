@@ -87,12 +87,19 @@ COVERAGE_DECISIONS = (
     r"\b(?:cursor|after)\s*(?::\s*(?:i64|i128))?\s*\)*\s*=(?!=)",
     r"\btotal\s*\)*\s*(?:\+=|=\s*\(*\s*total\b)",
     r"\b(?:saturating_sub|checked_sub|abs_diff)\s*\)*\s*\(\s*\(*\s*(?:open|interval)\s*\.\s*end_ns\b",
+    # Both orientations of a gap comparison, including casts and widening constructors.
+    r"(?:[<>]=?\s*(?:[iu]\d+\s*::\s*from\s*)?\(*\s*(?:self\s*\.\s*)?max_gap_ns\b"
+    r"|\bmax_gap_ns\b[\s)]*(?:as\s+[iu]\d+[\s)]*)?[<>]=?)",
 )
 CONTACT_DECISIONS = (
     r"\bcredit\b\s*\)*\s*(?:[+\-<>=]|\.\s*(?:saturating|checked|wrapping)_(?:add|sub)\b)",
     r"\b(?:gap|free)\s*\)*\s*(?:<=|>=|<|>)\s*\(*\s*credit\b",
     r"\bfree\s*\)*\s*(?:-=|=\s*\(*\s*free\b)",
     r"\bselected\s*\)*\s*\[[^\]]+\]\s*\)*\s*=\s*\(*\s*true\b",
+    r"\b(?:add|sub|(?:checked|wrapping|saturating|strict)_(?:add|sub)|ge|le|cmp)"
+    r"\s*\)*\s*\(\s*[(&\s]*(?:credit\b|(?:gap|free)\b[\s)]*,\s*[(&\s]*credit\b)",
+    # The callback only reads the selected bits. Obtaining mutable elements duplicates the kernel.
+    r"\bselected\b[\s)]*\.\s*(?:get_mut|iter_mut|fill)\s*\(",
 )
 
 # A wrapper may have multiple decisions, and one remaining call must not mask another.
@@ -572,10 +579,14 @@ def self_test() -> int:
         COVERAGE_DECISIONS[2]: ["let mut cursor: i128 = lo", "(cursor)\n= end", "after = end"],
         COVERAGE_DECISIONS[3]: ["(total) += end - start", "total = (total).saturating_add(delta)"],
         COVERAGE_DECISIONS[4]: ["t.saturating_sub(open.end_ns)", "t.checked_sub( (interval\n.end_ns) )"],
+        COVERAGE_DECISIONS[5]: ["i128::from(t_ns) - i128::from(open.end_ns) <= i128::from(self.max_gap_ns)",
+                                "(self.max_gap_ns as i128)\n>= (now as i128 - end as i128)"],
         CONTACT_DECISIONS[0]: ["(credit)\n>= gap", "credit += free + 1", "(credit).checked_sub(gap)"],
         CONTACT_DECISIONS[1]: ["(gap) <= (credit)", "free > credit"],
         CONTACT_DECISIONS[2]: ["(free) -= 1", "free = (free).saturating_sub(1)"],
         CONTACT_DECISIONS[3]: ["(selected[0]) = (true)", "(selected)\n[len - 1] = true"],
+        CONTACT_DECISIONS[4]: ["usize::checked_add(credit, free + 1)", "(Ord::cmp)\n(&(gap), &(credit))"],
+        CONTACT_DECISIONS[5]: ["(selected).get_mut(slot)", "selected\n.iter_mut()", "(selected).fill(true)"],
         r"\bspan\s*/\s*2\b": ["span / 2"],
         r"\blong\s*/\s*2\b": ["long / 2"],
         TICK_ARITHMETIC[0]: ["ticks * NANOS_PER_SEC / timescale", "(ticks * NANOS_PER_SEC) / timescale",
@@ -606,6 +617,8 @@ def self_test() -> int:
         STRIDE_ARITHMETIC[2]: ["i * last / (cap - 1)", "product\n.checked_div((cap - 1) as u128)"],
     }
     allowed = {
+        "arb-core/src/coverage.rs": ["coverage::fresh_at(interval.end_ns, now_ns, self.max_gap_ns)"],
+        "arb-media/src/contact_sheet.rs": ["selected.iter().enumerate()", "selected.get(slot)"],
         "arb-core/src/time.rs": [
             "probe.pc_recv_sleep_offset_ns() - prev.pc_recv_sleep_offset_ns()",
             "epoch.valid_probes.push(probe.clone())",
