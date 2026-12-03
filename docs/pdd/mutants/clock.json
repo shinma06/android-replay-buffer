@@ -800,7 +800,7 @@
       "find": "        if bt > ceiling {\n            rest\n        } else {",
       "replace": "        if false {\n            rest\n        } else {",
       "why": "C-3。仕様が読み取りより後ろの候補を下端にする。具体例（read 147 で下端なし）で落ちる。",
-      "witness": "example_logcat_jump_rollback"
+      "witness": "example_logcat_rollback_before_both"
     },
     {
       "id": "clock-s43-lowest-spec-takes-last",

@@ -125,7 +125,7 @@ TCB-15 に残るのは、`epochs.get(boot_id)` が指定した boot の epoch �
 | `clock-s13`〜`s20` | 仕様 `bracket_placement`・`monotonic_at`・`nearest_mono_distance`・`unbracketed_placement` | C-3・C-4・C-6・C-7（`example_f1_offset_jitter`、`example_monotonic_mapping`、`lemma_map_monotonic_result`） |
 | `clock-s21`〜`s27` | 仕様 `wall_brackets`・`bracket_fix`・`nearest_wall_index`・`nearest_fix` | C-9（`example_logcat_stable`、`lemma_bracket_fix`、`lemma_nearest_wall_index`、`lemma_logcat_stable_nearest`） |
 | `clock-s28`〜`s31`、`s44` | 仕様 `under_read_ceiling`・`stable_placement` | C-8（`lemma_map_logcat_result`、`example_logcat_stable`） |
-| `clock-s32`〜`s43` | 仕様 `read_in_jump`・`spans_jump`・`segment_start`・`segment_end`・`range_candidate`・`logcat_placement`・`degraded_placement`・`lowest_until` | C-8・C-10（`example_logcat_jump_forward`、`example_logcat_jump_rollback`、`lemma_logcat_anchor_single_segment`、`lemma_map_logcat_result`） |
+| `clock-s32`〜`s43` | 仕様 `read_in_jump`・`spans_jump`・`segment_start`・`segment_end`・`range_candidate`・`logcat_placement`・`degraded_placement`・`lowest_until` | C-8・C-10（`example_logcat_jump_forward`、`example_logcat_jump_rollback`、`example_logcat_rollback_before_both`、`lemma_logcat_anchor_single_segment`、`lemma_map_logcat_result`） |
 | `clock-p01`・`p02` | **F1 の過大主張**。順序の定理の結論を無条件の `b1 ≤ b2` にする | C-5（`lemma_monotonic_order`、`lemma_order_at`） |
 | `clock-p03`〜`p05` | C-5 の前提（`epoch_ok`、オフセットが減らない、対の先頭の扱い）を 1 つずつ外す | C-5 |
 | `clock-p06`〜`p08` | 誤差幅の半分で覆える、対の推定はちょうど対称、`Anchored` は読み取りより後ろに出ない、と主張する | C-4・C-9・C-8 |

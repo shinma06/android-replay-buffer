@@ -3873,7 +3873,7 @@ pub proof fn example_logcat_jump_forward()
 
 /// C-8, C-10 on concrete values with one wall rollback between triples 1 and 2. Both segments
 /// explain the header and only their hull remains, unless the read ceiling rules the later one
-/// out. A read before both candidates leaves no lower end.
+/// out.
 pub proof fn example_logcat_jump_rollback()
     ensures
         ({
@@ -3926,21 +3926,10 @@ pub proof fn example_logcat_jump_rollback()
         triple_at(300, 300, 1000),
         triple_at(400, 400, 1100),
     ];
-    let near = seq![
-        triple_at(100, 100, 1000),
-        triple_at(200, 200, 1100),
-        triple_at(205, 205, 1010),
-        triple_at(305, 305, 1110),
-    ];
     let jumps = seq![1usize];
     assert(jumps[0] == 1 && jumps.len() == 1);
     assert(rollback[0] == triple_at(100, 100, 1000) && rollback[1] == triple_at(200, 200, 1100) && rollback[2]
         == triple_at(300, 300, 1000) && rollback[3] == triple_at(400, 400, 1100));
-    assert(near[0] == triple_at(100, 100, 1000) && near[1] == triple_at(200, 200, 1100) && near[2] == triple_at(
-        205,
-        205,
-        1010,
-    ) && near[3] == triple_at(305, 305, 1110));
     reveal_with_fuel(first_wall_bracket, 3);
     reveal_with_fuel(nearest_wall_index, 3);
     reveal_with_fuel(candidates_upto, 3);
@@ -3949,13 +3938,9 @@ pub proof fn example_logcat_jump_rollback()
     // Each segment explains the header 1050 by its own enclosing pair.
     assert(segment_fix(rollback, 1050, 0, 2) == Some(WallFix { boottime_ns: 150, half_width_ns: 0, distance_ns: 50 }));
     assert(segment_fix(rollback, 1050, 2, 4) == Some(WallFix { boottime_ns: 350, half_width_ns: 0, distance_ns: 50 }));
-    assert(segment_fix(near, 1050, 0, 2) == Some(WallFix { boottime_ns: 150, half_width_ns: 0, distance_ns: 50 }));
-    assert(segment_fix(near, 1050, 2, 4) == Some(WallFix { boottime_ns: 245, half_width_ns: 0, distance_ns: 40 }));
     let first = seq![Candidate { boottime_ns: 150, half_width_ns: 0 }];
     let both = seq![Candidate { boottime_ns: 150, half_width_ns: 0 }, Candidate { boottime_ns: 350, half_width_ns: 0 }];
-    let close = seq![Candidate { boottime_ns: 150, half_width_ns: 0 }, Candidate { boottime_ns: 245, half_width_ns: 0 }];
     assert(both[0].boottime_ns == 150 && both[1].boottime_ns == 350);
-    assert(close[0].boottime_ns == 150 && close[1].boottime_ns == 245);
     assert forall|read: Option<i64>|
         read is None || read == Some(500i64) || read == Some(320i64) implies #[trigger] candidates_upto(
         rollback,
@@ -3972,17 +3957,62 @@ pub proof fn example_logcat_jump_rollback()
     assert(segment_candidate(rollback, jumps, cfg, 1050, Some(130i64), 0) == Some(first[0]));
     assert(segment_candidate(rollback, jumps, cfg, 1050, Some(130i64), 1) is None);
     assert(candidates_upto(rollback, jumps, cfg, 1050, Some(130i64), 2) =~= first);
-    // Both candidates are under the ceiling of 147 + 100 and after the read itself.
-    assert(segment_candidate(near, jumps, cfg, 1050, Some(147i64), 0) == Some(close[0]));
-    assert(segment_candidate(near, jumps, cfg, 1050, Some(147i64), 1) == Some(close[1]));
-    assert(candidates_upto(near, jumps, cfg, 1050, Some(147i64), 2) =~= close);
-    assert(lowest_until(close, 147, 2) is None);
     // A candidate that the read has passed, and the hull of both.
     assert(spans_jump(rollback, jumps[0], 150, 320));
     assert(lowest_until(both, 500, 2) == Some(150i64));
     assert(lowest_until(both, 320, 2) == Some(150i64));
     assert(lowest_until(both, i64::MAX, 2) == Some(150i64));
     assert(highest(both, 2) == Some(350i64));
+    example_logcat_rollback_before_both();
+}
+
+/// C-8, C-10: both rollback candidates fit the causal ceiling, but neither precedes the read.
+/// The read bounds the interval above and there is no lower anchor.
+pub proof fn example_logcat_rollback_before_both()
+    ensures
+        ({
+            let cfg = example_cfg();
+            let near = seq![
+                triple_at(100, 100, 1000),
+                triple_at(200, 200, 1100),
+                triple_at(205, 205, 1010),
+                triple_at(305, 305, 1110),
+            ];
+            let jumps = seq![1usize];
+            logcat_placement(near, jumps, cfg, 1050, Some(147)) == Placement::Bounded {
+                min_boottime_ns: i64::MIN,
+                max_boottime_ns: 147,
+                reason: Reason::DeviceWallJumpSpanned,
+            }
+        }),
+{
+    let cfg = example_cfg();
+    let near = seq![
+        triple_at(100, 100, 1000),
+        triple_at(200, 200, 1100),
+        triple_at(205, 205, 1010),
+        triple_at(305, 305, 1110),
+    ];
+    let jumps = seq![1usize];
+    assert(jumps[0] == 1 && jumps.len() == 1);
+    assert(near[0] == triple_at(100, 100, 1000) && near[1] == triple_at(200, 200, 1100) && near[2] == triple_at(
+        205,
+        205,
+        1010,
+    ) && near[3] == triple_at(305, 305, 1110));
+    reveal_with_fuel(first_wall_bracket, 3);
+    reveal_with_fuel(nearest_wall_index, 3);
+    reveal_with_fuel(candidates_upto, 3);
+    reveal_with_fuel(lowest_until, 3);
+    assert(segment_fix(near, 1050, 0, 2) == Some(WallFix { boottime_ns: 150, half_width_ns: 0, distance_ns: 50 }));
+    assert(segment_fix(near, 1050, 2, 4) == Some(WallFix { boottime_ns: 245, half_width_ns: 0, distance_ns: 40 }));
+    let close = seq![Candidate { boottime_ns: 150, half_width_ns: 0 }, Candidate { boottime_ns: 245, half_width_ns: 0 }];
+    assert(close[0].boottime_ns == 150 && close[1].boottime_ns == 245);
+    // Both candidates are under the ceiling of 147 + 100 and after the read itself.
+    assert(segment_candidate(near, jumps, cfg, 1050, Some(147i64), 0) == Some(close[0]));
+    assert(segment_candidate(near, jumps, cfg, 1050, Some(147i64), 1) == Some(close[1]));
+    assert(candidates_upto(near, jumps, cfg, 1050, Some(147i64), 2) =~= close);
+    assert(lowest_until(close, 147, 2) is None);
 }
 
 } // verus!

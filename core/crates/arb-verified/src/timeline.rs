@@ -1060,6 +1060,55 @@ proof fn lemma_trim_part(
     lemma_clip_prefix(s, end, start, stop, first as int, ds, i + 1);
 }
 
+/// Combine the per-frame intersection lengths into the public trim guarantees.
+proof fn lemma_trim_durations(
+    pts: Seq<u64>,
+    end: u64,
+    start: u64,
+    stop: u64,
+    first: usize,
+    last: usize,
+    ds: Seq<u64>,
+)
+    requires
+        track_ok(pts, end),
+        start < stop <= end,
+        first <= last < pts.len(),
+        pts[first as int] <= start < right_edge(pts, end, first as int),
+        pts[last as int] < stop <= right_edge(pts, end, last as int),
+        ds.len() == last - first + 1,
+        forall|i: int|
+            0 <= i < ds.len() ==> #[trigger] ds[i] == clip_len(pts, end, start, stop, first + i),
+    ensures
+        ns_sum(ds) == stop - start,
+        forall|t: int| 0 <= t < stop - start ==> same_picture(pts, end, start, first, ds, t),
+        forall|i: int| 0 <= i < ds.len() ==> {
+            &&& #[trigger] ds[i] > 0
+            &&& ds[i] == clip_len(pts, end, start, stop, first + i)
+            &&& ns_sum(ds.take(i + 1)) == clipped_end(pts, end, stop, first + i) - start
+        },
+{
+    let n = ds.len() as int;
+    assert(ds.take(n) =~= ds);
+    lemma_trim_part(pts, end, start, stop, first, last, ds, n - 1);
+    assert forall|t: int| 0 <= t < stop - start implies same_picture(
+        pts,
+        end,
+        start,
+        first,
+        ds,
+        t,
+    ) by {
+        lemma_trim_picture_at(pts, end, start, stop, first, last, ds, t);
+    }
+    assert forall|i: int| 0 <= i < n implies {
+        &&& #[trigger] ds[i] > 0
+        &&& ns_sum(ds.take(i + 1)) == clipped_end(pts, end, stop, first + i) - start
+    } by {
+        lemma_trim_part(pts, end, start, stop, first, last, ds, i);
+    }
+}
+
 /// The half-open window intersects precisely the returned consecutive source frames.
 ///
 /// # Errors
@@ -1150,25 +1199,7 @@ pub fn trim_intervals(pts: &[u64], end: u64, start: u64, stop: u64) -> (r: Resul
         k += 1;
     }
     proof {
-        let n = ds.len() as int;
-        assert(ds@.take(n) =~= ds@);
-        lemma_trim_part(pts@, end, start, stop, first, last, ds@, n - 1);
-        assert forall|t: int| 0 <= t < stop - start implies same_picture(
-            pts@,
-            end,
-            start,
-            first,
-            ds@,
-            t,
-        ) by {
-            lemma_trim_picture_at(pts@, end, start, stop, first, last, ds@, t);
-        }
-        assert forall|i: int| 0 <= i < n implies {
-            &&& #[trigger] ds@[i] > 0
-            &&& ns_sum(ds@.take(i + 1)) == clipped_end(pts@, end, stop, first + i) - start
-        } by {
-            lemma_trim_part(pts@, end, start, stop, first, last, ds@, i);
-        }
+        lemma_trim_durations(pts@, end, start, stop, first, last, ds@);
     }
     Ok((first, last, ds))
 }
