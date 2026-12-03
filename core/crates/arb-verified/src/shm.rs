@@ -91,14 +91,39 @@ pub fn layout(capacity: u64) -> (r: Option<(u64, u64)>)
     Some((stride, slots.checked_add(256)?))
 }
 
+/// Every public SHM layout entry point accepts all inputs without caller preconditions.
+pub proof fn lemma_kernel_accepts_all_inputs(
+    format: Format,
+    width: u32,
+    height: u32,
+    stride: u32,
+    capacity: u64,
+)
+    ensures
+        buffer_bytes.requires((format, width, height, stride)),
+        aligned_stride.requires((capacity,)),
+        layout.requires((capacity,)),
+{}
+
+/// `aligned_stride` returns the least 64-byte multiple at or above `capacity` whenever it fits `u64`.
+pub proof fn lemma_aligned_stride_result(capacity: u64, r: Option<u64>)
+    requires call_ensures(aligned_stride, (capacity,), r),
+    ensures
+        r.is_some() <==> capacity <= u64::MAX - 63,
+        r matches Some(n) ==> n >= capacity && n % 64 == 0 && n - capacity < 64,
+{}
+
 /// Every occupied slot starts aligned, ends within the mapping and before the following slot.
 pub proof fn lemma_layout_result(capacity: u64, r: Option<(u64, u64)>, slot: int)
     requires call_ensures(layout, (capacity,), r), 0 <= slot < 3,
     ensures
+        r.is_some() <==> capacity > 0 && 256 + 3 * (64 * ((capacity as int + 63) / 64)) <= u64::MAX,
         r matches Some((stride, total)) ==> {
             let start = 256 + slot * stride;
             &&& start % 64 == 0
+            &&& stride - capacity < 64
             &&& start + capacity <= 256 + (slot + 1) * stride <= total
+            &&& total == 256 + 3 * stride
         },
 {
     if let Some((stride, total)) = r {
@@ -110,5 +135,57 @@ pub proof fn lemma_layout_result(capacity: u64, r: Option<(u64, u64)>, slot: int
 pub proof fn example_nv12_high_frame(r: Option<u64>)
     requires call_ensures(buffer_bytes, (Format::Nv12, 1u32, 2_147_483_647u32, 2u32), r),
     ensures r == Some(6_442_450_942u64),
+{}
+
+/// Each format accepts its narrowest row and rejects one byte less. An odd NV12 width is
+/// padded to an even row, packed formats have no extra row, and an empty frame has no buffer.
+pub proof fn example_row_widths(
+    bgra: Option<u64>, bgra_short: Option<u64>, rgb: Option<u64>, rgb_short: Option<u64>,
+    nv12: Option<u64>, nv12_short: Option<u64>, no_width: Option<u64>, no_height: Option<u64>,
+)
+    requires
+        call_ensures(buffer_bytes, (Format::Packed4, 3u32, 2u32, 12u32), bgra),
+        call_ensures(buffer_bytes, (Format::Packed4, 3u32, 2u32, 11u32), bgra_short),
+        call_ensures(buffer_bytes, (Format::Packed3, 3u32, 2u32, 9u32), rgb),
+        call_ensures(buffer_bytes, (Format::Packed3, 3u32, 2u32, 8u32), rgb_short),
+        call_ensures(buffer_bytes, (Format::Nv12, 3u32, 3u32, 4u32), nv12),
+        call_ensures(buffer_bytes, (Format::Nv12, 3u32, 3u32, 3u32), nv12_short),
+        call_ensures(buffer_bytes, (Format::Packed4, 0u32, 2u32, 12u32), no_width),
+        call_ensures(buffer_bytes, (Format::Packed4, 3u32, 0u32, 12u32), no_height),
+    ensures
+        bgra == Some(24u64), bgra_short is None,
+        rgb == Some(18u64), rgb_short is None,
+        nv12 == Some(20u64), nv12_short is None,
+        no_width is None, no_height is None,
+{}
+
+/// The largest packed frame still fits `u64`. NV12 at the same size does not.
+pub proof fn example_u64_edge(packed: Option<u64>, planar: Option<u64>)
+    requires
+        call_ensures(buffer_bytes, (Format::Packed4, 1u32, 4_294_967_295u32, 4_294_967_295u32), packed),
+        call_ensures(buffer_bytes, (Format::Nv12, 1u32, 4_294_967_295u32, 4_294_967_295u32), planar),
+    ensures packed == Some(18_446_744_065_119_617_025u64), planar is None,
+{}
+
+/// A capacity is rounded up to the next cache line and no further, the mapping is exactly the
+/// headers plus three slots, and both an empty slot and a mapping beyond `u64` are rejected.
+pub proof fn example_layout_boundaries(
+    zero: Option<(u64, u64)>, one: Option<(u64, u64)>, line: Option<(u64, u64)>,
+    over: Option<(u64, u64)>, largest: Option<(u64, u64)>, too_large: Option<(u64, u64)>,
+)
+    requires
+        call_ensures(layout, (0u64,), zero),
+        call_ensures(layout, (1u64,), one),
+        call_ensures(layout, (64u64,), line),
+        call_ensures(layout, (65u64,), over),
+        call_ensures(layout, (6_148_914_691_236_517_056u64,), largest),
+        call_ensures(layout, (6_148_914_691_236_517_057u64,), too_large),
+    ensures
+        zero is None,
+        one == Some((64u64, 448u64)),
+        line == Some((64u64, 448u64)),
+        over == Some((128u64, 640u64)),
+        largest == Some((6_148_914_691_236_517_056u64, 18_446_744_073_709_551_424u64)),
+        too_large is None,
 {}
 }

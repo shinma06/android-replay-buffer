@@ -3,7 +3,7 @@
 - 対象 / Target: `core/crates/arb-verified/src/clock.rs`
 - 本番の呼び出し元: `core/crates/arb-core/src/time.rs`（`ClockTimeline` の取り込み・履歴の切り詰め・`map_device_monotonic`・`map_logcat_wall`、K22 の同期プローブ候補の比較）
 - 関連する要求 / Related requirements: REQ-01、REQ-02、REQ-12、[SPEC-02「どの時刻を使うか」](../specs/SPEC-02-time-selection-bundle.md)
-- ミュータント: [`mutants/clock.json`](mutants/clock.json)（147 体。時計写像の 145 体、K22 の候補選択の実装・契約各 1 体）
+- ミュータント: [`mutants/clock.json`](mutants/clock.json)（149 体。時計写像の 145 体、K22 の候補選択の実装・契約・全域の計 4 体）
 
 ## 1. 目的 / Purpose
 
@@ -103,7 +103,7 @@ TCB-15 に残るのは、`epochs.get(boot_id)` が指定した boot の epoch �
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 
-時計写像の 145 体と候補選択の 2 体が検証エラーで落ちます（`pdd-check.py --verify --mutations`）。資源上限（rlimit）だけで落ちるものはありません。`e` は実装の一か所を壊すもの（58 体、witness はその実行関数）、`s` は仕様関数・定理の語・入口の契約を緩めるもの（57 体、witness は呼び出し側向けの定理・具体例・契約の言い直し）、`p` は定理の結論を強める・前提を外す・入口に前提を足すもの（18 体、witness はその定理か契約の言い直し）です。`a` は独立監査で追加した回帰 12 体です。
+時計写像の 145 体と候補選択の 4 体が検証エラーで落ちます（`pdd-check.py --verify --mutations`）。資源上限（rlimit）だけで落ちるものはありません。`e` は実装の一か所を壊すもの（58 体、witness はその実行関数）、`s` は仕様関数・定理の語・入口の契約を緩めるもの（57 体、witness は呼び出し側向けの定理・具体例・契約の言い直し）、`p` は定理の結論を強める・前提を外す・入口に前提を足すもの（18 体、witness はその定理か契約の言い直し）です。`a` は独立監査で追加した回帰 12 体です。
 
 | ミュータント ID | 壊す箇所 | 落ちる不変条件（落ちる場所） |
 | --- | --- | --- |
@@ -157,4 +157,4 @@ TCB-15 に残るのは、`epochs.get(boot_id)` が指定した boot の epoch �
 - [ ] `time.rs` がカーネルを呼び、オフセット算術・monotonic をキーにした二分探索・epoch の列の直接変更を持たない（`check-architecture.py` の RS-7）
 - [ ] K3 の必須 Kani 15 本（写像のスライス層 13 本、同期と同一 boot の時間差 2 本）が通る（`core/scripts/pdd-kani.sh arb-core --harness k3_`）
 
-K22 の候補比較は `prefer_probe` に集約する。不確かさ昇順・標本時刻降順・ずれ昇順で選び、同点の選択を `lemma_probe_tie` と 2 体の変異で確認する。
+K22 の候補比較は `prefer_probe` に集約する。不確かさ昇順・標本時刻降順・ずれ昇順の厳密全順序（`lemma_probe_order`）と優先順位（`example_probe_priority`）・同点選択（`lemma_probe_tie`）・全域性（`lemma_kernel_accepts_all_inputs`）を 4 体の変異で確認する。

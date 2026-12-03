@@ -18,7 +18,7 @@ pub(super) struct TrimRange {
     pub reaches_end: bool,
     pub realtime: bool,
     /// An explicit frame cut uses acquisition instants for evidence selection.
-    explicit_frames: bool,
+    pub(super) explicit_frames: bool,
     pub head_offset: i64,
     /// Media-timeline start of the first selected frame.
     pts_first: u64,

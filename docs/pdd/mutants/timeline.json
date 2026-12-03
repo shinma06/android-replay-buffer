@@ -833,6 +833,46 @@
       "replace": "rounded(p[i + 1] - p[i], scale)",
       "why": "各サンプルの丸めを仕様で許す。",
       "witness": "lemma_save_prefix"
+    },
+    {
+      "id": "timeline-contract-save-scale-unconstrained",
+      "file": "timeline.rs",
+      "find": "&&& scale >= source && scale % source == 0 && save_scale(pts@, source, scale)",
+      "replace": "&&& scale >= source && scale % source == 0",
+      "why": "選択時計の一意仕様 save_scale を契約から外す。",
+      "witness": "example_save_keeps_source_clock"
+    },
+    {
+      "id": "timeline-contract-save-err-arbitrary",
+      "file": "timeline.rs",
+      "find": "==> exists|sc: u32, j: int| save_scale(pts@, source, sc) && 0 <= j < pts.len()",
+      "replace": "==> exists|sc: u32, j: int| source <= sc && sc % source == 0 && (sc == source || sc < 2_000_000_000) && 0 <= j < pts.len()",
+      "why": "Err 側の時計指定を任意倍率へ緩め、有効なトラックの拒否を許す。",
+      "witness": "lemma_save_result"
+    },
+    {
+      "id": "timeline-contract-save-ok-empty",
+      "file": "timeline.rs",
+      "find": "&&& pts.len() > 0 && source > 0 && default > 0 && last != Some(0u32)",
+      "replace": "&&& source > 0",
+      "why": "空列や尺 0 の入力拒否を契約から外す。",
+      "witness": "example_save_invalid_inputs"
+    },
+    {
+      "id": "timeline-spec-save-scale-no-minimality",
+      "file": "timeline.rs",
+      "find": "&&& (scale == source || !save_gaps_resolved(p, scale as int / 2))",
+      "replace": "&&& scale >= source",
+      "why": "save_scale から最小倍率の条件を外し、不要な時計引き上げを許す。",
+      "witness": "lemma_save_scale_unique"
+    },
+    {
+      "id": "timeline-domain-save-nonempty",
+      "file": "timeline.rs",
+      "find": "pub fn quantize_save_pts(pts: &[i64], source: u32, default: u32, last: Option<u32>) -> (r: Result<(u32, Vec<u32>), &'static str>)\n    ensures",
+      "replace": "pub fn quantize_save_pts(pts: &[i64], source: u32, default: u32, last: Option<u32>) -> (r: Result<(u32, Vec<u32>), &'static str>)\n    requires pts.len() > 0,\n    ensures",
+      "why": "空列の拒否を前提で除外し呼び出し側へ未検査の義務を移す。",
+      "witness": "lemma_kernel_accepts_all_inputs"
     }
   ]
 }

@@ -86,8 +86,8 @@
 
 | 項目 | 値 |
 |---|---|
-| Verus | **523 verified / 0 errors / 反則 0**。`arb-verified` の 13 モジュールを一括検証する（§2.5） |
-| ミューテーション非空虚 | **457 / 457 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
+| Verus | **544 verified / 0 errors / 反則 0**。`arb-verified` の 13 モジュールを一括検証する（§2.5） |
+| ミューテーション非空虚 | **470 / 470 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
 | TCB 公理 | TCB-01〜31。§4 に各仮定と自動試験・未検証の境界を記録する |
 | Kani 必須集合 | **166 本**（`arb-core` 115、`arb-media` 34、`arbd` 10、`arb-os` 5、`arb-adb` 2）。通常構成の `cargo kani list -Z stubbing --format json` で数える |
 | Kani 拡張集合 | **0 本**。専用ジョブと Cargo feature は廃止済み（§2.6） |
@@ -217,7 +217,7 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | 検証 | `python3 core/scripts/pdd-check.py --verify`（`verus --edition=2024 --crate-type=lib --no-cheating --output-json`）。`--no-cheating` が止めない抜け道は同じスクリプトの静的ゲートが禁じる |
 | 非空虚 | `python3 core/scripts/pdd-check.py --verify --mutations`。`docs/pdd/mutants/*.json` の全ミュータントが検証エラーで落ちること。各ミュータントは `witness` に書いた関数、なければそのファイルのモジュールで判定する。witness のないミュータントの生存は crate 全体の `--no-cheating` 実行だけが決める |
 | 頻度 | `core/scripts/verify.sh` が自己試験と静的ゲートを毎回、`.github/workflows/pdd-verus.yml` が検証・ミューテーション・レシートを実行 |
-| 現況 | 13 モジュール、523 verified / 0 errors / 反則 0。ミュータント 457 / 457 撃墜（§1.7） |
+| 現況 | 13 モジュール、544 verified / 0 errors / 反則 0。ミュータント 470 / 470 撃墜（§1.7） |
 
 | カーネル | 証明する性質（意図書） | ミュータント | 本番の委譲先（RS-7 の監視対象） | 置き換えた Kani |
 |---|---|---|---|---|
@@ -225,12 +225,12 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | `ring` | 退避・台帳・pin 予算を任意長・`u64`/`u128` 全域で証明（[INTENT-001](../pdd/INTENT-001-ring-budget-and-eviction.md)） | 21 | `arb-storage/src/ring.rs`、`arb-core/src/state.rs`、`arbd/src/capture.rs` | K4 の拡張集合 8 本を退役 |
 | `video_commit` | 映像先頭の復号性と確定前検査の整合 | 3（`ring.json` 内） | `arb-core/src/video_commit.rs` | なし（K15 は必須集合に残す） |
 | `select` | 時刻 3 値選別・保存窓・保存とトリムの分割・実時間の閉区間導出を任意長で証明（[INTENT-002](../pdd/INTENT-002-time-selection-and-window-identity.md)） | 50 | `arb-core/src/selection.rs`、`save_window.rs`、`arbd/src/trim_range.rs` | K2 の拡張集合 5 本を退役 |
-| `shm` | 画素バッファと 3 スロットの配置を全域で証明（[INTENT-011](../pdd/INTENT-011-shm-layout.md)）。mmap と seqlock は TCB-05 | 5 | `arb-os/src/shm.rs` | K8 の 5 本を継続 |
-| `timeline` | 正規化・床検索・トリム交差・量子化・焼き込み境界列を任意長・`u64`/`i64` 全域で証明（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)） | 104 | `arb-media/src/timeline.rs`・`mp4.rs` の保存 mux | なし（K10・K13・K25 は異種交差として必須集合に残す） |
+| `shm` | 画素バッファと 3 スロットの配置を全域で証明（[INTENT-011](../pdd/INTENT-011-shm-layout.md)）。mmap と seqlock は TCB-05 | 11 | `arb-os/src/shm.rs` | K8 の 5 本を継続 |
+| `timeline` | 正規化・床検索・トリム交差・量子化・焼き込み境界列を任意長・`u64`/`i64` 全域で証明（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)） | 109 | `arb-media/src/timeline.rs`・`mp4.rs` の保存 mux | なし（K10・K13・K25 は異種交差として必須集合に残す） |
 | `axis` | 校正の有効範囲、端点、全 i32 軸の単調性・最近接丸め・ドライバー特例（[INTENT-004](../pdd/INTENT-004-touch-axis-projection.md)） | 14 | `arbd/src/touch_calibration.rs` | K6-Axis の拡張 2 本。固定軸の必須 10 本を保持 |
 | `tile` | 全 u32 寸法の範囲・向き・最近接比率・短辺の単調性（[INTENT-005](../pdd/INTENT-005-tile-fit.md)） | 14 | `arb-media/src/jpeg.rs` | K23 の拡張 1 本。必須の境界検査を保持 |
 | `ticks` | 正の全 timescale の飽和変換・単調性・ゼロ方向への丸めと、500 MHz 以下での非飽和往復（[INTENT-006](../pdd/INTENT-006-tick-conversion.md)） | 19 | `arb-media/src/mp4.rs` | K9 の tick 拡張 5 本。必須の timescale 1 を保持 |
-| `clock` | boot epoch の形の保存（取り込み・履歴の切り詰め）、monotonic の写像（対の内側と外側、順序の上界 F1）、logcat 壁時刻の写像（因果の上限、囲む対による推定、区間候補の絞り込み）を任意長・`i64`/`u64` 全域で証明（[INTENT-007](../pdd/INTENT-007-clock-mapping.md)） | 147 | `arb-core/src/time.rs`（K3 の 4 入口の個別委譲、オフセット算術・二分探索を検査。K22 はプローブ候補の比較を本カーネルに委譲） | K3 の拡張集合 5 本を退役（K3 の 15 本は異種交差として必須集合に残す） |
+| `clock` | boot epoch の形の保存（取り込み・履歴の切り詰め）、monotonic の写像（対の内側と外側、順序の上界 F1）、logcat 壁時刻の写像（因果の上限、囲む対による推定、区間候補の絞り込み）を任意長・`i64`/`u64` 全域で証明（[INTENT-007](../pdd/INTENT-007-clock-mapping.md)） | 149 | `arb-core/src/time.rs`（K3 の 4 入口と K22 の `best_sync_probe_offset` の個別委譲、オフセット算術・二分探索を検査） | K3 の拡張集合 5 本を退役（K3 の 15 本は異種交差として必須集合に残す） |
 | `stride` | タッチ軌跡の間引きで残す添字（長さ・狭義単調増加・両端の保持・厳密な式）を全 `usize` で証明（[INTENT-008](../pdd/INTENT-008-touch-decimation.md)） | 15 | `arb-core/src/gesture.rs`（`decimate` の委譲と、括弧・整数メソッドを含む歩幅の式を検査） | なし（K7 の 17 本は異種交差として必須集合に残す） |
 | `coverage` | 区間和の上限・過剰計上の排除、開始順での完全性、追記時の単調性、引き継ぎ、台帳遷移と履歴順序（[INTENT-009](../pdd/INTENT-009-stream-coverage.md)） | 35 | `arb-core/src/coverage.rs` | K14 の 5 本で本番入口を照合 |
 | `contact` | 任意の範囲長・予算で採用枚数、端点、指定順のアンカー、残枠の等間隔配分と演算範囲を保証（[INTENT-010](../pdd/INTENT-010-contact-sheet-selection.md)） | 26 | `arb-media/src/contact_sheet.rs` | K19 の 2 本で公開 API とコールバックを照合 |

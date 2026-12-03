@@ -2237,5 +2237,28 @@ fn full_range_bundle_keeps_confirmed_log_during_final_picture() {
             "{mode}"
         );
     }
+    let share = rpc.call(
+        "export.share_mp4",
+        &json!({
+            "bundle_id": source,
+            "dest_dir": tmp.path().join("share-keep"),
+            "output_path": tmp.path().join("share-keep.mp4"),
+            "keep_bundle": true,
+        }),
+    );
+    let kept_id = share["trimmed_bundle_id"].as_str().expect("kept bundle id");
+    let kept_logs = rpc.call("bundle.query_logs", &json!({"bundle_id": kept_id}));
+    assert_eq!(
+        kept_logs["total_matched"], 4,
+        "share keep_bundle default full range keeps late-confirmed log: {kept_logs}"
+    );
+    assert!(
+        kept_logs["logs"]
+            .as_array()
+            .expect("kept logs")
+            .iter()
+            .any(|r| r["message"] == "late-confirmed"),
+        "share keep_bundle must retain final-picture confirmed log"
+    );
     server.shutdown();
 }

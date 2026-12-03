@@ -3,7 +3,7 @@
 - 対象 / Target: `core/crates/arb-verified/src/timeline.rs`
 - 本番の呼び出し元: `core/crates/arb-media/src/timeline.rs`（再輸出と `f64` の描画座標）、`mp4.rs`（オリジナル保存の PTS）、`trim.rs`、`burn_in.rs`、`playback.rs`、`core/crates/arbd/src/trim_range.rs`・`media_engine.rs`・`inspect_export.rs`
 - 関連する要求 / Related requirements: [SPEC-02「時間と選別」](../specs/SPEC-02-time-selection-bundle.md)、[SPEC-03「メディア」](../specs/SPEC-03-protocol-media.md)、[状態の所有者と影響範囲](../specs/README.md)
-- ミュータント: [`mutants/timeline.json`](mutants/timeline.json)（104 体）
+- ミュータント: [`mutants/timeline.json`](mutants/timeline.json)（109 体）
 
 ## 1. 目的 / Purpose
 
@@ -52,7 +52,7 @@ Studio で選んだ半開区間 `[IN, OUT)` を、CLI・MCP と同じ映像サ�
 | O3 | 境界が上限 `limit` 個を超えるとき、そのときに限り `None`。途中で黙って打ち切らない | `overlay_schedule` の `r is None <==> boundary_at(.., limit) is Some` | 全 `usize` の上限 |
 | O4 | 焼き込み元の絵は、整列済みの表で「開始 ≤ 時刻」の最後。該当がなければ先頭、空の表は `None` | `picture_at`、`lemma_picture_result` | 任意長 |
 
-公開実行関数は全域です。`lemma_kernel_accepts_all_inputs` は、表とスカラーを受け取る 12 個の入口の呼び出し前提が全入力で成立することを検査します。`example_*` は下の表の具体値で各契約が満たせること、定義が意図した値になることを示します。
+公開実行関数は全域です。`lemma_kernel_accepts_all_inputs` は、表とスカラーを受け取る 13 個の入口の呼び出し前提が全入力で成立することを検査します。`example_*` は下の表の具体値で各契約が満たせること、定義が意図した値になることを示します。
 
 ## 3. エッジケースの判断 / Edge-case decisions
 
@@ -81,7 +81,7 @@ Studio で選んだ半開区間 `[IN, OUT)` を、CLI・MCP と同じ映像サ�
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 
-従来の 99 体と保存 mux の 5 体が検証エラーで落ちます（`pdd-check.py --verify --mutations`）。各ミュータントは `witness` に、落ちるべき関数を 1 つ記録しています。
+従来の 99 体と保存 mux の 10 体が検証エラーで落ちます（`pdd-check.py --verify --mutations`）。各ミュータントは `witness` に、落ちるべき関数を 1 つ記録しています。
 
 | 群 | 体数 | 壊す箇所 | 落ちる場所 |
 | --- | --- | --- | --- |

@@ -1270,6 +1270,32 @@ pub open spec fn save_delta(p: Seq<i64>, i: int, scale: u32, factor: u32, defaul
     }
 }
 
+/// Signed PTS step between adjacent packets `j - 1` and `j`.
+pub open spec fn save_step_ns(p: Seq<i64>, j: int) -> int {
+    p[j] - p[j - 1]
+}
+
+/// Every positive PTS step spans at least one tick of `scale`.
+pub open spec fn save_gaps_resolved(p: Seq<i64>, scale: int) -> bool {
+    forall|j: int| 0 < j < p.len() && #[trigger] save_step_ns(p, j) > 0
+        ==> save_step_ns(p, j) * scale >= 1_000_000_000
+}
+
+/// `scale` is `source` doubled zero or more times.
+pub open spec fn save_doubled(source: int, scale: int) -> bool
+    decreases scale,
+{
+    scale == source || (scale > source > 0 && scale % 2 == 0 && save_doubled(source, scale / 2))
+}
+
+/// The save clock is the first doubling of the source clock that resolves every positive
+/// step. A track whose steps the source clock already resolves keeps the source clock.
+pub open spec fn save_scale(p: Seq<i64>, source: u32, scale: u32) -> bool {
+    &&& save_doubled(source as int, scale as int)
+    &&& save_gaps_resolved(p, scale as int)
+    &&& (scale == source || !save_gaps_resolved(p, scale as int / 2))
+}
+
 fn forward_ns(start: i64, end: i64) -> (r: u64)
     requires start <= end,
     ensures r == end - start,
@@ -1303,15 +1329,29 @@ proof fn lemma_shortest(p: Seq<i64>, n: int, j: int)
     if j < n - 1 { lemma_shortest(p, n - 1, j); }
 }
 
+proof fn lemma_shortest_attained(p: Seq<i64>, n: int) -> (j: int)
+    requires n <= p.len(), shortest_gap(p, n) != 1_000_000_000,
+    ensures 0 < j < n, p[j] > p[j - 1], p[j] - p[j - 1] == shortest_gap(p, n),
+    decreases n,
+{
+    if p[n - 1] > p[n - 2] && p[n - 1] - p[n - 2] <= shortest_gap(p, n - 1) {
+        n - 1
+    } else {
+        lemma_shortest_attained(p, n - 1)
+    }
+}
+
 fn shortest_positive_gap(pts: &[i64]) -> (r: u64)
     ensures 1 <= r <= 1_000_000_000,
         forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
             ==> pts@[j] - pts@[j - 1] >= r,
+        r != 1_000_000_000 ==> exists|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+            && pts@[j] - pts@[j - 1] == r,
 {
     let mut shortest = 1_000_000_000u64;
     let mut i = 1usize;
     while i < pts.len()
-        invariant i >= 1, i <= pts.len() || pts.len() == 0, 1 <= shortest <= 1_000_000_000, shortest == shortest_gap(pts@, i as int),
+        invariant i >= 1, i <= pts.len() || i == 1, 1 <= shortest <= 1_000_000_000, shortest == shortest_gap(pts@, i as int),
         decreases pts.len() - i,
     {
         if pts[i] > pts[i - 1] {
@@ -1321,6 +1361,12 @@ fn shortest_positive_gap(pts: &[i64]) -> (r: u64)
     }
     assert forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
         implies pts@[j] - pts@[j - 1] >= shortest by { lemma_shortest(pts@,i as int,j); }
+    proof {
+        if shortest != 1_000_000_000 {
+            let j = lemma_shortest_attained(pts@, i as int);
+            assert(0 < j < pts.len() && pts@[j] > pts@[j - 1] && pts@[j] - pts@[j - 1] == shortest);
+        }
+    }
     shortest
 }
 
@@ -1329,8 +1375,7 @@ fn save_clock(pts: &[i64], source: u32) -> (r: (u32, u32))
     requires source > 0,
     ensures
         r.0 == source * r.1, r.1 >= 1, r.0 >= source, r.0 == source || r.0 < 2_000_000_000,
-        forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
-            ==> (pts@[j] - pts@[j - 1]) * r.0 >= 1_000_000_000,
+        save_scale(pts@, source, r.0),
 {
     let shortest = shortest_positive_gap(pts);
     let mut scale = source;
@@ -1340,21 +1385,35 @@ fn save_clock(pts: &[i64], source: u32) -> (r: (u32, u32))
             shortest >= 1, shortest <= 1_000_000_000,
             factor >= 1, scale == source * factor, 1 <= factor <= scale,
             scale >= source, scale == source || scale < 2_000_000_000,
+            source > 0, save_doubled(source as int, scale as int),
+            scale == source || (scale / 2) * shortest < 1_000_000_000,
         decreases u32::MAX - scale,
     {
         proof {
             vstd::arithmetic::mul::lemma_mul_inequality(1, shortest as int, scale as int);
             assert(scale * shortest == shortest * scale) by (nonlinear_arith);
             assert(source * (factor * 2) == (source * factor) * 2) by (nonlinear_arith);
+            assert((scale * 2) / 2 == scale);
         }
         scale *= 2;
         factor *= 2;
     }
     proof {
-        assert forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
-            implies (pts@[j] - pts@[j - 1]) * scale >= 1_000_000_000 by {
+        assert forall|j: int| 0 < j < pts.len() && #[trigger] save_step_ns(pts@, j) > 0
+            implies save_step_ns(pts@, j) * scale >= 1_000_000_000 by {
             vstd::arithmetic::mul::lemma_mul_is_commutative(scale as int, shortest as int);
             vstd::arithmetic::mul::lemma_mul_inequality(shortest as int, pts@[j] - pts@[j - 1], scale as int);
+        }
+        if scale != source {
+            let half = scale as int / 2;
+            assert(half >= 1);
+            vstd::arithmetic::mul::lemma_mul_inequality(1, half, shortest as int);
+            let j = choose|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
+                && pts@[j] - pts@[j - 1] == shortest;
+            assert(save_step_ns(pts@, j) == shortest);
+            assert(save_step_ns(pts@, j) * half == half * shortest) by (nonlinear_arith)
+                requires save_step_ns(pts@, j) == shortest;
+            assert(!save_gaps_resolved(pts@, half));
         }
     }
     (scale, factor)
@@ -1373,16 +1432,19 @@ fn measured_delta(origin: i64, start: i64, end: i64, scale: u32) -> (r: u128)
 
 /// Quantizes captured packet PTS while preserving the physical duration of the last hold.
 ///
+/// The clock is `save_scale`: the source clock, doubled only until every positive step spans
+/// one tick. A valid track is rejected only when a duration on that clock exceeds `i32::MAX`.
+///
 /// # Errors
 /// Rejects an empty track, zero source scale or durations, and unrepresentable signed stts deltas.
 pub fn quantize_save_pts(pts: &[i64], source: u32, default: u32, last: Option<u32>) -> (r: Result<(u32, Vec<u32>), &'static str>)
     ensures
         r is Err && pts.len() > 0 && source > 0 && default > 0 && last != Some(0u32)
-            ==> exists|sc: u32, j: int| source <= sc && sc % source == 0
-                && (sc == source || sc < 2_000_000_000) && 0 <= j < pts.len()
+            ==> exists|sc: u32, j: int| save_scale(pts@, source, sc) && 0 <= j < pts.len()
                 && #[trigger] save_delta(pts@, j, sc, sc / source, default, save_tail(last, default)) > i32::MAX,
         r matches Ok((scale, ticks)) ==> {
-            &&& source > 0 && scale >= source && scale % source == 0
+            &&& pts.len() > 0 && source > 0 && default > 0 && last != Some(0u32)
+            &&& scale >= source && scale % source == 0 && save_scale(pts@, source, scale)
             &&& ticks.len() == pts.len()
             &&& forall|j: int| 0 <= j < ticks.len() ==> {
                 &&& 1 <= #[trigger] ticks@[j] <= i32::MAX
@@ -1395,6 +1457,7 @@ pub fn quantize_save_pts(pts: &[i64], source: u32, default: u32, last: Option<u3
     }
     let (scale, factor) = save_clock(pts, source);
     proof {
+        vstd::arithmetic::mul::lemma_mul_is_commutative(source as int, factor as int);
         vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(scale as int, source as int, factor as int, 0);
     }
     let tail = last.unwrap_or(default);
@@ -1434,8 +1497,7 @@ fn save_step(pts: &[i64], i: usize, origin: i64, scale: u32, factor: u32, defaul
 fn save_durations(pts: &[i64], scale: u32, factor: u32, default: u32, tail: u32) -> (r: Result<Vec<u32>, &'static str>)
     requires
         pts.len() > 0, default > 0, tail > 0, factor > 0,
-        forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
-            ==> (pts@[j] - pts@[j - 1]) * scale >= 1_000_000_000,
+        save_gaps_resolved(pts@, scale as int),
     ensures
         r is Err ==> exists|j: int| 0 <= j < pts.len() && #[trigger] save_delta(pts@, j, scale, factor, default, tail) > i32::MAX,
         r matches Ok(ticks) ==> ticks.len() == pts.len() && forall|j: int| 0 <= j < ticks.len()
@@ -1448,13 +1510,17 @@ fn save_durations(pts: &[i64], scale: u32, factor: u32, default: u32, tail: u32)
         invariant
             i <= pts.len(), ticks.len() == i,
             tail > 0, default > 0, factor >= 1,
-            forall|j: int| 0 < j < pts.len() && #[trigger] pts@[j] > pts@[j - 1]
-                ==> (pts@[j] - pts@[j - 1]) * scale >= 1_000_000_000,
+            save_gaps_resolved(pts@, scale as int),
             i < pts.len() ==> origin == run_origin(pts@, i as int) && origin <= pts@[i as int],
             forall|j: int| 0 <= j < i ==> 1 <= #[trigger] ticks@[j] <= i32::MAX
                 && ticks@[j] == save_delta(pts@, j, scale, factor, default, tail),
         decreases pts.len() - i,
     {
+        proof {
+            if i + 1 < pts.len() && pts@[i + 1] > pts@[i as int] {
+                assert(save_step_ns(pts@, i + 1) == pts@[i + 1] - pts@[i as int]);
+            }
+        }
         let (duration, next_origin) = save_step(pts, i, origin, scale, factor, default, tail);
         origin = next_origin;
         if duration > 2_147_483_647 {
@@ -1501,6 +1567,258 @@ pub proof fn lemma_save_prefix(p: Seq<i64>, ticks: Seq<u32>, scale: u32, factor:
     }
     lemma_rounded_half_tick(p[end] - p[start], scale);
 }
+
+/// Two doublings of one source clock are ordered by doubling: the smaller is at most half
+/// of the larger.
+proof fn lemma_save_doubled_ordered(source: int, a: int, b: int)
+    requires save_doubled(source, a), save_doubled(source, b), a < b,
+    ensures a <= b / 2, b % 2 == 0, save_doubled(source, b / 2),
+    decreases a + b,
+{
+    assert(b > source > 0 && b % 2 == 0 && save_doubled(source, b / 2));
+    if a > b / 2 {
+        lemma_save_doubled_ordered(source, b / 2, a);
+    }
+}
+
+/// The contract names one clock. Two clocks that both satisfy `save_scale` are equal, so the
+/// clock of a rejected track is the clock an accepted track would have used.
+pub proof fn lemma_save_scale_unique(p: Seq<i64>, source: u32, a: u32, b: u32)
+    requires save_scale(p, source, a), save_scale(p, source, b),
+    ensures a == b,
+{
+    if a != b {
+        let (low, high) = if a < b { (a as int, b as int) } else { (b as int, a as int) };
+        lemma_save_doubled_ordered(source as int, low, high);
+        assert forall|j: int| 0 < j < p.len() && #[trigger] save_step_ns(p, j) > 0
+            implies save_step_ns(p, j) * (high / 2) >= 1_000_000_000 by {
+            vstd::arithmetic::mul::lemma_mul_inequality(low, high / 2, save_step_ns(p, j));
+            vstd::arithmetic::mul::lemma_mul_is_commutative(low, save_step_ns(p, j));
+            vstd::arithmetic::mul::lemma_mul_is_commutative(high / 2, save_step_ns(p, j));
+        }
+        assert(save_gaps_resolved(p, high / 2));
+        assert(false);
+    }
+}
+
+/// The clock is never raised further than the shortest positive step needs: it stays below
+/// twice one tick per `gap` whenever every positive step is at least `gap` nanoseconds.
+pub proof fn lemma_save_scale_bound(p: Seq<i64>, source: u32, scale: u32, gap: int)
+    requires
+        save_scale(p, source, scale), gap >= 1,
+        forall|j: int| 0 < j < p.len() && #[trigger] save_step_ns(p, j) > 0 ==> save_step_ns(p, j) >= gap,
+    ensures scale == source || scale * gap < 2_000_000_000,
+{
+    if scale != source {
+        let half = scale as int / 2;
+        assert(scale > source > 0 && scale % 2 == 0);
+        let j = choose|j: int| 0 < j < p.len() && #[trigger] save_step_ns(p, j) > 0
+            && save_step_ns(p, j) * half < 1_000_000_000;
+        vstd::arithmetic::mul::lemma_mul_inequality(gap, save_step_ns(p, j), half);
+        assert(scale * gap == 2 * (gap * half)) by (nonlinear_arith)
+            requires scale == 2 * half;
+    }
+}
+
+/// Save-mux quantization at the executable boundary. An accepted track has valid inputs, the
+/// uniquely specified clock, one duration per packet, and only signed 32-bit positive deltas.
+pub proof fn lemma_save_result(p: &[i64], source: u32, default: u32, last: Option<u32>, r: Result<(u32, Vec<u32>), &'static str>)
+    requires call_ensures(quantize_save_pts, (p, source, default, last), r),
+    ensures
+        r matches Ok((scale, ticks)) ==> {
+            &&& p.len() > 0 && source > 0 && default > 0 && last != Some(0u32)
+            &&& save_scale(p@, source, scale)
+            &&& ticks.len() == p.len()
+            &&& forall|j: int| 0 <= j < ticks.len() ==> 1 <= #[trigger] ticks@[j] <= i32::MAX
+        },
+        r is Err && p.len() > 0 && source > 0 && default > 0 && last != Some(0u32)
+            ==> exists|sc: u32, j: int| save_scale(p@, source, sc) && 0 <= j < p.len()
+                && #[trigger] save_delta(p@, j, sc, sc / source, default, save_tail(last, default)) > i32::MAX,
+{}
+
+/// 90 kHz doubled four times is the save clock of a track whose shortest positive step is
+/// one microsecond.
+proof fn lemma_save_scale_one_microsecond(p: Seq<i64>, first: int)
+    requires
+        0 < first < p.len(), save_step_ns(p, first) == 1_000,
+        forall|j: int| 0 < j < p.len() && #[trigger] save_step_ns(p, j) > 0 ==> save_step_ns(p, j) >= 1_000,
+    ensures save_scale(p, 90_000, 1_440_000),
+{
+    reveal_with_fuel(save_doubled, 5);
+    assert(save_doubled(90_000, 1_440_000));
+    assert(save_step_ns(p, first) > 0 && save_step_ns(p, first) * 720_000 < 1_000_000_000);
+    assert(!save_gaps_resolved(p, 720_000));
+}
+
+/// A positive step of one microsecond is kept as one tick of a raised clock, never as a
+/// default frame. The following boundary is rounded from the first PTS, and the default
+/// duration of the last sample is converted to the raised clock.
+pub proof fn example_save_short_step(p: &[i64], r: Result<(u32, Vec<u32>), &'static str>)
+    requires
+        p@ == seq![0i64, 1_000i64, 33_334_000i64],
+        call_ensures(quantize_save_pts, (p, 90_000u32, 3_000u32, None), r),
+    ensures r matches Ok((scale, ticks)) && scale == 1_440_000 && ticks@ == seq![1u32, 48_000u32, 48_000u32],
+{
+    let s = p@;
+    assert(s.len() == 3 && s[0] == 0 && s[1] == 1_000 && s[2] == 33_334_000);
+    lemma_save_scale_one_microsecond(s, 1);
+    reveal_with_fuel(run_origin, 3);
+    assert(rounded(0, 1_440_000) == 0);
+    assert(rounded(1_000, 1_440_000) == 1);
+    assert(rounded(33_334_000, 1_440_000) == 48_001);
+    assert(save_delta(s, 0, 1_440_000, 16, 3_000, 3_000) == 1);
+    assert(save_delta(s, 1, 1_440_000, 16, 3_000, 3_000) == 48_000);
+    assert(save_delta(s, 2, 1_440_000, 16, 3_000, 3_000) == 48_000);
+    match r {
+        Ok((scale, ticks)) => {
+            lemma_save_scale_unique(s, 90_000, scale, 1_440_000);
+            assert(1_440_000u32 / 90_000u32 == 16);
+            assert(ticks@[0] == 1 && ticks@[1] == 48_000 && ticks@[2] == 48_000);
+            assert(ticks@ =~= seq![1u32, 48_000u32, 48_000u32]);
+        }
+        Err(_) => {
+            let (sc, j) = choose|sc: u32, j: int| save_scale(s, 90_000, sc) && 0 <= j < s.len()
+                && #[trigger] save_delta(s, j, sc, sc / 90_000u32, 3_000, save_tail(None, 3_000)) > i32::MAX;
+            lemma_save_scale_unique(s, 90_000, sc, 1_440_000);
+            assert(1_440_000u32 / 90_000u32 == 16);
+            assert(j == 0 || j == 1 || j == 2);
+            assert(false);
+        }
+    }
+}
+
+/// A repeated and a backward PTS each take the default duration and restart the run, and the
+/// explicit hold of the last sample replaces the default. Both are converted to the raised clock.
+pub proof fn example_save_holds(p: &[i64], r: Result<(u32, Vec<u32>), &'static str>)
+    requires
+        p@ == seq![0i64, 1_000i64, 1_000i64, -1i64, 999i64],
+        call_ensures(quantize_save_pts, (p, 90_000u32, 3_000u32, Some(9_000u32)), r),
+    ensures r matches Ok((scale, ticks)) && scale == 1_440_000
+        && ticks@ == seq![1u32, 48_000u32, 48_000u32, 1u32, 144_000u32],
+{
+    let s = p@;
+    assert(s.len() == 5 && s[0] == 0 && s[1] == 1_000 && s[2] == 1_000 && s[3] == -1 && s[4] == 999);
+    lemma_save_scale_one_microsecond(s, 1);
+    reveal_with_fuel(run_origin, 3);
+    assert(run_origin(s, 0) == 0 && run_origin(s, 3) == -1);
+    assert(save_tail(Some(9_000u32), 3_000) == 9_000);
+    assert(rounded(0, 1_440_000) == 0);
+    assert(rounded(1_000, 1_440_000) == 1);
+    assert(save_delta(s, 0, 1_440_000, 16, 3_000, 9_000) == 1);
+    assert(save_delta(s, 1, 1_440_000, 16, 3_000, 9_000) == 48_000);
+    assert(save_delta(s, 2, 1_440_000, 16, 3_000, 9_000) == 48_000);
+    assert(save_delta(s, 3, 1_440_000, 16, 3_000, 9_000) == 1);
+    assert(save_delta(s, 4, 1_440_000, 16, 3_000, 9_000) == 144_000);
+    match r {
+        Ok((scale, ticks)) => {
+            lemma_save_scale_unique(s, 90_000, scale, 1_440_000);
+            assert(1_440_000u32 / 90_000u32 == 16);
+            assert(ticks@[0] == 1 && ticks@[1] == 48_000 && ticks@[2] == 48_000 && ticks@[3] == 1 && ticks@[4] == 144_000);
+            assert(ticks@ =~= seq![1u32, 48_000u32, 48_000u32, 1u32, 144_000u32]);
+        }
+        Err(_) => {
+            let (sc, j) = choose|sc: u32, j: int| save_scale(s, 90_000, sc) && 0 <= j < s.len()
+                && #[trigger] save_delta(s, j, sc, sc / 90_000u32, 3_000, save_tail(Some(9_000u32), 3_000)) > i32::MAX;
+            lemma_save_scale_unique(s, 90_000, sc, 1_440_000);
+            assert(1_440_000u32 / 90_000u32 == 16);
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+            assert(false);
+        }
+    }
+}
+
+/// A cadence the source clock resolves keeps the source clock: 33.35 ms is 3001.5 ticks, and
+/// the rounded boundaries alternate instead of adding half a tick to every sample.
+pub proof fn example_save_keeps_source_clock(p: &[i64], r: Result<(u32, Vec<u32>), &'static str>)
+    requires
+        p@ == seq![0i64, 33_350_000i64, 66_700_000i64],
+        call_ensures(quantize_save_pts, (p, 90_000u32, 3_000u32, None), r),
+    ensures r matches Ok((scale, ticks)) && scale == 90_000 && ticks@ == seq![3_002u32, 3_001u32, 3_000u32],
+{
+    let s = p@;
+    assert(s.len() == 3 && s[0] == 0 && s[1] == 33_350_000 && s[2] == 66_700_000);
+    assert(save_scale(s, 90_000, 90_000));
+    reveal_with_fuel(run_origin, 3);
+    assert(rounded(0, 90_000) == 0);
+    assert(rounded(33_350_000, 90_000) == 3_002);
+    assert(rounded(66_700_000, 90_000) == 6_003);
+    assert(save_delta(s, 0, 90_000, 1, 3_000, 3_000) == 3_002);
+    assert(save_delta(s, 1, 90_000, 1, 3_000, 3_000) == 3_001);
+    assert(save_delta(s, 2, 90_000, 1, 3_000, 3_000) == 3_000);
+    match r {
+        Ok((scale, ticks)) => {
+            lemma_save_scale_unique(s, 90_000, scale, 90_000);
+            assert(90_000u32 / 90_000u32 == 1);
+            assert(ticks@[0] == 3_002 && ticks@[1] == 3_001 && ticks@[2] == 3_000);
+            assert(ticks@ =~= seq![3_002u32, 3_001u32, 3_000u32]);
+        }
+        Err(_) => {
+            let (sc, j) = choose|sc: u32, j: int| save_scale(s, 90_000, sc) && 0 <= j < s.len()
+                && #[trigger] save_delta(s, j, sc, sc / 90_000u32, 3_000, save_tail(None, 3_000)) > i32::MAX;
+            lemma_save_scale_unique(s, 90_000, sc, 90_000);
+            assert(90_000u32 / 90_000u32 == 1);
+            assert(j == 0 || j == 1 || j == 2);
+            assert(false);
+        }
+    }
+}
+
+/// The largest signed 32-bit hold is written and one more tick is rejected.
+pub proof fn example_save_signed_limit(p: &[i64], fits: Result<(u32, Vec<u32>), &'static str>, over: Result<(u32, Vec<u32>), &'static str>)
+    requires
+        p@ == seq![7i64],
+        call_ensures(quantize_save_pts, (p, 90_000u32, 3_000u32, Some(2_147_483_647u32)), fits),
+        call_ensures(quantize_save_pts, (p, 90_000u32, 3_000u32, Some(2_147_483_648u32)), over),
+    ensures
+        fits matches Ok((scale, ticks)) && scale == 90_000 && ticks@ == seq![2_147_483_647u32],
+        over is Err,
+{
+    let s = p@;
+    assert(s.len() == 1 && s[0] == 7);
+    assert(save_scale(s, 90_000, 90_000));
+    assert(90_000u32 / 90_000u32 == 1);
+    match fits {
+        Ok((scale, ticks)) => {
+            lemma_save_scale_unique(s, 90_000, scale, 90_000);
+            assert(ticks@[0] == save_delta(s, 0, 90_000, 1, 3_000, 2_147_483_647));
+            assert(ticks@ =~= seq![2_147_483_647u32]);
+        }
+        Err(_) => {
+            let (sc, j) = choose|sc: u32, j: int| save_scale(s, 90_000, sc) && 0 <= j < s.len()
+                && #[trigger] save_delta(s, j, sc, sc / 90_000u32, 3_000, save_tail(Some(2_147_483_647u32), 3_000)) > i32::MAX;
+            lemma_save_scale_unique(s, 90_000, sc, 90_000);
+            assert(j == 0);
+            assert(false);
+        }
+    }
+    if let Ok((scale, ticks)) = over {
+        lemma_save_scale_unique(s, 90_000, scale, 90_000);
+        assert(ticks@[0] == save_delta(s, 0, 90_000, 1, 3_000, 2_147_483_648));
+        assert(false);
+    }
+}
+
+/// Empty tracks and zero timing parameters are always rejected.
+pub proof fn example_save_invalid_inputs(
+    empty: &[i64], one: &[i64],
+    r_empty: Result<(u32, Vec<u32>), &'static str>,
+    r_zero_scale: Result<(u32, Vec<u32>), &'static str>,
+    r_zero_default: Result<(u32, Vec<u32>), &'static str>,
+    r_zero_last: Result<(u32, Vec<u32>), &'static str>,
+)
+    requires
+        empty.len() == 0,
+        one@ == seq![0i64],
+        call_ensures(quantize_save_pts, (empty, 90_000u32, 3_000u32, None), r_empty),
+        call_ensures(quantize_save_pts, (one, 0u32, 3_000u32, None), r_zero_scale),
+        call_ensures(quantize_save_pts, (one, 90_000u32, 0u32, Some(1u32)), r_zero_default),
+        call_ensures(quantize_save_pts, (one, 90_000u32, 3_000u32, Some(0u32)), r_zero_last),
+    ensures
+        r_empty is Err,
+        r_zero_scale is Err,
+        r_zero_default is Err,
+        r_zero_last is Err,
+{}
 
 pub open spec fn tick_target(s: Seq<u64>, scale: u32) -> int {
     vstd::math::max(1, rounded(ns_sum(s), scale))
@@ -1889,6 +2207,8 @@ pub proof fn lemma_kernel_accepts_all_inputs(
     b: u64,
     c: u64,
     scale: u32,
+    default_ticks: u32,
+    last_ticks: Option<u32>,
 )
     ensures
         overlay_hold_end.requires((a, b)),
@@ -1903,6 +2223,7 @@ pub proof fn lemma_kernel_accepts_all_inputs(
         trim_intervals.requires((table, a, b, c)),
         quantize_durations_ns_to_ticks.requires((table, scale)),
         quantize_trim_durations.requires((table, scale)),
+        quantize_save_pts.requires((pts, scale, default_ticks, last_ticks)),
 {
 }
 

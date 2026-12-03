@@ -2027,6 +2027,8 @@ pub proof fn lemma_kernel_accepts_all_inputs(
     drained: usize,
     at_ns: i64,
     read: Option<i64>,
+    probe_a: (u64, i64, i64),
+    probe_b: (u64, i64, i64),
 )
     ensures
         wall_jump_between.requires((before, after, cfg.wall_jump_threshold_ns)),
@@ -2036,6 +2038,7 @@ pub proof fn lemma_kernel_accepts_all_inputs(
         jumps_ok(wall_jump_indices@, triples@.len() as int) ==> map_logcat_wall.requires(
             (triples, wall_jump_indices, cfg, at_ns, read),
         ),
+        prefer_probe.requires((probe_a, probe_b)),
 {
 }
 
@@ -4052,6 +4055,32 @@ pub fn prefer_probe(candidate: (u64, i64, i64), current: (u64, i64, i64)) -> (r:
 pub proof fn lemma_probe_tie(u: u64, t: i64, a: i64, b: i64, preferred: bool)
     requires call_ensures(prefer_probe, ((u, t, a), (u, t, b)), preferred),
     ensures preferred == (a < b),
+{}
+
+/// The preference is a strict total order on the keys: irreflexive, asymmetric/trichotomous,
+/// and transitive. Folding with `prefer_probe` therefore selects the same key for every order.
+pub proof fn lemma_probe_order(
+    a: (u64, i64, i64), b: (u64, i64, i64), c: (u64, i64, i64),
+    ab: bool, ba: bool, bc: bool, ac: bool,
+)
+    requires
+        call_ensures(prefer_probe, (a, b), ab), call_ensures(prefer_probe, (b, a), ba),
+        call_ensures(prefer_probe, (b, c), bc), call_ensures(prefer_probe, (a, c), ac),
+    ensures
+        a == b ==> !ab && !ba,
+        a != b ==> ab != ba,
+        ab && bc ==> ac,
+{}
+
+/// A tighter estimate wins whatever its age and offset. At equal uncertainty the later host
+/// sample wins whatever its offset.
+pub proof fn example_probe_priority(tighter: bool, looser: bool, later: bool, older: bool)
+    requires
+        call_ensures(prefer_probe, ((3u64, 10i64, 9i64), (4u64, 99i64, -9i64)), tighter),
+        call_ensures(prefer_probe, ((4u64, 99i64, -9i64), (3u64, 10i64, 9i64)), looser),
+        call_ensures(prefer_probe, ((3u64, 11i64, 9i64), (3u64, 10i64, -9i64)), later),
+        call_ensures(prefer_probe, ((3u64, 10i64, -9i64), (3u64, 11i64, 9i64)), older),
+    ensures tighter, !looser, later, !older,
 {}
 
 } // verus!
