@@ -2267,6 +2267,53 @@ fn fixture_log(seq: u64, level: &str, tag: &str, message: &str) -> LogRecord {
     }
 }
 
+#[test]
+fn full_range_bundle_exports_the_final_pictures_confirmed_log() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let _server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    let bt = BASE_BT_NS + 990_000_000;
+    let mut late = fixture_log(4, "I", "Tail", "last picture");
+    late.device_read_boottime_ns = Some(bt);
+    late.pc_ingest_cont_ns = bt;
+    late.alignment = TimeAlignment::Anchored {
+        boot_id: "boot-mcp".into(),
+        boottime_ns: bt,
+        half_width_ns: 0,
+        semantics: TimestampSemantics::LogcatDeviceReadBoottime,
+    };
+    let bundle = super::seed_recording(
+        root.path(),
+        root.path(),
+        "full-tail",
+        30,
+        vec![fixture_log(3, "I", "Earlier", "third log"), late],
+        vec![],
+    );
+    let mut client = Client::open(&paths);
+    client.init(ProtocolVersion::V2025_11_25.as_str());
+    client.load_schemas();
+    let export = client.tool(
+        "arb_export_trim",
+        json!({
+            "bundle_id":bundle,"format":"bundle","full_range":true,"include_share_mp4":false,
+        }),
+    );
+    let rows = client.tool("arb_query_logs", json!({"bundle_id":export["bundle_id"]}));
+    assert_eq!(rows["returned_count"], 4, "{rows}");
+    assert!(
+        rows["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["message"] == "last picture")
+    );
+}
+
 /// #574: repeated non-fatal tags are suggested, never removed; fatal tags are never suggested.
 fn noise_and_local_time(c: &mut Client, work: &Path, paths: &ArbPaths) {
     let mut extra = Vec::new();

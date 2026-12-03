@@ -1285,6 +1285,60 @@ mod tests {
         out
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 32, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(4), ..Default::default()
+        })]
+        #[test]
+        fn historical_large_chunk_offsets_match_wide_oracle(ftyp in 16..128u64, long_header in proptest::bool::ANY, padding in 1..128u64, edge in proptest::sample::select(vec![-128i64,-16,-8,-1,0,1,8,16,128])) {
+            let header = if long_header { 16 } else { 8 };
+            // Measure the narrow table overhead using the same number of chunks and tracks.
+            let (small, _, _) = layout_share_moov(
+                ftyp,
+                header,
+                512,
+                &sample_video_plan(vec![0, 64]),
+                Some(&sample_audio_plan(vec![128, 256])),
+            )
+            .unwrap();
+            let overhead = ftyp + header + u64::try_from(small.len()).unwrap();
+            let payload = (1u64 << 32).checked_add_signed(edge).unwrap() - overhead;
+            let video = [0, payload - padding];
+            let audio = [100, payload - 1];
+            let (moov, mode, _) = layout_share_moov(
+                ftyp,
+                header,
+                payload,
+                &sample_video_plan(video.to_vec()),
+                Some(&sample_audio_plan(audio.to_vec())),
+            )
+            .unwrap();
+            let wide = u128::from(payload) + u128::from(overhead) > u128::from(u32::MAX);
+            proptest::prop_assert_eq!(mode == ChunkOffsetMode::Co64, wide);
+            let base = u128::from(ftyp) + u128::from(header) + u128::try_from(moov.len()).unwrap();
+            let tables = inspect_moov_chunk_tables(&moov);
+            proptest::prop_assert_eq!(tables.len(), 2);
+            for ((narrow, co64, offsets), rels) in tables.into_iter().zip([video, audio]) {
+                proptest::prop_assert_eq!((narrow, co64), (!wide, wide));
+                proptest::prop_assert_eq!(
+                    offsets.into_iter().map(u128::from).collect::<Vec<_>>(),
+                    rels.map(|r| base + u128::from(r))
+                );
+            }
+            proptest::prop_assert!(
+                layout_share_moov(
+                    ftyp,
+                    header,
+                    u64::MAX,
+                    &sample_video_plan(vec![u64::MAX]),
+                    None
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn layout_share_moov_switches_to_co64_when_chunk_offsets_exceed_4gib() {
         let over_4gib = u64::from(u32::MAX) + 4096;

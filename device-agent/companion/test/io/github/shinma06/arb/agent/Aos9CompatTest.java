@@ -26,6 +26,7 @@ public final class Aos9CompatTest {
 
     public static void main(String[] args) throws Exception {
         testBootIdResolverSelinuxEaccesFallbacks();
+        testBootCountAcrossClockSamples();
         testLogcatWorkerRestrictedBufferFallbackCommandAndAos9Stats();
         testM10Legacy24ByteHeadersStrictlyEmitUnknownUidNeverSystem1000();
         testM11StatsProbeChildDestroyedAndReapedOnStopMidLine();
@@ -34,6 +35,27 @@ public final class Aos9CompatTest {
         testInputDiscoveryProbeIsDestroyedAndReapedOnStop();
         testInputDiscoveryProbeTimeoutDestroysHungChild();
         System.out.println("Aos9CompatTest: ALL " + passed + " TESTS PASSED");
+    }
+
+    private static void testBootCountAcrossClockSamples() {
+        java.util.Random random = new java.util.Random(10);
+        for (int i = 0; i < 64; i++) {
+            int count = random.nextInt(Integer.MAX_VALUE);
+            for (long sample : new long[] {random.nextLong(), Long.MAX_VALUE, -1L}) {
+                BootIdResolver.ProcReader reader = new BootIdResolver.ProcReader() {
+                    public String readFirstLine(String path) throws IOException {
+                        throw new IOException("unavailable");
+                    }
+                    public long readProcStatBtime(String path) throws IOException {
+                        if (sample < 0) throw new IOException("unavailable");
+                        return sample;
+                    }
+                };
+                BootIdResolver.Result result = BootIdResolver.resolve(reader, "boot_id", "stat", count, "reboot");
+                assertEq("fallback:bc=" + count, result.bootId, "boot count survives clock changes");
+            }
+        }
+        passed++;
     }
 
     private static void testBootIdResolverSelinuxEaccesFallbacks() {

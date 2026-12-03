@@ -303,10 +303,15 @@ fn kept_bundle_params(
     range: crate::trim_range::TrimRange,
     share_mp4_path: &Path,
 ) -> ExportTrimParams {
+    let (in_frame_index, out_frame_index) = if range.explicit_frames {
+        (Some(range.first), Some(range.last))
+    } else {
+        (None, None)
+    };
     ExportTrimParams {
         bundle_id_or_path: params.bundle_id.clone(),
-        in_frame_index: Some(range.first),
-        out_frame_index: Some(range.last),
+        in_frame_index,
+        out_frame_index,
         in_time_ns: params.in_time_ns,
         out_time_ns: params.out_time_ns,
         dest_dir: params.dest_dir.clone(),

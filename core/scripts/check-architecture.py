@@ -47,8 +47,7 @@ HUMAN_MANAGED_RPC = {
 RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\s*\(\s*u128\s*::\s*from\b", r"\bhost_free_bytes\s*\.\s*saturating_sub\s*\(")
 # Scaling by one second and then dividing, however it is spelled: `x * N /`, `(x * N) /`,
 # `x.saturating_mul(N) /`, `N * x /`, a method division, an `as` cast or a literal suffix.
-# `mp4.rs` holds two wrappers and one kernel call satisfies the delegation check, so these must
-# catch a copy of either. The round-half-up `(.. + NANOS_PER_SEC / 2) / NANOS_PER_SEC` is not one.
+# The MP4 read path delegates tick-to-ns conversion. Its save path also delegates rounding packet PTS.
 _NS_LITERAL = r"1_000_000_000(?:_?[iu](?:64|128))?"
 _NS = rf"(?:NANOS_PER_SEC(?:\s+as\s+[iu]\d+)?|{_NS_LITERAL})"
 _DIVIDE = r"(?:/|\.\s*(?:div_euclid|div_floor|div_ceil|checked_div|wrapping_div|saturating_div)\s*\()"
@@ -148,6 +147,7 @@ REQUIRED_ENTRIES = {
         ("bound_live_history", "bound_epoch_history"),
         ("map_monotonic_in_epoch", "map_monotonic"),
         ("map_logcat_wall_in_epoch", "map_logcat_wall"),
+        ("best_sync_probe_offset", "prefer_probe"),
     ),
     "arb-core/src/gesture.rs": (("decimate", "decimate_indices"),),
     "arb-core/src/coverage.rs": (
@@ -159,6 +159,11 @@ REQUIRED_ENTRIES = {
         ("select_carry_in", "spans_cover"),
         ("coverage_duration_in_window", "covered_in_window"),
         ("coverage_duration_for_key", "covered_in_window"),
+    ),
+    "arb-os/src/shm.rs": (("compute_layout", "layout"), ("required_buffer_bytes", "buffer_bytes")),
+    "arb-media/src/mp4.rs": (
+        ("ticks_to_ns_signed", "ticks_to_ns_signed"), ("ticks_to_ns_unsigned", "ticks_to_ns_unsigned"),
+        ("mux_raw_h264_to_mp4_with_last_duration", "quantize_save_pts"),
     ),
     "arb-media/src/contact_sheet.rs": (("visit_contact_sheet_indices", "select_slots"),),
 }
@@ -174,7 +179,22 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-core/src/coverage.rs": ("coverage", COVERAGE_DECISIONS),
     "arb-media/src/contact_sheet.rs": ("contact", CONTACT_DECISIONS),
     "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
-    "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
+    "arb-media/src/mp4.rs": (
+        "ticks",
+        TICK_ARITHMETIC
+        + (
+            rf"(?:\+\s*(?:{_NS}\s*/\s*2|500_000_000(?:_?[iu](?:64|128))?)|(?:{_NS}\s*/\s*2|500_000_000(?:_?[iu](?:64|128))?)\s*\+[^;)]*)\s*\)\s*{_DIVIDE}\s*{_NS}",
+        ),
+    ),
+    "arb-os/src/shm.rs": (
+        "shm",
+        (
+            r"\b(?:aligned_slot_stride|slots|SHM_SLOT_COUNT|HEADER_REGION_BYTES|slot_capacity)\.checked_(?:mul|add|next_multiple_of)\(",
+            r"\bnext_multiple_of\s*\(\s*(?:CACHE_LINE_BYTES|64)\b",
+            r"(?:\bu64::from\(\s*stride\s*\)|\(\s*stride\s+as\s+u64\s*\)|\bstride\s+as\s+u64)\s*(?:\*|\.\s*(?:checked|saturating|wrapping)_mul\s*\()",
+            r"\b(?:SHM_SLOT_COUNT\s*\*\s*(?:aligned_slot_stride|stride)|(?:aligned_slot_stride|stride)\s*\*\s*SHM_SLOT_COUNT)\b",
+        ),
+    ),
     "arb-media/src/timeline.rs": ("timeline", ()),
     "arbd/src/capture.rs": ("ring", ()),
     "arbd/src/touch_calibration.rs": ("axis", (r"\bspan\s*/\s*2\b",)),
@@ -559,8 +579,10 @@ def function_span(src: str, name: str) -> tuple[int, int] | None:
 
 def entry_violations(rel: str, src: str) -> list[str]:
     out = []
-    kernel = S2C_WRAPPERS[rel][0]
     for wrapper, entry in REQUIRED_ENTRIES.get(rel, ()):
+        kernel = S2C_WRAPPERS[rel][0]
+        if rel == "arb-media/src/mp4.rs" and entry == "quantize_save_pts":
+            kernel = "timeline"
         span = function_span(src, wrapper)
         if not span or not delegates_to_kernel(src[span[0]:span[1]], kernel, entry=entry, imports=src):
             out.append(f"{rel}: {wrapper} must call arb_verified::{kernel}::{entry}")
@@ -654,6 +676,30 @@ def self_test() -> int:
                              "(ticks * 1_000_000_000) / timescale", "ticks * 1_000_000_000_u128 / timescale",
                              "ticks.saturating_mul(1_000_000_000) / timescale",
                              "ticks * (1_000_000_000u128 / timescale)"],
+        S2C_WRAPPERS["arb-media/src/mp4.rs"][1][-1]: [
+            "(delta_ns * timescale + NANOS_PER_SEC / 2) / NANOS_PER_SEC",
+            "(delta_ns * scale + 500_000_000) / 1_000_000_000",
+            "(500_000_000u128 + delta_ns * scale) / 1_000_000_000u128",
+            "(NANOS_PER_SEC / 2 + delta_ns * timescale).div_euclid(NANOS_PER_SEC)",
+        ],
+        S2C_WRAPPERS["arb-os/src/shm.rs"][1][0]: [
+            "aligned_slot_stride.checked_mul(SHM_SLOT_COUNT)",
+            "slot_capacity.checked_next_multiple_of(CACHE_LINE_BYTES)",
+            "SHM_SLOT_COUNT.checked_mul(stride)",
+        ],
+        S2C_WRAPPERS["arb-os/src/shm.rs"][1][1]: [
+            "slot_capacity.next_multiple_of(CACHE_LINE_BYTES)",
+            "cap.next_multiple_of(64)",
+        ],
+        S2C_WRAPPERS["arb-os/src/shm.rs"][1][2]: [
+            "u64::from(stride).checked_mul(total_rows)",
+            "(stride as u64) * total_rows",
+            "u64::from(stride).saturating_mul(rows)",
+        ],
+        S2C_WRAPPERS["arb-os/src/shm.rs"][1][3]: [
+            "SHM_SLOT_COUNT * aligned_slot_stride",
+            "stride * SHM_SLOT_COUNT",
+        ],
         TICK_ARITHMETIC[1]: ["NANOS_PER_SEC * ticks / timescale", "1_000_000_000 * ticks / timescale",
                              "(1_000_000_000u128 * ticks).div_euclid(timescale)"],
         RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
@@ -835,9 +881,9 @@ def rs1_dag() -> None:
     if extra:
         fail("RS-1", f"arb-verified has normal deps {sorted(extra)} (only vstd is allowed)")
     above = {name for name, d in deps.items() if name != "arb-verified" and "arb-verified" in d}
-    bad = above - {"arb-core", "arb-storage", "arb-media", "arbd"}
+    bad = above - {"arb-os", "arb-core", "arb-storage", "arb-media", "arbd"}
     if bad:
-        fail("RS-1", f"arb-verified is consumed by {sorted(bad)}; only arb-core, arb-storage, arb-media and arbd may")
+        fail("RS-1", f"arb-verified is consumed by {sorted(bad)}; only arb-os (shm arithmetic), arb-core, arb-storage, arb-media and arbd may")
     for front in ("arb-cli", "arb-tray"):
         bad = deps.get(front, set()) & {"arbd", "arb-storage", "arb-media", "arb-adb"}
         if bad:
@@ -857,6 +903,11 @@ def main() -> int:
     rpc_dispatched: set[str] = set()
     for rel, src in production_sources():
         crate = rel.split("/", 1)[0]
+        if crate == "arb-os":
+            code = rs7_text((CRATES / rel).read_text(encoding="utf-8"))
+            allowed = rel == "arb-os/src/shm.rs"
+            if re.search(r"\barb_verified\b", re.sub(r"\barb_verified\s*::\s*shm\b", "", code) if allowed else code):
+                fail("RS-1", f"{rel}: arb-os may only consume arb_verified::shm in shm.rs")
         if crate in {"arb-core", "arb-verified"}:
             for n, line in grep(src, CORE_IMPURE):
                 fail("RS-1", f"{rel}:{n}: {crate} must stay pure: {line}")

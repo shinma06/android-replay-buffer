@@ -14,6 +14,7 @@ pub mod contact;
 pub mod coverage;
 pub mod ring;
 pub mod select;
+pub mod shm;
 pub mod smoke;
 pub mod stride;
 pub mod ticks;

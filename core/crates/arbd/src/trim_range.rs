@@ -17,6 +17,8 @@ pub(super) struct TrimRange {
     pub end: u64,
     pub reaches_end: bool,
     pub realtime: bool,
+    /// An explicit frame cut uses acquisition instants for evidence selection.
+    pub(super) explicit_frames: bool,
     pub head_offset: i64,
     /// Media-timeline start of the first selected frame.
     pts_first: u64,
@@ -94,6 +96,7 @@ impl TrimRange {
             end,
             reaches_end: end == duration,
             realtime: times.is_some(),
+            explicit_frames: times.is_none() && frames.0.is_some(),
             head_offset,
             pts_first: pts[first],
             pts_last: pts[last],
@@ -128,7 +131,7 @@ impl TrimRange {
 
     pub(super) fn window(self, frames: &[FrameRecord]) -> Result<WindowSpec, DaemonError> {
         let window = WindowSpec::from_frame_indices(frames, self.first, self.last)?;
-        if !self.realtime {
+        if self.explicit_frames {
             return Ok(window);
         }
         // SelectionPolicy uses closed integer intervals: OUT - 1 is the last selected ns. The
@@ -341,6 +344,7 @@ mod tests {
             end: 15,
             reaches_end: false,
             realtime: true,
+            explicit_frames: false,
             head_offset: 5,
             pts_first: 0,
             pts_last: 10,

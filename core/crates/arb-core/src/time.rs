@@ -1399,19 +1399,22 @@ pub fn best_sync_probe_offset(
             .map_or(0, |i| i + 1);
         segments.insert(*boot, (&times[start..], start != 0));
     }
+    let key = |e: DeviceClockOffsetEstimate| (e.uncertainty_ms, e.sampled_at_unix_ms, e.offset_ms);
     let mut best: Option<DeviceClockOffsetEstimate> = None;
     for probe in probes
         .iter()
         .filter(|p| p.half_width_ns().is_some_and(|hw| hw <= max_half_width_ns))
     {
         let Some(&(times, after_jump)) = segments.get(probe.boot_id.as_str()) else {
-            if !triples.is_empty() {
+            if reason == ClockOffsetUnavailable::NoSyncProbe {
                 reason = ClockOffsetUnavailable::BootMismatch;
             }
             continue;
         };
         if after_jump && probe.dev_boottime_ns < times[0].boottime_ns {
-            reason = ClockOffsetUnavailable::WallClockJump;
+            if reason != ClockOffsetUnavailable::OutOfRange {
+                reason = ClockOffsetUnavailable::WallClockJump;
+            }
             continue;
         }
         let after = times.partition_point(|t| t.boottime_ns < probe.dev_boottime_ns);
@@ -1425,7 +1428,7 @@ pub fn best_sync_probe_offset(
             next
         };
         match compute_device_clock_offset(triple, probe, host) {
-            Some(e) if best.is_none_or(|b| e.uncertainty_ms <= b.uncertainty_ms) => {
+            Some(e) if best.is_none_or(|b| arb_verified::clock::prefer_probe(key(e), key(b))) => {
                 best = Some(e);
             }
             Some(_) => {}
@@ -1512,6 +1515,65 @@ mod clock_offset_tests {
             compute_device_clock_offset(&triple, &probe, &extremes),
             None
         );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            failure_persistence: None, cases: 32,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(22),
+            ..Default::default()
+        })]
+        #[test]
+        fn probe_order_preserves_best_estimate(samples in proptest::collection::vec((0..5i64, 0..3i64, 0..4i64, 0..255u8), 2..12)) {
+            let (triple, _, host) = scene(0);
+            let mut other = triple.clone();
+            other.boot_id = "c".into();
+            other.realtime_ns += 5_000_000;
+            let triples = [triple, other];
+            let mut probes: Vec<_> = samples
+                .into_iter()
+                .flat_map(|(t, width, offset, rank)| {
+                    let t = 10_000_000_000 + t * 1_000_000;
+                    triples.each_ref().map(|triple| (
+                        rank,
+                        probe(
+                            &triple.boot_id,
+                            t - width * 1_000_000,
+                            t + width * 1_000_000,
+                            triple.boottime_ns + offset * 1_000_000,
+                        ),
+                    ))
+                })
+                .collect();
+            let estimates: Vec<_> = probes
+                .iter()
+                .map(|(_, p)| compute_device_clock_offset(triples.iter().find(|t| t.boot_id == p.boot_id).unwrap(), p, &host).unwrap())
+                .collect();
+            let uncertainty = estimates.iter().map(|e| e.uncertainty_ms).min().unwrap();
+            let latest = estimates
+                .iter()
+                .filter(|e| e.uncertainty_ms == uncertainty)
+                .map(|e| e.sampled_at_unix_ms)
+                .max()
+                .unwrap();
+            let expected = estimates
+                .iter()
+                .filter(|e| e.uncertainty_ms == uncertainty && e.sampled_at_unix_ms == latest)
+                .min_by_key(|e| e.offset_ms)
+                .unwrap();
+            probes.sort_by_key(|(rank, _)| *rank);
+            let mut ordered: Vec<_> = probes.into_iter().map(|(_, p)| p).collect();
+            for _ in 0..2 {
+                let actual = best_sync_probe_offset(
+                    &triples,
+                    &ordered,
+                    &host,
+                    50_000_000,
+                );
+                proptest::prop_assert_eq!(actual, Ok(*expected));
+                ordered.reverse();
+            }
+        }
     }
 
     #[test]
