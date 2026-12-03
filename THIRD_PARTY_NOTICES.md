@@ -111,8 +111,35 @@ python3 core/scripts/check-licenses.py --manifest-path core/Cargo.toml
 
 ## ビルド時のみ使う道具（配布しません）
 
+- BeautifulRust（Morgan Linton、<https://github.com/morganlinton/BeautifulRust>、MIT）の厳格 lint 設定。`core/Cargo.toml` の `[workspace.lints]` と `core/clippy.toml` に取り込み、`cargo clippy -D warnings` の検査にだけ使います。著作権表示は下の「BeautifulRust の著作権表示」。
 - Android SDK の `android.jar`（プラットフォームスタブ、Apache-2.0）と Build-Tools `d8`。端末側 DEX のビルドにだけ使います。
 - JetBrains IntelliJ Platform / Android Studio / Jewel / Compose。IDE プラグインは実行時に IDE 側が提供するものを利用し、配布物には含めません。
+
+## BeautifulRust の著作権表示
+
+```text
+MIT License
+
+Copyright (c) 2026 Morgan Linton
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 連絡先
 
