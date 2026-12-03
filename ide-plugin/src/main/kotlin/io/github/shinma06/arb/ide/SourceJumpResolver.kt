@@ -22,12 +22,6 @@ interface SourceJumpResolver {
      * Returns `true` when navigation succeeded, `false` if no matching source exists in the project.
      */
     fun resolveAndNavigate(target: SourceJumpTarget): Boolean
-
-    companion object {
-        val NO_OP: SourceJumpResolver = object : SourceJumpResolver {
-            override fun resolveAndNavigate(target: SourceJumpTarget): Boolean = false
-        }
-    }
 }
 
 /**

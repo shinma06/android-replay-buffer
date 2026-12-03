@@ -20,20 +20,6 @@ pub const DEFAULT_MAX_HALF_WIDTH_NS: u64 = 50_000_000;
 /// Default maximum age (10 s) of a clock anchor before sync is flagged stale.
 pub const DEFAULT_MAX_ANCHOR_AGE_NS: u64 = 10_000_000_000;
 
-/// Identifies a logical device connection epoch.
-///
-/// `boot_id` comes from `/proc/sys/kernel/random/boot_id` and always changes
-/// across device reboots, forming a hard time-axis boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DeviceSessionId {
-    /// ADB device serial identifier.
-    pub serial: String,
-    /// Kernel boot UUID that changes on every device reboot.
-    pub boot_id: String,
-    /// Per-connection session UUID assigned by the host daemon.
-    pub session_id: String,
-}
-
 /// Physical or logical clock source of a raw timestamp observation.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -315,15 +301,6 @@ pub enum RawTimestampObservation {
 }
 
 impl RawTimestampObservation {
-    /// Returns the clock kind of the primary raw timestamp.
-    pub const fn primary_clock_kind(&self) -> ClockKind {
-        match self {
-            Self::DeviceMonotonic { .. } => ClockKind::DeviceMonotonic,
-            Self::LogcatWall { .. } => ClockKind::DeviceWallEpoch,
-            Self::PcIngestOnly { .. } => ClockKind::PcContinuousMono,
-        }
-    }
-
     /// Returns the immutable host PC continuous ingestion timestamp in nanoseconds.
     pub const fn pc_ingest_cont_ns(&self) -> i64 {
         match self {
@@ -865,58 +842,6 @@ impl ClockTimeline {
         TimeAlignment::Unanchored {
             pc_ingest_cont_ns,
             reason: UncertaintyReason::PcIngestOnly,
-        }
-    }
-
-    /// Maps a host PC continuous timestamp onto `target_boot_id`'s `DeviceBoottime`
-    /// using the nearest fresh [`PcSyncProbe`] strictly inside `target_boot_id`.
-    pub fn map_pc_cont_to_boottime(&self, pc_cont_ns: i64, target_boot_id: &str) -> TimeAlignment {
-        let Some(epoch) = self.epochs.get(target_boot_id) else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        };
-
-        let nearest = epoch.valid_probes.iter().min_by_key(|probe| {
-            (i128::from(probe.pc_midpoint_cont_ns()) - i128::from(pc_cont_ns)).unsigned_abs()
-        });
-
-        let Some(probe) = nearest else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        };
-
-        let age = (i128::from(probe.pc_midpoint_cont_ns()) - i128::from(pc_cont_ns)).unsigned_abs();
-        if age > u128::from(self.config.max_anchor_age_ns) {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::ClockSyncStale,
-            };
-        }
-
-        let (Some(offset_ns), Some(half_width_ns)) = (probe.offset_ns(), probe.half_width_ns())
-        else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::ClockSyncStale,
-            };
-        };
-
-        let mapped = i128::from(pc_cont_ns) + i128::from(offset_ns);
-        match i64::try_from(mapped) {
-            Ok(boottime_ns) => TimeAlignment::Anchored {
-                boot_id: target_boot_id.to_owned(),
-                boottime_ns,
-                half_width_ns,
-                semantics: TimestampSemantics::PcIngestOnly,
-            },
-            Err(_) => TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            },
         }
     }
 }

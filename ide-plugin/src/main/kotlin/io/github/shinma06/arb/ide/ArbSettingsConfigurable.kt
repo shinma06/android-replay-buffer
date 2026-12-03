@@ -559,8 +559,6 @@ class ArbSettingsConfigurable internal constructor(
         form = null
     }
 
-    internal fun currentFormForTest(): ArbSettingsFormModel? = form
-
     /**
      * Resolves the screenshot destination text off the EDT (Studio's Logcat screenshot settings
      * are read reflectively and may touch the file system) and applies it on the EDT, unless the

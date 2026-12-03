@@ -2576,7 +2576,7 @@ impl DaemonServer {
     }
 
     /// Drains all events from any [`DeviceEventSource`] (such as a deterministic
-    /// [`arb_adb::mock::MockDeviceSource`]) directly into the live capture pipeline.
+    /// `arb_adb::mock::MockDeviceSource`) directly into the live capture pipeline.
     ///
     /// # Errors
     ///
@@ -2624,16 +2624,6 @@ impl DaemonServer {
     ) -> Result<(), DaemonError> {
         self.state.lock_capture()?.set_package_uids(uid_packages);
         Ok(())
-    }
-
-    /// Flushes any pending live events into Zone-1 ring chunks.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DaemonError::Storage`] on unexpected I/O failure, or an internal error if
-    /// the capture pipeline lock is poisoned.
-    pub fn flush_capture_ring(&self) -> Result<(), DaemonError> {
-        self.state.lock_capture()?.flush_pending_chunk()
     }
 
     /// Returns a snapshot of live capture discontinuities recorded so far.

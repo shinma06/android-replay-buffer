@@ -319,15 +319,6 @@ pub struct AudioVerdict {
     pub video_expected: bool,
 }
 
-/// Returns `true` when `api` is a known level below the audio floor.
-#[must_use]
-pub const fn api_is_below_audio_floor(api: Option<u32>) -> bool {
-    match api {
-        Some(level) => AudioCaptureMode::PlaybackDup.unsupported_on(level),
-        None => false,
-    }
-}
-
 /// Whether the sticky latch turned audio off for the current device boot.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

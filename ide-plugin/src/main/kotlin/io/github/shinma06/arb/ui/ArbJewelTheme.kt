@@ -461,9 +461,6 @@ fun ArbScrollableColumn(
 @Composable
 fun ArbSpacerH(width: Dp) = Spacer(Modifier.width(width))
 
-@Composable
-fun ArbSpacerV(height: Dp) = Spacer(Modifier.height(height))
-
 /** Align the indicator to the first line even when the label wraps in a narrow panel. */
 @Composable
 fun ArbLabeledCheckbox(

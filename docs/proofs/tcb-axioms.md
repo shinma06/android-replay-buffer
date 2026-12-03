@@ -300,8 +300,8 @@ K10 追加時の macOS 実測は `arb-media` 15/15 成功、正規化 0.42 秒�
 | K7 | `gesture.rs` `decimate`: `/ (cap - 1)` → `/ cap` | `k7_decimate_keeps_endpoints_and_cap_len5_cap3` | `last sample kept` |
 | K9 | `mp4.rs` `parse_stsz`: 明示サイズの読み取り位置 `12 + i * 4` → `8 + i * 4` | `k9_parse_stsz_explicit_sizes_fit_box` | `sizes[i] == u32::from_be_bytes(...)` |
 | K10 | 表示フレームの二分探索で `PTS <= t` を `PTS < t` に変更 | `k10_frame_and_trim` | PTS が 65536 ns の境界で前フレームを返し、区間被覆の表明が失敗（具体的反例を取得） |
-| K11 | `audio_policy.rs` `api_is_below_audio_floor`: `level < MIN` → `level <= MIN` | `k11_g8_1_api_33_plus_is_never_api_below_min` | `API >= 33 is never api_below_min` |
-| K11 | `audio_policy.rs` `api_is_below_audio_floor`: `level > 0 &&` を削除 | `k11_g8_2_unknown_api_is_never_api_below_min` | `unknown API is never api_below_min` |
+| K11 | `config.rs` `AudioCaptureMode::unsupported_on`（`audio_policy.rs` `evaluate` → `plan_launch` 経由）: `api < self.min_api()` → `api <= self.min_api()` | `k11_g8_1_api_33_plus_is_never_api_below_min` | `API >= 33 is never api_below_min` |
+| K11 | `config.rs` `AudioCaptureMode::unsupported_on`（`audio_policy.rs` `evaluate` → `plan_launch` 経由）: `api > 0 &&` を削除 | `k11_g8_2_unknown_api_is_never_api_below_min` | `unknown API is never api_below_min` |
 | K11 | `audio_policy.rs` `plan_launch`: `if input.runtime_disabled` → `if input.runtime_disabled \|\| input.api.is_none()` | `k11_g8_2_unknown_api_is_never_api_below_min` | `unknown API asks for audio` |
 | K11 | `audio_policy.rs` `plan_launch`: スティッキー判定を API 下限判定より前へ移動 | `k11_g8_4_api_28_to_32_degrades_to_video_and_logs` | `API 28..=32 is proactively off` |
 | K11 | `audio_policy.rs` `evaluate`: `Disabled` の `video_expected` を `!logs_only` → `true` | `k11_g8_9_disabled_modes_ignore_every_outcome` | `video only without logs_only` |

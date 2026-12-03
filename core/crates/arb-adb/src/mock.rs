@@ -1,27 +1,31 @@
 //! Unified [`CaptureEvent`] stream, [`DeviceEventSource`] trait, and deterministic
-//! mock / fault-injection harness ([`MockDeviceSource`], [`FaultScenario`],
-//! [`FaultScenarioBuilder`]) covering all ARB edge-case scenarios without physical hardware.
+//! mock / fault-injection harness (`MockDeviceSource`, `FaultScenario`,
+//! `FaultScenarioBuilder`, gated behind `test-support`) covering all ARB edge-case
+//! scenarios without physical hardware.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::VecDeque;
 
-use arb_core::time::{
-    ClockTimeline, ClockTimelineConfig, DeviceClockTriple, DiscontinuityEvent, DiscontinuityKind,
-    PcSyncProbe,
-};
+#[cfg(any(test, feature = "test-support"))]
+use arb_core::time::{ClockTimeline, ClockTimelineConfig, DeviceClockTriple, DiscontinuityKind};
+use arb_core::time::{DiscontinuityEvent, PcSyncProbe};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::adb::{
-    ReconnectClassification, SessionSupervisor, SupervisorConfig, VideoLivenessStatus,
-};
-use crate::scrcpy::{
-    AudioPacket, AudioPacketKind, AudioTunnelStatus, ScrcpyError, VideoPacket, VideoPacketKind,
-    VideoSessionMeta,
+use crate::adb::ReconnectClassification;
+#[cfg(any(test, feature = "test-support"))]
+use crate::adb::{SessionSupervisor, SupervisorConfig, VideoLivenessStatus};
+use crate::scrcpy::{AudioPacket, AudioTunnelStatus, ScrcpyError, VideoPacket, VideoSessionMeta};
+#[cfg(any(test, feature = "test-support"))]
+use crate::scrcpy::{AudioPacketKind, VideoPacketKind};
+#[cfg(any(test, feature = "test-support"))]
+use crate::wire::{
+    BootIdSource, ShutdownCode, StreamHealthEntry, StreamId, StreamLifecycleState,
+    WireLogCompleteness,
 };
 use crate::wire::{
-    BootIdSource, FrameFlags, HeartbeatPayload, HelloPayload, LogOverflowStatsPayload,
-    LogRecordPayload, ShutdownCode, ShutdownPayload, StreamHealthEntry, StreamId,
-    StreamLifecycleState, StreamStatePayload, TouchEventPayload, WireError, WireLogCompleteness,
+    FrameFlags, HeartbeatPayload, HelloPayload, LogOverflowStatsPayload, LogRecordPayload,
+    ShutdownPayload, StreamStatePayload, TouchEventPayload, WireError,
 };
 
 /// Errors returned while pulling events from a [`DeviceEventSource`].
@@ -74,7 +78,7 @@ pub struct NormalizedTouchEvent {
 }
 
 /// Unified capture event yielded by both live [`crate::adb::AdbSessionSource`]
-/// and deterministic [`MockDeviceSource`].
+/// and deterministic `MockDeviceSource`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CaptureEvent {
@@ -100,7 +104,7 @@ pub enum CaptureEvent {
     SyncProbe {
         /// Host `PcContinuousMono` timestamp when `Pong` arrived.
         pc_cont_ns: i64,
-        /// Raw `arb_core::time::PcSyncProbe` fed into [`ClockTimeline`].
+        /// Raw `arb_core::time::PcSyncProbe` fed into [`arb_core::time::ClockTimeline`].
         probe: PcSyncProbe,
         /// Device read bracket `boottime_after_ns - boottime_before_ns` in nanoseconds.
         device_bracket_ns: u64,
@@ -225,7 +229,7 @@ pub enum CaptureEvent {
 }
 
 /// Unified pull-based event source implemented by both live [`crate::adb::AdbSessionSource`]
-/// and deterministic [`MockDeviceSource`].
+/// and deterministic `MockDeviceSource`.
 pub trait DeviceEventSource {
     /// Returns the ADB device serial associated with this source.
     fn serial(&self) -> &str;
@@ -251,6 +255,7 @@ pub trait DeviceEventSource {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Built-in deterministic ARB edge-case scenarios runnable without physical hardware.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -276,6 +281,7 @@ pub enum FaultScenario {
     LogcatOverflowAndUnverified,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl FaultScenario {
     /// All 9 built-in deterministic fault-injection scenarios in canonical order.
     pub const ALL: &'static [Self] = &[
@@ -306,6 +312,7 @@ impl FaultScenario {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// One deterministic scripted step executed by [`MockDeviceSource`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,6 +422,7 @@ pub enum FaultStep {
     },
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Fluent builder for composing custom deterministic fault-injection scripts.
 #[derive(Debug, Clone)]
 pub struct FaultScenarioBuilder {
@@ -424,6 +432,7 @@ pub struct FaultScenarioBuilder {
     steps: Vec<FaultStep>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl FaultScenarioBuilder {
     /// Starts a new scenario builder targeting `serial`.
     pub fn new(serial: impl Into<String>) -> Self {
@@ -433,20 +442,6 @@ impl FaultScenarioBuilder {
             timeline_config: ClockTimelineConfig::new(),
             steps: Vec::new(),
         }
-    }
-
-    /// Overrides the [`SupervisorConfig`] used by the built [`MockDeviceSource`].
-    #[must_use]
-    pub fn with_supervisor_config(mut self, config: SupervisorConfig) -> Self {
-        self.supervisor_config = config;
-        self
-    }
-
-    /// Overrides the [`ClockTimelineConfig`] used by the built [`MockDeviceSource`].
-    #[must_use]
-    pub const fn with_timeline_config(mut self, config: ClockTimelineConfig) -> Self {
-        self.timeline_config = config;
-        self
     }
 
     /// Appends an arbitrary [`FaultStep`] to the script.
@@ -468,6 +463,7 @@ impl FaultScenarioBuilder {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Deterministic mock [`DeviceEventSource`] executing scripted [`FaultStep`] sequences
 /// through the real [`SessionSupervisor`] and [`ClockTimeline`] state machines.
 #[derive(Debug, Clone)]
@@ -479,6 +475,7 @@ pub struct MockDeviceSource {
     suppress_next_timeline_reboot_for: Option<String>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MockDeviceSource {
     /// Creates a [`MockDeviceSource`] for one of the built-in [`FaultScenario`] presets.
     pub fn from_scenario(scenario: FaultScenario) -> Self {
@@ -741,6 +738,7 @@ impl MockDeviceSource {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl DeviceEventSource for MockDeviceSource {
     fn serial(&self) -> &str {
         self.supervisor.serial()
@@ -761,10 +759,14 @@ impl DeviceEventSource for MockDeviceSource {
 
 // ---------------- Built-in Deterministic Fault Scenario Builders ----------------
 
+#[cfg(any(test, feature = "test-support"))]
 const SEC_NS: i64 = 1_000_000_000;
+#[cfg(any(test, feature = "test-support"))]
 const MS_NS: i64 = 1_000_000;
+#[cfg(any(test, feature = "test-support"))]
 const BASE_WALL_NS: i64 = 1_730_000_000 * SEC_NS;
 
+#[cfg(any(test, feature = "test-support"))]
 fn make_hello(boot_id: &str, api_level: u32) -> HelloPayload {
     HelloPayload {
         protocol_version: 1,
@@ -781,6 +783,7 @@ fn make_hello(boot_id: &str, api_level: u32) -> HelloPayload {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn all_streams_running(boottime_ns: i64, seq: u32) -> Vec<StreamHealthEntry> {
     [
         StreamId::Control,
@@ -800,6 +803,7 @@ fn all_streams_running(boottime_ns: i64, seq: u32) -> Vec<StreamHealthEntry> {
     .collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn make_heartbeat(
     boottime_ns: i64,
     monotonic_ns: i64,
@@ -814,6 +818,7 @@ fn make_heartbeat(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn make_sync_probe(
     boot_id: &str,
     pc_send_ns: i64,
@@ -832,6 +837,7 @@ fn make_sync_probe(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn make_text_log(
     read_boot_ns: i64,
     epoch_seconds: u32,
@@ -860,6 +866,7 @@ fn make_text_log(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn make_touch_step(
     pc_cont_ns: i64,
     dev_boot_ns: i64,
@@ -908,6 +915,7 @@ fn make_touch_step(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn push_normal_fhd30_media_loop(
     mut b: FaultScenarioBuilder,
     base_dev: i64,
@@ -960,6 +968,7 @@ fn push_normal_fhd30_media_loop(
     b
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn push_normal_fhd30_tail(b: FaultScenarioBuilder, base_dev: i64) -> FaultScenarioBuilder {
     b.push(FaultStep::LogRecord {
         pc_cont_ns: 500 * MS_NS,
@@ -1009,6 +1018,7 @@ fn push_normal_fhd30_tail(b: FaultScenarioBuilder, base_dev: i64) -> FaultScenar
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_normal_fhd30() -> MockDeviceSource {
     let boot_id = "boot-normal-001";
     let base_dev = 100 * SEC_NS;
@@ -1070,6 +1080,7 @@ fn build_normal_fhd30() -> MockDeviceSource {
     push_normal_fhd30_tail(b, base_dev).build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_static_screen_vs_stall() -> MockDeviceSource {
     let boot_id = "boot-static-001";
     let base_dev = 50 * SEC_NS;
@@ -1129,6 +1140,7 @@ fn build_static_screen_vs_stall() -> MockDeviceSource {
     b.build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_delayed_arrival_burst() -> MockDeviceSource {
     let boot_id = "boot-delayed-001";
     let base_dev = 100 * SEC_NS;
@@ -1177,6 +1189,7 @@ fn build_delayed_arrival_burst() -> MockDeviceSource {
     b.build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_clock_sync_outage_and_wall_rollback() -> MockDeviceSource {
     let boot_id = "boot-wall-001";
     let base_dev = 200 * SEC_NS;
@@ -1236,6 +1249,7 @@ fn build_clock_sync_outage_and_wall_rollback() -> MockDeviceSource {
         .build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn degraded_audio_streams(boottime_ns: i64) -> Vec<StreamHealthEntry> {
     all_streams_running(boottime_ns, 5)
         .into_iter()
@@ -1248,6 +1262,7 @@ fn degraded_audio_streams(boottime_ns: i64) -> Vec<StreamHealthEntry> {
         .collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_partial_audio_stop() -> MockDeviceSource {
     let boot_id = "boot-audio-stop-001";
     let base_dev = 300 * SEC_NS;
@@ -1334,6 +1349,7 @@ fn build_partial_audio_stop() -> MockDeviceSource {
         .build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_disconnect_and_reconnect() -> MockDeviceSource {
     let boot_id = "boot-reconnect-001";
     let base_dev = 400 * SEC_NS;
@@ -1372,6 +1388,7 @@ fn build_disconnect_and_reconnect() -> MockDeviceSource {
         .build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_device_deep_sleep() -> MockDeviceSource {
     let boot_id = "boot-sleep-001";
     let base_dev = 500 * SEC_NS;
@@ -1404,6 +1421,7 @@ fn build_device_deep_sleep() -> MockDeviceSource {
         .build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_device_reboot() -> MockDeviceSource {
     let base_a = 600 * SEC_NS;
     let base_b = 5 * SEC_NS; // Reset near 0 after reboot
@@ -1436,6 +1454,7 @@ fn build_device_reboot() -> MockDeviceSource {
         .build()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn build_logcat_overflow_and_unverified() -> MockDeviceSource {
     let boot_id = "boot-log-overflow-001";
     let base_dev = 700 * SEC_NS;

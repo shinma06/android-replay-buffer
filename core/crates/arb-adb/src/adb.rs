@@ -2219,11 +2219,6 @@ impl<C, V, A> DeviceEventSource for AdbSessionSource<C, V, A> {
     }
 }
 
-/// Converts a wire [`StreamId`] into `arb_core::time::StreamKind` when it represents a data track.
-pub const fn stream_id_to_core_kind(stream_id: StreamId) -> Option<StreamKind> {
-    stream_id.to_core_stream_kind()
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
