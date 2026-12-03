@@ -14,7 +14,7 @@ use arb_os::paths::ArbPaths;
 use serde_json::{Map, Value, json};
 
 use crate::CliError;
-use crate::rpc::{AutoStartMode, RpcClient, RpcClientError};
+use crate::rpc::{RpcClient, RpcClientError};
 
 mod args;
 mod boundary;
@@ -47,7 +47,7 @@ const JSONRPC_INVALID_PARAMS: i32 = -32_602;
 /// A request other than `initialize` or `ping` before `initialize` succeeded.
 const JSONRPC_SERVER_NOT_INITIALIZED: i32 = -32_002;
 
-const SERVER_INSTRUCTIONS: &str = "ARB is a passive Android flight recorder. Save screen, logs and input to investigate bugs and export MP4 or PNG evidence. ARB never controls the device. Humans drive it externally and manage recording, settings and cleanup via Android Studio, arb-tray or arb-cli.
+const SERVER_INSTRUCTIONS: &str = "ARB is a passive Android flight recorder. Save screen, logs and input to investigate bugs and export MP4 or PNG evidence. ARB never controls the device. Humans drive it externally and manage recording, settings and cleanup via Android Studio, arb-tray or arb-cli. MCP never starts arbd: on DAEMON_UNAVAILABLE ask the human to start ARB.
 Live bug: arb_status (check crash_autosave.last_bundle_id first). If capture.buffer.can_save, arb_save_and_inspect -> arb_query_logs / arb_inspect_frames -> arb_export_trim. Saves after retained_after_stop end at the stopped buffer tail.
 Saved clip: arb_list_bundles -> arb_timeline_overview -> arb_inspect_frames(mode:contact_sheet) -> arb_export_trim. Bundle IDs support completion/complete.
 Live screen: arb_screenshot include_image:false ~25-70 ms/1.2 KB from the active ring; true ~250-400 ms encode/300-750 KB wire. Static >2s falls back to adb screencap (capture_frame_stale) unless source:capture.
@@ -363,9 +363,7 @@ impl McpServer {
         let retry_safe = is_retry_safe_method(method);
         for attempt in 0..2 {
             if self.client.is_none() {
-                let connected = RpcClient::connect(&self.paths, AutoStartMode::Enabled)
-                    .map_err(Failure::from_rpc)?;
-                self.client = Some(connected);
+                self.client = Some(connect_running_daemon(&self.paths)?);
             }
             // The task may have been cancelled while connecting or negotiating system.hello.
             self.activity.check(&self.session)?;
@@ -404,6 +402,20 @@ impl McpServer {
             "arbd IPC connection failed after retry",
         ))
     }
+}
+
+/// Connects to the `arbd` a human already started. MCP is non-interfering (SPEC-06): it never
+/// starts, stops or revives the daemon, so a missing daemon is reported, never spawned.
+fn connect_running_daemon(paths: &ArbPaths) -> Result<RpcClient, Failure> {
+    let mut client = RpcClient::connect_endpoint(&paths.ipc_endpoint()).map_err(|_| {
+        Failure::daemon_not_running(if crate::rpc::user_stopped(paths) {
+            errors::NotRunning::StoppedByUser
+        } else {
+            errors::NotRunning::NotStarted
+        })
+    })?;
+    client.verify_hello().map_err(Failure::from_rpc)?;
+    Ok(client)
 }
 
 fn handle_initialize(negotiated: ProtocolVersion) -> Value {

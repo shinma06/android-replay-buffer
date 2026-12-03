@@ -71,6 +71,74 @@ pub enum AutoStartMode {
     Enabled,
 }
 
+/// Records that a human stopped the daemon ([`stop_daemon`]). Until an explicit start
+/// clears it, [`RpcClient::connect`] never auto-starts `arbd`, so a resident auto-start client
+/// (`arb-tray --auto-start`, `arb-cli --auto-start`) cannot revive what the human stopped.
+///
+/// # Errors
+///
+/// Returns the I/O error if the runtime directory or the marker cannot be written.
+pub fn record_user_stop(paths: &ArbPaths) -> std::io::Result<()> {
+    fs::create_dir_all(&paths.runtime_dir)?;
+    fs::write(paths.user_stop_file(), b"stopped\n")
+}
+
+/// Forgets a recorded human stop. Every explicit start does this (`arb-cli daemon start`,
+/// `arb-cli --auto-start capture start`, launching `arb-tray --auto-start` or its Start action),
+/// and so does `arbd` itself whenever it starts, whoever started it.
+///
+/// # Errors
+///
+/// Returns the I/O error if the marker exists and cannot be removed.
+pub fn clear_user_stop(paths: &ArbPaths) -> std::io::Result<()> {
+    match fs::remove_file(paths.user_stop_file()) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// The human stop (`arb-cli daemon stop`): records the stop, then asks the running daemon to
+/// shut down. It never starts a daemon, and it leaves no record behind when the daemon is
+/// known to keep running.
+///
+/// The stop is recorded before the daemon goes away, so a poller (`arb-tray --auto-start`,
+/// about once a second) never sees "gone, nothing recorded". A daemon that was still starting
+/// clears the record when it comes up, so it is recorded again once the daemon answers.
+///
+/// # Errors
+///
+/// Returns [`RpcClientError`] if the stop cannot be recorded, no daemon is listening (the stop
+/// stays recorded), or `system.shutdown` fails.
+pub fn stop_daemon(paths: &ArbPaths) -> Result<Value, RpcClientError> {
+    record_user_stop(paths)?;
+    let mut client = match RpcClient::connect(paths, AutoStartMode::Disabled) {
+        Ok(client) => client,
+        Err(err) => {
+            // Nothing listens: the stop stays recorded. A daemon that listens but cannot be
+            // asked (protocol mismatch) is still running, so it is not recorded as stopped.
+            if RpcClient::connect_endpoint(&paths.ipc_endpoint()).is_ok() {
+                let _ = clear_user_stop(paths);
+            }
+            return Err(err);
+        }
+    };
+    record_user_stop(paths)?;
+    client
+        .call("system.shutdown", json!({}))
+        .inspect_err(|err| {
+            // The daemon answered with an error and keeps running: it is not stopped.
+            if !err.is_transport() {
+                let _ = clear_user_stop(paths);
+            }
+        })
+}
+
+/// `true` while a human stop is on record and no daemon has started since.
+#[must_use]
+pub fn user_stopped(paths: &ArbPaths) -> bool {
+    paths.user_stop_file().try_exists().unwrap_or(false)
+}
+
 /// Default application code for a tool or RPC failure without a more specific cause.
 #[must_use]
 pub const fn error_label(rpc_code: i32) -> &'static str {
@@ -410,6 +478,13 @@ pub enum RpcClientError {
         /// Endpoint path that never became reachable.
         endpoint: PathBuf,
     },
+    /// A human stopped the daemon ([`record_user_stop`]); it is not auto-started until an
+    /// explicit start.
+    #[error(
+        "arbd was stopped by the user and is not auto-started; run `arb-cli daemon start`, or \
+         start ARB from the tray or Android Studio"
+    )]
+    StoppedByUser,
 }
 
 impl RpcClientError {
@@ -590,6 +665,10 @@ impl RpcClient {
     /// Connects to `arbd` at `paths.ipc_endpoint()`, optionally auto-starting the sibling `arbd`
     /// binary when `auto_start == AutoStartMode::Enabled`, and verifies `protocol_version`.
     ///
+    /// Auto-start never overrides a human stop: while [`user_stopped`] holds, nothing is spawned
+    /// and the call fails with [`RpcClientError::StoppedByUser`]. An explicit start calls
+    /// [`clear_user_stop`] first.
+    ///
     /// # Errors
     ///
     /// Returns [`RpcClientError`] if connecting, auto-starting, or `system.hello` verification
@@ -604,6 +683,9 @@ impl RpcClient {
             Err(first_err) => {
                 if auto_start == AutoStartMode::Disabled {
                     return Err(first_err);
+                }
+                if user_stopped(paths) {
+                    return Err(RpcClientError::StoppedByUser);
                 }
                 let (mut child, log_path) = spawn_daemon_process(paths)?;
                 wait_for_daemon(
@@ -1046,6 +1128,41 @@ mod tests {
                 false,
             ),
         ]
+    }
+
+    /// L-1: a recorded human stop turns auto-start off without spawning anything (no `arbd.log`
+    /// is created, which `spawn_daemon_process` does before it spawns), an unrelated connect
+    /// failure stays what it was, and clearing the record is idempotent.
+    #[test]
+    fn recorded_user_stop_refuses_auto_start_without_spawning() {
+        let dir = TestDir::new("stop");
+        let paths = ArbPaths {
+            data_dir: dir.0.join("d"),
+            cache_dir: dir.0.join("c"),
+            runtime_dir: dir.0.join("r"),
+        };
+        assert!(!super::user_stopped(&paths), "no record before any stop");
+        super::clear_user_stop(&paths).expect("clearing nothing succeeds");
+        super::record_user_stop(&paths).expect("record the stop");
+        assert!(super::user_stopped(&paths));
+        assert!(matches!(
+            RpcClient::connect(&paths, super::AutoStartMode::Enabled),
+            Err(RpcClientError::StoppedByUser)
+        ));
+        assert!(
+            !paths.runtime_dir.join("arbd.log").exists(),
+            "a refused auto-start must not reach spawn_daemon_process"
+        );
+        assert!(
+            !matches!(
+                RpcClient::connect(&paths, super::AutoStartMode::Disabled),
+                Err(RpcClientError::StoppedByUser)
+            ),
+            "without auto-start the plain connect failure is reported"
+        );
+        super::clear_user_stop(&paths).expect("explicit start clears the record");
+        super::clear_user_stop(&paths).expect("clearing twice succeeds");
+        assert!(!super::user_stopped(&paths));
     }
 
     #[test]

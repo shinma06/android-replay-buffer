@@ -120,6 +120,12 @@ struct S1State {
     forced_with_work: bool,
     unauthorized_replace: bool,
     handovers_done: u8,
+    /// `<runtime_dir>/arbd.stopped`: a human stop (`arb-cli daemon stop`) is on record.
+    stop_recorded: bool,
+    /// A standalone `arb-tray --auto-start` is attached: the resident auto-start client.
+    auto_tray: bool,
+    revived_after_stop: bool,
+    healthy_replaced: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
@@ -143,10 +149,19 @@ enum S1Action {
     ObserveEof(usize),
     TrayEof,
     ChildExit(usize),
+    /// `arb-cli daemon stop`: the human stop, recorded before the daemon is asked to exit.
+    CliDaemonStop,
+    /// An explicit start (`arb-cli daemon start` / `capture start`, the tray's Start action or
+    /// relaunching the tray): ends a recorded stop.
+    CliDaemonStart,
+    /// One poll of the resident `arb-tray --auto-start`.
+    AutoTrayTick,
 }
 
 /// Negative controls: a second daemon that ignores the instance lock, a handover that does not
-/// wait for running work, and a parent EOF that leaves the bound daemon running.
+/// wait for running work, a parent EOF that leaves the bound daemon running, an auto-start
+/// client that ignores the recorded human stop (L-1), and an IDE that replaces a healthy daemon
+/// of its own version only to bind it (L-3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum S1Mutation {
     #[default]
@@ -154,6 +169,8 @@ enum S1Mutation {
     LockNotExclusive,
     HandoverIgnoresWork,
     EofIgnored,
+    StopRecordIgnored,
+    HandoverIgnoresVersion,
 }
 
 #[derive(Default)]
@@ -175,6 +192,23 @@ impl S1State {
             Owner::Ide(p) => d.parent_bound && self.ides[p].life != Life::Alive,
             Owner::Cli => false,
         }
+    }
+    fn free_slot(&self) -> Option<usize> {
+        (0..2).find(|&d| self.daemons[d].is_none())
+    }
+}
+
+/// A daemon nobody is bound to: started by the CLI, the standalone tray or a terminal.
+const fn standalone_daemon(version: Ver, phase: Phase) -> Daemon {
+    Daemon {
+        owner: Owner::Cli,
+        parent_bound: false,
+        version,
+        phase,
+        saves: 0,
+        crashes: 0,
+        saw_eof: false,
+        born_after_dispose: false,
     }
 }
 
@@ -243,24 +277,31 @@ impl Model for S1Model {
             forced_with_work: false,
             unauthorized_replace: false,
             handovers_done: 0,
+            stop_recorded: false,
+            auto_tray: false,
+            revived_after_stop: false,
+            healthy_replaced: false,
         };
         let mut standalone = base.clone();
-        standalone.daemons[0] = Some(Daemon {
-            owner: Owner::Cli,
-            parent_bound: false,
-            version: Ver::Old,
-            phase: Phase::Listening,
-            saves: 0,
-            crashes: 0,
-            saw_eof: false,
-            born_after_dispose: false,
-        });
+        standalone.daemons[0] = Some(standalone_daemon(Ver::Old, Phase::Listening));
         standalone.lock = Some(0);
         standalone.cli_alive = true;
-        vec![base, standalone]
+        // The human-stop scenario: a resident `arb-tray --auto-start` beside one IDE. The
+        // second IDE never runs here, which bounds the space the stop record adds.
+        let mut resident = base.clone();
+        resident.auto_tray = true;
+        resident.ides[1].life = Life::Dead;
+        vec![base, standalone, resident]
     }
 
-    fn actions(&self, _s: &S1State, out: &mut Vec<S1Action>) {
+    fn actions(&self, s: &S1State, out: &mut Vec<S1Action>) {
+        if s.auto_tray {
+            out.extend([
+                S1Action::CliDaemonStop,
+                S1Action::CliDaemonStart,
+                S1Action::AutoTrayTick,
+            ]);
+        }
         for i in 0..2 {
             out.extend([
                 S1Action::OpenProject(i),
@@ -352,6 +393,8 @@ impl Model for S1Model {
                 if s.lock.is_none() || self.mutation == S1Mutation::LockNotExclusive {
                     n.lock = s.lock.or(Some(d));
                     dm.phase = Phase::Listening;
+                    // A daemon that starts is no longer stopped, whoever started it.
+                    n.stop_recorded = false;
                 } else {
                     dm.phase = Phase::ShuttingDown;
                 }
@@ -417,7 +460,10 @@ impl Model for S1Model {
                 }
                 let d = s.listening()?;
                 let mut dm = s.daemons[d]?;
-                if dm.version >= s.ides[i].version {
+                // A healthy daemon of the IDE's own (or a newer) version is reused as it is:
+                // a handover exists for upgrades, never to bind a standalone daemon (L-3).
+                let healthy = dm.version >= s.ides[i].version;
+                if healthy && self.mutation != S1Mutation::HandoverIgnoresVersion {
                     return None;
                 }
                 let authorized = dm.owner == Owner::Ide(i)
@@ -432,6 +478,7 @@ impl Model for S1Model {
                 if dm.busy() {
                     n.forced_with_work = true;
                 }
+                n.healthy_replaced |= healthy;
                 dm.phase = Phase::ShuttingDown;
                 n.daemons[d] = Some(dm);
                 n.ides[i].pending_spawn = true;
@@ -440,17 +487,13 @@ impl Model for S1Model {
             S1Action::CliUpgrade => {
                 match s.live_daemon() {
                     None => {
-                        let slot = (0..2).find(|&d| s.daemons[d].is_none())?;
-                        n.daemons[slot] = Some(Daemon {
-                            owner: Owner::Cli,
-                            parent_bound: false,
-                            version: Ver::New,
-                            phase: Phase::Starting,
-                            saves: 0,
-                            crashes: 0,
-                            saw_eof: false,
-                            born_after_dispose: false,
-                        });
+                        // The launcher's `--auto-start` is not an explicit start.
+                        if s.stop_recorded && self.mutation != S1Mutation::StopRecordIgnored {
+                            return None;
+                        }
+                        n.daemons[s.free_slot()?] =
+                            Some(standalone_daemon(Ver::New, Phase::Starting));
+                        n.revived_after_stop |= s.stop_recorded;
                     }
                     Some(d) => {
                         let mut dm = s.daemons[d]?;
@@ -516,6 +559,48 @@ impl Model for S1Model {
                 if s.listening().is_none() && s.tray.is_some() && n.live_daemon().is_none() {
                     // Tray follows its daemon connection; it is re-attached by the next tick.
                 }
+            }
+            S1Action::CliDaemonStop => {
+                if !s.auto_tray {
+                    return None;
+                }
+                n.stop_recorded = true;
+                // `system.shutdown` takes the graceful path of a parent EOF: running work
+                // drains first and no new work is admitted.
+                if let Some(d) = s.listening() {
+                    let mut dm = s.daemons[d]?;
+                    dm.saw_eof = true;
+                    if !dm.busy() {
+                        dm.phase = Phase::ShuttingDown;
+                    }
+                    n.daemons[d] = Some(dm);
+                }
+                if n == *s {
+                    return None;
+                }
+            }
+            S1Action::CliDaemonStart => {
+                if !s.auto_tray {
+                    return None;
+                }
+                n.stop_recorded = false;
+                if s.live_daemon().is_none() {
+                    n.daemons[s.free_slot()?] = Some(standalone_daemon(Ver::New, Phase::Starting));
+                }
+                if n == *s {
+                    return None;
+                }
+            }
+            S1Action::AutoTrayTick => {
+                if !s.auto_tray || s.live_daemon().is_some() {
+                    return None;
+                }
+                // The tray stays alive and stopped: only an explicit start ends the record.
+                if s.stop_recorded && self.mutation != S1Mutation::StopRecordIgnored {
+                    return None;
+                }
+                n.daemons[s.free_slot()?] = Some(standalone_daemon(Ver::New, Phase::Starting));
+                n.revived_after_stop = s.stop_recorded;
             }
         }
         Some(n)
@@ -614,6 +699,41 @@ impl Model for S1Model {
                             || m.next_state(s, S1Action::SupervisorTick(i))
                                 .is_none_or(|n| n.tray != Some(Tray { owner: i }))
                     })
+                },
+            ),
+            Property::always(
+                "S1 human stop is not auto-revived",
+                |m: &S1Model, s: &S1State| {
+                    let daemons = |x: &S1State| x.daemons.iter().flatten().count();
+                    // No auto-start client may add a daemon while the stop is on record.
+                    !s.revived_after_stop
+                        && (!s.stop_recorded
+                            || [S1Action::AutoTrayTick, S1Action::CliUpgrade]
+                                .into_iter()
+                                .all(|a| {
+                                    m.next_state(s, a).is_none_or(|n| daemons(&n) <= daemons(s))
+                                }))
+                },
+            ),
+            Property::always(
+                "S1 explicit start and every daemon start end a recorded stop",
+                |m: &S1Model, s: &S1State| {
+                    m.next_state(s, S1Action::CliDaemonStart)
+                        .is_none_or(|n| !n.stop_recorded)
+                        && s.daemons
+                            .iter()
+                            .flatten()
+                            .all(|d| d.phase != Phase::Listening || !s.stop_recorded || d.saw_eof)
+                },
+            ),
+            Property::always(
+                "S1 healthy same-version daemon is reused, never replaced",
+                |_: &S1Model, s: &S1State| !s.healthy_replaced,
+            ),
+            Property::sometimes(
+                "S1 stopped daemon stays down under an auto-start tray",
+                |_: &S1Model, s: &S1State| {
+                    s.stop_recorded && s.auto_tray && s.daemons.iter().all(Option::is_none)
                 },
             ),
             Property::sometimes(

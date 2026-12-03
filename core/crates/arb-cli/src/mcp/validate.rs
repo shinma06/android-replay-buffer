@@ -44,6 +44,29 @@ impl Violation {
     fn count(field: &str, got: &Value, min: &Value, max: &Value) -> Self {
         Self::bounds(field, got, min, max, "item count", " items")
     }
+    /// An integer literal beyond 64 bits arrives already rounded to an f64, so its exact value is
+    /// unknown. It is reported against the declared bounds (the 64-bit limits where none are
+    /// declared) instead of being coerced back into range.
+    fn beyond_64_bits(field: &str, got: &Value, min: &Value, max: &Value) -> Self {
+        let min = if min.is_null() {
+            json!(i64::MIN)
+        } else {
+            min.clone()
+        };
+        let max = if max.is_null() {
+            json!(u64::MAX)
+        } else {
+            max.clone()
+        };
+        let range = format!("{min}..={max}");
+        Self::new(
+            format!(
+                "{field} is an integer beyond the 64-bit range (received as {got}), outside {range}."
+            ),
+            json!({"field":field,"got":got,"min":min,"max":max}),
+            format!("Pass {field} within {range}."),
+        )
+    }
     fn bounds(field: &str, got: &Value, min: &Value, max: &Value, noun: &str, unit: &str) -> Self {
         let range = match (min.is_null(), max.is_null()) {
             (false, false) => format!("{min}..={max}{unit}"),
@@ -95,19 +118,43 @@ fn matches_type(kind: &str, v: &Value) -> bool {
     }
 }
 
+/// 2^63 and 2^64, both exact in f64: the open window `(-2^63, 2^64)` is where an integral f64 is
+/// one known 64-bit integer.
+const I64_EDGE: f64 = 9_223_372_036_854_775_808.0;
+const U64_EDGE: f64 = 18_446_744_073_709_551_616.0;
+
+/// The 64-bit integer an integral f64 stands for, when that is certain.
+///
+/// `serde_json` keeps an integer literal as `i64`/`u64` whenever it fits and falls back to f64 only
+/// for float notation and for integer literals beyond 64 bits, which it rounds. Strictly inside
+/// the window the f64 can only be float notation and converts exactly. At or past either edge the
+/// literal may have been rounded into range (`-9223372036854775809` parses as -2^63, which is
+/// `i64::MIN`), so the range decision is made here, before any formatting, and the value is left
+/// as a number for [`validate`] to reject.
+fn exact_integer(n: f64) -> Option<Value> {
+    if n.fract() != 0.0 || beyond_64_bits(n).is_some() {
+        return None;
+    }
+    let decimal = format!("{n:.0}");
+    decimal
+        .parse::<u64>()
+        .map(Value::from)
+        .or_else(|_| decimal.parse::<i64>().map(Value::from))
+        .ok()
+}
+
+/// `Some` for an integral f64 at or past a 64-bit edge, where its integer literal is unknown.
+fn beyond_64_bits(n: f64) -> Option<f64> {
+    (n.fract() == 0.0 && (n <= -I64_EDGE || n >= U64_EDGE)).then_some(n)
+}
+
 /// JSON Schema treats 1.0 and 1e0 as integers. Normalize those before serde's
-/// integer-only RPC decoder, without rounding a fractional argument.
+/// integer-only RPC decoder, without rounding a fractional argument and without coercing a
+/// value that only looks in range after f64 rounding.
 pub(super) fn normalize_integers(schema: &Value, v: &mut Value) {
-    if schema["type"] == "integer"
-        && v.is_f64()
-        && let Some(n) = v.as_f64()
-        && n.fract() == 0.0
-    {
-        let decimal = format!("{n:.0}");
-        if let Ok(n) = decimal.parse::<u64>() {
-            *v = n.into();
-        } else if let Ok(n) = decimal.parse::<i64>() {
-            *v = n.into();
+    if schema["type"] == "integer" && v.is_f64() {
+        if let Some(n) = v.as_f64().and_then(exact_integer) {
+            *v = n;
         }
     } else if let Some(obj) = v.as_object_mut() {
         for (k, value) in obj {
@@ -244,6 +291,18 @@ fn validate_combinations(
 
 fn validate_value(schema: &Value, v: &Value, field: &str) -> Result<(), Violation> {
     let kind = &schema["type"];
+    let wants_integer = kind == "integer"
+        || kind
+            .as_array()
+            .is_some_and(|ks| ks.iter().any(|k| k == "integer"));
+    if wants_integer && v.is_f64() && v.as_f64().and_then(beyond_64_bits).is_some() {
+        return Err(Violation::beyond_64_bits(
+            field,
+            v,
+            &schema["minimum"],
+            &schema["maximum"],
+        ));
+    }
     let correct = if let Some(k) = kind.as_str() {
         matches_type(k, v)
     } else {

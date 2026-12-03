@@ -185,6 +185,7 @@ fn run_headless_smoke(opts: &CliOptions) -> ExitCode {
         }
     };
 
+    begin_explicit_start(&paths, opts);
     let mut controller = TrayController::new(paths, opts.auto_start, opts.poll_interval);
     let (state, alerts) = controller.poll_once();
     let menu = build_menu(&state);
@@ -262,7 +263,19 @@ fn main() -> ExitCode {
         }
     };
 
+    begin_explicit_start(&paths, &opts);
     run_native_tray(paths, &opts)
+}
+
+/// Launching `arb-tray --auto-start` is a human starting ARB, so it ends a recorded human stop
+/// (`arb-cli daemon stop`). While the tray then keeps running, a later stop is honoured: the
+/// daemon stays down until the tray's Start action, `arb-cli daemon start` or the IDE starts it.
+fn begin_explicit_start(paths: &ArbPaths, opts: &CliOptions) {
+    if opts.auto_start == AutoStartMode::Enabled
+        && let Err(err) = arb_os::rpc::clear_user_stop(paths)
+    {
+        eprintln!("warning: could not clear the recorded stop: {err}");
+    }
 }
 
 #[cfg(feature = "native-tray")]

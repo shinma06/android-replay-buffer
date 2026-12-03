@@ -2429,6 +2429,11 @@ impl DaemonServer {
         let data_lock = SingleInstanceLock::try_acquire(config.paths.data_lock_file())?;
         // Safe only now: the lock guarantees no other daemon owns these viewport files.
         let _removed_shm = MediaEngine::sweep_stale_shm_files(&config.paths.shm_dir());
+        // A daemon that starts is no longer "stopped by the user", whoever started it (IDE,
+        // tray, CLI or a terminal). Clearing here, under the lock and before the endpoint
+        // listens, keeps one invariant for every client: a recorded stop means no daemon has
+        // started since (SPEC-06 "停止の記録").
+        arb_os::rpc::clear_user_stop(&config.paths)?;
 
         let config_store = ConfigStore::new(&config.paths.data_dir);
         let disk_provider = config.disk_provider.clone();

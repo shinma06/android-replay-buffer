@@ -68,6 +68,13 @@ impl ArbPaths {
         self.data_dir.join(".arbd-data.lock")
     }
 
+    /// Marker recording that a human stopped the daemon (`<runtime_dir>/arbd.stopped`). While it
+    /// exists no client auto-starts `arbd`; see [`crate::rpc::record_user_stop`].
+    #[must_use]
+    pub fn user_stop_file(&self) -> PathBuf {
+        self.runtime_dir.join("arbd.stopped")
+    }
+
     /// Returns the single-instance tray lock file path (`<runtime_dir>/arb-tray.lock`), held by
     /// a running `arb-tray` so repeated launches never create duplicate menu-bar icons.
     #[must_use]

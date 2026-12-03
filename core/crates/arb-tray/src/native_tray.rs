@@ -265,6 +265,7 @@ fn event_menu_id(event: &TrayMenuEvent) -> MenuId {
         TrayMenuEvent::ToggleCapture => "arb-tray:toggle-capture".to_owned(),
         TrayMenuEvent::QuitTray => "arb-tray:quit".to_owned(),
         TrayMenuEvent::StopDaemonAndQuit => "arb-tray:stop-daemon-quit".to_owned(),
+        TrayMenuEvent::StartDaemon => "arb-tray:start-daemon".to_owned(),
     };
     MenuId::new(id)
 }
@@ -1215,6 +1216,7 @@ mod tests {
             bundles,
             capture_enabled: None,
             section_errors: Vec::new(),
+            daemon_stop: crate::controller::DaemonStop::None,
         }
     }
 
