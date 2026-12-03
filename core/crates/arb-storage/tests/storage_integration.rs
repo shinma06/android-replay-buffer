@@ -424,6 +424,72 @@ fn setup_failed_save_job(
     pinned_ids
 }
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config {
+        cases: 16, failure_persistence: None,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(6), ..Default::default()
+    })]
+    #[test]
+    fn historical_app_sidecars_match_manifest_and_disk(
+        suffix in "[a-z]{1,6}", reserved in proptest::sample::select(vec!["CON","AUX","NUL","COM1"]), reverse in proptest::bool::ANY,
+    ) {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("bundle");
+        let mut draft = build_draft("bundle", vec![1]);
+        let template = draft.logs[0].clone();
+        draft.logs.clear();
+        let mut packages = [
+            format!("{reserved}.{suffix}"),
+            format!("{}.{suffix}", reserved.to_ascii_lowercase()),
+        ];
+        if reverse {
+            packages.reverse();
+        }
+        for (i, pkg) in packages.iter().enumerate() {
+            let mut screen = template.clone();
+            screen.seq = 2 * u64::try_from(i).unwrap();
+            screen.pid = Some(1000);
+            screen.uid = Some(1000);
+            screen.tag = Some("wm_resumed_activity".into());
+            screen.message = format!("[0,1,{pkg}/.Main]");
+            let mut log = template.clone();
+            log.seq = screen.seq + 1;
+            log.package_name = Some(pkg.clone());
+            log.pid = Some(4000 + i32::try_from(i).unwrap());
+            log.message = format!("payload-{pkg}");
+            draft.logs.extend([screen, log]);
+        }
+        let manifest = V2BundleWriter::write(&path, "job", &draft).unwrap();
+        let paths: std::collections::BTreeSet<_> = manifest
+            .app_logs
+            .iter()
+            .map(|entry| entry.relative_path.to_ascii_lowercase())
+            .collect();
+        proptest::prop_assert_eq!(paths.len(), packages.len());
+        proptest::prop_assert_eq!(
+            fs::read_dir(path.join("app-logs")).unwrap().count(),
+            packages.len()
+        );
+        for pkg in packages {
+            let entry = manifest
+                .app_logs
+                .iter()
+                .find(|entry| entry.package_name == pkg)
+                .unwrap();
+            proptest::prop_assert_eq!(
+                manifest
+                    .files
+                    .iter()
+                    .filter(|f| f.path == entry.relative_path && f.sha256 == entry.sha256)
+                    .count(),
+                1
+            );
+            let body = fs::read_to_string(path.join(&entry.relative_path)).unwrap();
+            proptest::prop_assert!(body.contains(&format!("payload-{pkg}")), "missing payload");
+        }
+    }
+}
+
 #[test]
 fn fault_two_phase_save_failure_preserves_pins_and_succeeds_after_retarget() {
     let tmp = TempDir::new().expect("temp dir must be created");

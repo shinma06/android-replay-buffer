@@ -3006,6 +3006,25 @@ mod tests {
         );
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 32, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(5), ..Default::default()
+        })]
+        #[test]
+        fn historical_scid_fits_java_signed_hex(millis in proptest::prelude::any::<u64>(), salt in proptest::prelude::any::<u32>()) {
+            let hex = super::scrcpy_scid_hex(millis, salt);
+            proptest::prop_assert_eq!(hex.len(), 8);
+            proptest::prop_assert!(
+                hex.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            );
+            let value = i32::from_str_radix(&hex, 16).unwrap();
+            let sum = (u128::from(millis) + u128::from(salt)) % (1 << 31);
+            proptest::prop_assert_eq!(u128::try_from(value).unwrap(), sum | (1 << 28));
+        }
+    }
+
     #[test]
     fn opus_review_scrcpy_scid_never_exceeds_int_max_for_high_bit_millis() {
         // scrcpy-server v5.0.1 parses `scid` with `Integer.parseInt(hex)` and rejects values

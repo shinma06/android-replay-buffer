@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "kernel": "shm",
+  "mutants": [
+    {
+      "id": "shm-exec-chroma",
+      "file": "shm.rs",
+      "find": "Format::Nv12 => h + (h + 1) / 2",
+      "replace": "Format::Nv12 => h + h / 2",
+      "why": "奇数高さの最終クロマ行を落とす。",
+      "witness": "buffer_bytes"
+    },
+    {
+      "id": "shm-exec-stride",
+      "file": "shm.rs",
+      "find": "Format::Packed3 => 3 * w,",
+      "replace": "Format::Packed3 => 2 * w,",
+      "why": "RGB の行幅不足を許す。",
+      "witness": "buffer_bytes"
+    },
+    {
+      "id": "shm-exec-slot-count",
+      "file": "shm.rs",
+      "find": "stride.checked_mul(3)?",
+      "replace": "stride.checked_mul(2)?",
+      "why": "最後のスロットを確保しない。",
+      "witness": "layout"
+    },
+    {
+      "id": "shm-contract-layout",
+      "file": "shm.rs",
+      "find": "&& total == 256 + 3 * stride,",
+      "replace": "&& total >= 256,",
+      "why": "総長とスロット幅の関係を失う。",
+      "witness": "lemma_layout_result"
+    },
+    {
+      "id": "shm-contract-buffer",
+      "file": "shm.rs",
+      "find": "r matches Some(n) ==> n == stride * row_count(format, height as int),",
+      "replace": "r matches Some(n) ==> n >= 0,",
+      "why": "成功時のバイト数を未知とする。",
+      "witness": "example_nv12_high_frame"
+    },
+    {
+      "id": "shm-spec-nv12-odd-width",
+      "file": "shm.rs",
+      "find": "Format::Nv12 => 2 * ((width + 1) / 2),",
+      "replace": "Format::Nv12 => width,",
+      "why": "奇数幅の NV12 行幅の偶数切り上げを仕様から外す。",
+      "witness": "example_row_widths"
+    },
+    {
+      "id": "shm-spec-packed4-stride",
+      "file": "shm.rs",
+      "find": "Format::Packed4 => 4 * width,",
+      "replace": "Format::Packed4 => 3 * width,",
+      "why": "BGRA/RGBA の最小行幅を仕様で 3 倍へ緩める。",
+      "witness": "example_row_widths"
+    },
+    {
+      "id": "shm-contract-buffer-may-refuse",
+      "file": "shm.rs",
+      "find": "r.is_some() <==> width > 0",
+      "replace": "r.is_some() ==> width > 0",
+      "why": "妥当な画素寸法でも None を返せる契約へ緩める。",
+      "witness": "example_row_widths"
+    },
+    {
+      "id": "shm-contract-layout-may-refuse",
+      "file": "shm.rs",
+      "find": "pub fn layout(capacity: u64) -> (r: Option<(u64, u64)>)\n    ensures\n        r.is_some() <==> capacity > 0",
+      "replace": "pub fn layout(capacity: u64) -> (r: Option<(u64, u64)>)\n    ensures\n        r.is_some() ==> capacity > 0",
+      "why": "妥当なスロット容量でも None を返せる契約へ緩める。",
+      "witness": "example_layout_boundaries"
+    },
+    {
+      "id": "shm-contract-aligned-overalign",
+      "file": "shm.rs",
+      "find": "r matches Some(n) ==> n == 64 * ((capacity as int + 63) / 64),",
+      "replace": "r matches Some(n) ==> n >= capacity && n % 64 == 0,",
+      "why": "aligned_stride が最小の 64 B 倍数より大きく切り上げる実装を通す。",
+      "witness": "lemma_aligned_stride_result"
+    },
+    {
+      "id": "shm-domain-buffer-small",
+      "file": "shm.rs",
+      "find": "pub fn buffer_bytes(format: Format, width: u32, height: u32, stride: u32) -> (r: Option<u64>)\n    ensures",
+      "replace": "pub fn buffer_bytes(format: Format, width: u32, height: u32, stride: u32) -> (r: Option<u64>)\n    requires height <= 65_536,\n    ensures",
+      "why": "高さを Kani と同じ有界域に制限する前提を足す。",
+      "witness": "lemma_kernel_accepts_all_inputs"
+    }
+  ]
+}

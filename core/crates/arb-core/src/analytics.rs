@@ -2025,6 +2025,69 @@ mod tests {
         buf
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 32, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(2), ..Default::default()
+        })]
+        #[test]
+        fn historical_crash_identity_binary_text_and_readback(
+            pid in 100..64000i32, user in 0..4i32, swapped in proptest::bool::ANY, nine in proptest::bool::ANY,
+            same_boot in proptest::bool::ANY, same_process in proptest::bool::ANY, edge in -1..=1i64,
+        ) {
+            let (a, b) = if swapped { (pid, user) } else { (user, pid) };
+            let raw = encode_binary_am_crash(&BinaryAmCrashFixture {
+                user: a,
+                pid: b,
+                process: "com.app",
+                flags: 0,
+                exception: "java.lang.Error",
+                message: "bad",
+                file: "App.java",
+                line: 3,
+                recoverable: nine.then_some(0),
+            });
+            let decoded = decode_binary_android_event(&raw).unwrap();
+            let binary = parse_am_crash_binary(&raw).unwrap();
+            let legacy = if user == 0 { pid } else { b };
+            proptest::prop_assert_eq!(binary.pid, legacy);
+            proptest::prop_assert_eq!(
+                parse_am_crash_text(Some("am_crash"), &decoded.message),
+                Some(binary)
+            );
+            let mut event = make_log(2, 3_000_000_000, "am_crash", 1000, &decoded.message);
+            event.uid = Some(1000);
+            let process = if same_process { "com.app" } else { "com.other" };
+            let mut fatal = make_log(
+                1,
+                1_000_000_000 - edge,
+                "AndroidRuntime",
+                pid,
+                &format!(
+                    "FATAL EXCEPTION: main\nProcess: {process}, PID: {pid}\njava.lang.Error: bad"
+                ),
+            );
+            if !same_boot {
+                fatal.boot_id = Some("other".into());
+                if let TimeAlignment::Anchored { boot_id, .. } = &mut fatal.alignment {
+                    *boot_id = "other".into();
+                }
+            }
+            let logs = [fatal, event];
+            let markers = extract_crash_markers(&logs, &[]);
+            let marker = markers.iter().find(|m| m.source_log_seq == 2).unwrap();
+            let expected = if same_boot && same_process && edge <= 0 {
+                pid
+            } else {
+                legacy
+            };
+            proptest::prop_assert_eq!(marker.pid, Some(expected));
+            let mut stored = marker.clone();
+            stored.pid = Some(b);
+            proptest::prop_assert_eq!(super::resolved_crash_pid(&stored, &logs), Some(expected));
+        }
+    }
+
     #[test]
     fn round5_api37_binary_event_has_the_same_identity_as_its_saved_text() {
         let raw = encode_binary_am_crash(&BinaryAmCrashFixture {

@@ -2764,6 +2764,73 @@ R5CX123456A            unauthorized usb:1-1 transport_id:2
         );
     }
 
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 32, failure_persistence: None,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(610), ..Default::default()
+        })]
+        #[test]
+        fn historical_physical_dimensions_survive_line_permutation(
+            physical in proptest::option::of((1..16384u32,1..16384u32)),
+            over in proptest::option::of((1..16384u32,1..16384u32)),
+            ranks in proptest::array::uniform3(0..255u8),
+        ) {
+            let line = |name: &str, dims: Option<(u32, u32)>| {
+                dims.map_or_else(
+                    || format!("{name}: unavailable"),
+                    |(w, h)| format!("{name}: {w}x{h}"),
+                )
+            };
+            let mut lines = [
+                (ranks[0], line("Physical size", physical)),
+                (ranks[1], line("Override size", over)),
+                (ranks[2], "vendor_info: 1x2".into()),
+            ];
+            lines.sort_by_key(|v| v.0);
+            for _ in 0..2 {
+                let text = lines
+                    .iter()
+                    .map(|v| v.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                proptest::prop_assert_eq!(super::parse_wm_size_output(&text), physical.or(over));
+                lines.reverse();
+            }
+        }
+
+        #[test]
+        fn historical_shared_uid_has_no_owner(
+            rows in proptest::collection::vec((0..6u32,0..4u32,0..3u32,0..255u8), 1..35)
+        ) {
+            use std::collections::{BTreeMap, BTreeSet};
+            let mut owners = BTreeMap::<u32, BTreeSet<String>>::new();
+            let mut lines = Vec::new();
+            for (id, pkg, user, rank) in rows {
+                let uid = user * 100_000 + if id == 0 { 1000 } else { 10_000 + id };
+                let name = format!("com.example.app{pkg}");
+                if id != 0 {
+                    owners.entry(uid).or_default().insert(name.clone());
+                }
+                lines.push((rank, format!("package:{name} uid:{uid}")));
+            }
+            let expected: BTreeMap<_, _> = owners
+                .into_iter()
+                .filter(|(_, v)| v.len() == 1)
+                .map(|(id, v)| (id, v.into_iter().next().unwrap()))
+                .collect();
+            lines.sort_by_key(|v| v.0);
+            for _ in 0..2 {
+                let text = lines
+                    .iter()
+                    .map(|v| v.1.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                proptest::prop_assert_eq!(super::parse_package_uid_list(&text), expected.clone());
+                lines.reverse();
+            }
+        }
+    }
+
     #[test]
     fn parse_wm_size_output_prefers_physical_and_handles_overrides() {
         // Raw getevent touch coordinates live in the physical panel space, so the physical

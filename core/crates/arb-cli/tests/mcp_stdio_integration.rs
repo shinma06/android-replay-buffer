@@ -110,10 +110,21 @@ fn seed_bundle_with_events(
     extra: Vec<LogRecord>,
     taps: Vec<TapRecord>,
 ) -> PathBuf {
+    seed_recording(work_dir, dest_dir, bundle_id, 18, extra, taps)
+}
+
+fn seed_recording(
+    work_dir: &Path,
+    dest_dir: &Path,
+    bundle_id: &str,
+    frame_count: u64,
+    extra: Vec<LogRecord>,
+    taps: Vec<TapRecord>,
+) -> PathBuf {
     let video_src = work_dir.join(format!("{bundle_id}-v.mp4"));
-    let frames_raw: Vec<DecodedFrame> = (0..18_u64)
+    let frames_raw: Vec<DecodedFrame> = (0..frame_count)
         .map(|i| {
-            let luma = u8::try_from(40 + i * 10).expect("luma fits u8");
+            let luma = u8::try_from(40 + (i % 20) * 10).expect("luma fits u8");
             let mut yuv = vec![luma; 64 * 64];
             yuv.resize(64 * 64 * 3 / 2, 128);
             DecodedFrame {
@@ -261,12 +272,14 @@ fn seed_bundle_with_events(
         epochs: vec![EpochSpan {
             boot_id: "boot-mcp".to_owned(),
             start_boottime_ns: BASE_BT_NS,
-            end_boottime_ns: BASE_BT_NS + 17 * FRAME_STEP_NS,
+            end_boottime_ns: BASE_BT_NS
+                + i64::try_from(frame_count - 1).expect("fixture frame index fits i64")
+                    * FRAME_STEP_NS,
         }],
         streams: StreamsSummary {
             video: Some(VideoStreamMeta {
                 status: StreamStatus::Present,
-                frame_count: 18,
+                frame_count,
                 tail_may_be_incomplete: false,
                 semantics: TimestampSemantics::VideoEncoderInputEstimate,
                 display_width: Some(64),

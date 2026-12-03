@@ -36,7 +36,7 @@ UNSAFE_ALLOW_FILES = {"arb-media/src/codec/videotoolbox_backend.rs", "arb-tray/s
 OS_CFG_ALLOWED_PREFIXES = ("arb-os/", "arb-media/src/codec/", "arb-tray/src/native_tray.rs")
 RENAME_ALLOWED = {"arb-os/src/fs.rs"}
 # RS-1: the crates that may depend on the verified kernels.
-VERIFIED_CONSUMERS = {"arb-core", "arb-storage", "arb-media", "arbd"}
+VERIFIED_CONSUMERS = {"arb-os", "arb-core", "arb-storage", "arb-media", "arbd"}
 # RS-5: every method `arbd` dispatches is classified, exactly once. A method that is not listed, or
 # a listed one that is no longer dispatched, fails the check, so a new RPC cannot reach a surface
 # without a decision here.
@@ -158,9 +158,8 @@ RING_ARITHMETIC = (r"\bsaturating_(?:add|sub)\s*\(\s*u128\s*::\s*from\b",
                    arithmetic_on("host_free_bytes", "-+"))
 # Scaling by one second and then dividing, however it is spelled: `x * N /`, `(x * N) /`,
 # `x.saturating_mul(N) /`, `N * x /`, a method division, an `as` cast or a literal suffix.
-# `mp4.rs` holds two wrappers, so these must catch a copy of either; each wrapper is also a
-# required entry. The round-half-up `(.. + NANOS_PER_SEC / 2) / NANOS_PER_SEC` divides by one
-# second and is not a copy. `one_second_hits` (tokens) adds every other spelling of the literal.
+# The MP4 read path delegates tick-to-ns conversion, and its save path also delegates rounding
+# packet PTS. `one_second_hits` (tokens) adds every other spelling of the literal.
 _NS_LITERAL = r"1_000_000_000(?:_?[iu](?:64|128))?"
 _NS = rf"(?:NANOS_PER_SEC(?:\s+as\s+[iu]\d+)?|{_NS_LITERAL})"
 TICK_ARITHMETIC = (rf"(?:\*\s*{_NS}\s*\)?|\b{_NS}\s*\)|\b{_NS_LITERAL})\s*{_DIVIDE}",
@@ -169,7 +168,15 @@ TICK_ARITHMETIC = (rf"(?:\*\s*{_NS}\s*\)?|\b{_NS}\s*\)|\b{_NS_LITERAL})\s*{_DIVI
                    rf"(?:{_MUL}\s*[(&\s]*{_FROM}[(&\s]*NANOS_PER_SEC\b|\bNANOS_PER_SEC\b[\s)]*{_CAST}{_MUL})",
                    # One second under another name, and a power built at run time.
                    rf"\b(?:const|static|let)\s+(?:mut\s+)?\w+\s*(?::[^=;]+)?=\s*[(&\s]*{_FROM}[(&\s]*NANOS_PER_SEC\b[\s)]*{_CAST};",
-                   r"(?:\.|::)\s*(?:(?:checked|wrapping|saturating|overflowing|strict)_)?pow[if]?\s*\(")
+                   r"(?:\.|::)\s*(?:(?:checked|wrapping|saturating|overflowing|strict)_)?pow[if]?\s*\(",
+                   # Save-path PTS rounding moved to `arb_verified::timeline::quantize_save_pts`.
+                   rf"(?:\+\s*(?:{_NS}\s*/\s*2|500_000_000(?:_?[iu](?:64|128))?)|(?:{_NS}\s*/\s*2|500_000_000(?:_?[iu](?:64|128))?)\s*\+[^;)]*)\s*\)\s*{_DIVIDE}\s*{_NS}")
+SHM_ARITHMETIC = (
+    r"\b(?:aligned_slot_stride|slots|SHM_SLOT_COUNT|HEADER_REGION_BYTES|slot_capacity)\.checked_(?:mul|add|next_multiple_of)\(",
+    r"\bnext_multiple_of\s*\(\s*(?:CACHE_LINE_BYTES|64)\b",
+    r"(?:\bu64::from\(\s*stride\s*\)|\(\s*stride\s+as\s+u64\s*\)|\bstride\s+as\s+u64)\s*(?:\*|\.\s*(?:checked|saturating|wrapping)_mul\s*\()",
+    r"\b(?:SHM_SLOT_COUNT\s*\*\s*(?:aligned_slot_stride|stride)|(?:aligned_slot_stride|stride)\s*\*\s*SHM_SLOT_COUNT)\b",
+)
 
 
 # The K3 mapping owns the device-clock search. K22's separate boottime search and offset
@@ -332,6 +339,7 @@ REQUIRED_ENTRIES: dict[str, tuple[tuple[str, ...], ...]] = {
         ("ClockTimeline::bound_live_history", "bound_epoch_history"),
         ("ClockTimeline::map_monotonic_in_epoch", "map_monotonic"),
         ("ClockTimeline::map_logcat_wall_in_epoch", "map_logcat_wall"),
+        ("best_sync_probe_offset", "prefer_probe"),
     ),
     "arb-core/src/gesture.rs": (("decimate", "decimate_indices"),),
     "arb-core/src/coverage.rs": (
@@ -344,11 +352,16 @@ REQUIRED_ENTRIES: dict[str, tuple[tuple[str, ...], ...]] = {
         ("coverage_duration_in_window", "covered_in_window"),
         ("coverage_duration_for_key", "covered_in_window"),
     ),
+    "arb-os/src/shm.rs": (
+        ("compute_layout", "layout"),
+        ("PixelFormat::required_buffer_bytes", "buffer_bytes"),
+    ),
     "arb-media/src/contact_sheet.rs": (("visit_contact_sheet_indices", "select_slots"),),
     "arb-media/src/jpeg.rs": (("fit_within", "fit_within"),),
     "arb-media/src/mp4.rs": (
         ("ticks_to_ns_signed", "ticks_to_ns_signed"),
         ("ticks_to_ns_unsigned", "ticks_to_ns_unsigned"),
+        ("mux_raw_h264_to_mp4_with_last_duration", "quantize_save_pts", "timeline"),
     ),
     "arb-media/src/timeline.rs": (
         ("viewport_timestamps", "viewport_table_fits"),
@@ -380,6 +393,7 @@ S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-media/src/contact_sheet.rs": ("contact", CONTACT_DECISIONS),
     "arb-media/src/jpeg.rs": ("tile", TILE_ARITHMETIC),
     "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
+    "arb-os/src/shm.rs": ("shm", SHM_ARITHMETIC),
     "arb-media/src/timeline.rs": ("timeline", TIMELINE_DECISIONS),
     "arbd/src/capture.rs": ("ring", PIN_BUDGET_DECISIONS),
     "arbd/src/touch_calibration.rs": ("axis", AXIS_ARITHMETIC),
@@ -1423,6 +1437,30 @@ def self_test() -> int:
                              "{ let one_second = NANOS_PER_SEC; ticks * one_second / timescale }",
                              "{ let ns: i128 = i128::from(NANOS_PER_SEC); ticks * ns / timescale }"],
         TICK_ARITHMETIC[4]: ["ticks * 10u128.pow(9) / timescale", "10_i128.checked_pow(9)", "u128::pow(10, 9)", "10f64.powi(9)"],
+        TICK_ARITHMETIC[5]: [
+            "(delta_ns * timescale + NANOS_PER_SEC / 2) / NANOS_PER_SEC",
+            "(delta_ns * scale + 500_000_000) / 1_000_000_000",
+            "(500_000_000u128 + delta_ns * scale) / 1_000_000_000u128",
+            "(NANOS_PER_SEC / 2 + delta_ns * timescale).div_euclid(NANOS_PER_SEC)",
+        ],
+        SHM_ARITHMETIC[0]: [
+            "aligned_slot_stride.checked_mul(SHM_SLOT_COUNT)",
+            "slot_capacity.checked_next_multiple_of(CACHE_LINE_BYTES)",
+            "SHM_SLOT_COUNT.checked_mul(stride)",
+        ],
+        SHM_ARITHMETIC[1]: [
+            "slot_capacity.next_multiple_of(CACHE_LINE_BYTES)",
+            "cap.next_multiple_of(64)",
+        ],
+        SHM_ARITHMETIC[2]: [
+            "u64::from(stride).checked_mul(total_rows)",
+            "(stride as u64) * total_rows",
+            "u64::from(stride).saturating_mul(rows)",
+        ],
+        SHM_ARITHMETIC[3]: [
+            "SHM_SLOT_COUNT * aligned_slot_stride",
+            "stride * SHM_SLOT_COUNT",
+        ],
         RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
                              "t.saturating_add\n    (u128\n    ::from(x))"],
         RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],
@@ -1510,9 +1548,10 @@ def self_test() -> int:
         "arb-core/src/gesture.rs": ["x / dw * f64::from(frame_w)", "u128::from(a) / u128::from(b)",
                                     "stride::decimate_indices(samples.len(), cap)\n.into_iter()",
                                     "decimate(&samples, cap)"],
-        "arb-media/src/mp4.rs": ["(i128::from(delta_ns) * i128::from(timescale) + NANOS_PER_SEC / 2) / NANOS_PER_SEC",
-                                 "duration_ms * 1_000", "ns / 1_000_000", "u64::from(count) * 90_000",
+        "arb-media/src/mp4.rs": ["duration_ms * 1_000", "ns / 1_000_000", "u64::from(count) * 90_000",
                                  "arb_verified::ticks::ticks_to_ns_signed(ticks, timescale)"],
+        "arb-os/src/shm.rs": ["arb_verified::shm::layout(slot_capacity)",
+                              "arb_verified::shm::buffer_bytes(format, width, height, stride)"],
         "arb-storage/src/ring.rs": ["plan(incoming_bytes, host_free_bytes, policy)",
                                     "Stop { host_free_bytes, min_free_disk_bytes }", "u64::from(x).saturating_add(y)",
                                     "{ let host_free_bytes = disk.available_bytes(); host_free_bytes }"],
@@ -2001,6 +2040,12 @@ def check_file(rel: str, raw: str) -> list[tuple[str, int, str]]:
     out: list[tuple[str, int, str]] = []
     if crate in {"arb-core", "arb-verified"}:
         out += [("RS-1", n, f"{crate} must stay pure: {what}") for n, what in purity_hits(toks) + os_hits(toks)]
+    elif crate == "arb-os":
+        code = text_view(raw, toks, literals=False)
+        allowed = rel == "arb-os/src/shm.rs"
+        stripped = re.sub(r"\barb_verified\s*::\s*shm\b", "", code) if allowed else code
+        if re.search(r"\barb_verified\b", stripped):
+            out.append(("RS-1", 1, "arb-os may only consume arb_verified::shm in shm.rs"))
     elif not rel.startswith(OS_CFG_ALLOWED_PREFIXES):
         out += [("RS-2", n, f"OS branch outside arb-os / codec / native tray: {what}") for n, what in os_hits(toks)]
     if crate in DENY_UNSAFE and rel not in UNSAFE_ALLOW_FILES:
