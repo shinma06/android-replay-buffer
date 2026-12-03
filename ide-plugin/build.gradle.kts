@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "io.github.shinma06.arb"
-val devBaseVersion = providers.gradleProperty("devBaseVersion").orElse("1.0.0").get()
+val devBaseVersion = providers.gradleProperty("devBaseVersion").orElse("1.1.0").get()
 version = providers.gradleProperty("pluginVersion").orNull ?: "$devBaseVersion-SNAPSHOT"
 
 repositories {

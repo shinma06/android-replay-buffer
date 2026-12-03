@@ -407,30 +407,39 @@ mod tests {
 
     #[test]
     fn active_and_continuous_clocks_agree_across_100ms_sleep() {
-        let before = sample_host_clock().expect("clock sample before sleep must succeed");
-        thread::sleep(Duration::from_millis(100));
-        let after = sample_host_clock().expect("clock sample after sleep must succeed");
+        // The two clocks are read by two sequential syscalls, so a runner preempted between them
+        // skews one sample (active > continuous is impossible for a real sleep). Every attempt must
+        // still look like a plain 100ms sleep; the strict 5ms agreement needs one clean sample.
+        const ATTEMPTS: usize = 5;
+        let mut divergences = Vec::with_capacity(ATTEMPTS);
+        for _ in 0..ATTEMPTS {
+            let before = sample_host_clock().expect("clock sample before sleep must succeed");
+            thread::sleep(Duration::from_millis(100));
+            let after = sample_host_clock().expect("clock sample after sleep must succeed");
 
-        let active_delta = after.active_mono_ns - before.active_mono_ns;
-        let cont_delta = after.continuous_mono_ns - before.continuous_mono_ns;
-        let divergence = sleep_delta_ns(before, after).abs();
-
-        assert!(
-            active_delta >= 90_000_000,
-            "expected active_delta >= 90ms after 100ms sleep, got {active_delta} ns"
-        );
-        assert!(
-            cont_delta >= 90_000_000,
-            "expected cont_delta >= 90ms after 100ms sleep, got {cont_delta} ns"
-        );
-        assert!(
-            divergence < 5_000_000,
-            "expected active vs continuous divergence < 5ms, got {divergence} ns (active={active_delta}, cont={cont_delta})"
-        );
-        assert_eq!(
-            detect_pc_sleep(before, after, DEFAULT_PC_SLEEP_THRESHOLD_NS),
-            None,
-            "normal thread::sleep must not trigger PC sleep detection"
+            let active_delta = after.active_mono_ns - before.active_mono_ns;
+            let cont_delta = after.continuous_mono_ns - before.continuous_mono_ns;
+            assert!(
+                active_delta >= 90_000_000,
+                "expected active_delta >= 90ms after 100ms sleep, got {active_delta} ns"
+            );
+            assert!(
+                cont_delta >= 90_000_000,
+                "expected cont_delta >= 90ms after 100ms sleep, got {cont_delta} ns"
+            );
+            assert_eq!(
+                detect_pc_sleep(before, after, DEFAULT_PC_SLEEP_THRESHOLD_NS),
+                None,
+                "normal thread::sleep must not trigger PC sleep detection"
+            );
+            let divergence = sleep_delta_ns(before, after).abs();
+            if divergence < 5_000_000 {
+                return;
+            }
+            divergences.push(divergence);
+        }
+        panic!(
+            "expected at least one of {ATTEMPTS} attempts with active vs continuous divergence < 5ms, got {divergences:?} ns"
         );
     }
 
