@@ -542,6 +542,148 @@ pub fn drain_oldest(triples: &mut Vec<Triple>, wall_jump_indices: &mut Vec<usize
 }
 
 // ---------------------------------------------------------------------------------------------
+// C-1 at the in-place boundary
+// ---------------------------------------------------------------------------------------------
+/// `x` is one of the first `n` jump indices at or after `drained`, moved down by `drained`.
+spec fn kept_jump(jumps: Seq<usize>, drained: usize, n: int, x: usize) -> bool {
+    exists|q: int| 0 <= q < n && (#[trigger] jumps[q]) >= drained && x == jumps[q] - drained
+}
+
+/// Every rebased index is a kept jump moved down by `drained`, and every kept jump appears.
+proof fn lemma_rebased_members(jumps: Seq<usize>, drained: usize, n: int)
+    requires
+        0 <= n <= jumps.len(),
+    ensures
+        ({
+            let r = rebased_jumps(jumps, drained, n);
+            &&& forall|k: int| 0 <= k < r.len() ==> kept_jump(jumps, drained, n, #[trigger] r[k])
+            &&& forall|q: int|
+                0 <= q < n && (#[trigger] jumps[q]) >= drained ==> r.contains((jumps[q] - drained) as usize)
+        }),
+    decreases n,
+{
+    if n > 0 {
+        lemma_rebased_members(jumps, drained, n - 1);
+        let head = rebased_jumps(jumps, drained, n - 1);
+        let r = rebased_jumps(jumps, drained, n);
+        assert forall|k: int| 0 <= k < r.len() implies kept_jump(jumps, drained, n, #[trigger] r[k]) by {
+            if k < head.len() {
+                assert(kept_jump(jumps, drained, n - 1, head[k]));
+            } else {
+                assert(jumps[n - 1] >= drained && r[k] == jumps[n - 1] - drained);
+            }
+        }
+        assert forall|q: int| 0 <= q < n && (#[trigger] jumps[q]) >= drained implies r.contains(
+            (jumps[q] - drained) as usize,
+        ) by {
+            if q < n - 1 {
+                let k = choose|k: int| 0 <= k < head.len() && head[k] == (jumps[q] - drained) as usize;
+                assert(r[k] == head[k]);
+            } else {
+                assert(r[r.len() - 1] == (jumps[q] - drained) as usize);
+            }
+        }
+    }
+}
+
+/// C-1 at the in-place boundary: what a caller holds after [`ingest_triple`], restated without
+/// the specification functions, for every input.
+///
+/// A theorem cannot name the contract of a function that takes `&mut`, so this function makes
+/// the call. Its proof fails when the contract of [`ingest_triple`] is weakened or gains a
+/// precondition. Production calls [`ingest_triple`] itself.
+pub fn ingest_triple_contract(
+    triples: &mut Vec<Triple>,
+    wall_jump_indices: &mut Vec<usize>,
+    t: Triple,
+    cfg: ClockCfg,
+) -> (d: IngestDecision)
+    ensures
+        ({
+            let before = old(triples)@;
+            let jumps = old(wall_jump_indices)@;
+            let quiet = !d.sleep && !d.wall_jump && d.sleep_delta_ns == 0 && d.wall_delta_ns == 0;
+            // The first triple of an epoch is accepted without an event.
+            &&& before.len() == 0 ==> d.accept && quiet
+            &&& before.len() > 0 ==> ({
+                let p = before[before.len() - 1];
+                let sleep_delta = (t.boottime_ns - t.monotonic_ns) - (p.boottime_ns - p.monotonic_ns);
+                let wall_delta = (t.realtime_ns - t.boottime_ns) - (p.realtime_ns - p.boottime_ns);
+                // A triple is rejected, without an event, exactly when a device clock went
+                // backwards.
+                &&& d.accept == (p.monotonic_ns <= t.monotonic_ns && p.boottime_ns <= t.boottime_ns)
+                &&& !d.accept ==> quiet
+                // Both thresholds are exclusive, and a wall jump counts in either direction.
+                &&& d.accept ==> {
+                    &&& d.sleep_delta_ns == sleep_delta
+                    &&& d.wall_delta_ns == wall_delta
+                    &&& d.sleep == (sleep_delta > cfg.sleep_threshold_ns)
+                    &&& d.wall_jump == (wall_delta > cfg.wall_jump_threshold_ns || -wall_delta
+                        > cfg.wall_jump_threshold_ns)
+                }
+            })
+            // Only an accepted triple is appended, and a jump is recorded at the triple
+            // before it.
+            &&& final(triples)@ == (if d.accept {
+                before.push(t)
+            } else {
+                before
+            })
+            &&& final(wall_jump_indices)@ == (if d.accept && d.wall_jump {
+                jumps.push((before.len() - 1) as usize)
+            } else {
+                jumps
+            })
+            &&& epoch_ok(before) && jumps_ok(jumps, before.len() as int) ==> epoch_ok(final(triples)@) && jumps_ok(
+                final(wall_jump_indices)@,
+                final(triples)@.len() as int,
+            )
+        }),
+{
+    ingest_triple(triples, wall_jump_indices, t, cfg)
+}
+
+/// C-1 at the in-place boundary: what a caller holds after [`drain_oldest`], restated without
+/// the specification functions, for every input.
+///
+/// The oldest `count` triples are gone, or all of them when fewer are held. A jump whose
+/// first triple is gone is forgotten, and every other jump moves down by `count`. Like
+/// [`ingest_triple_contract`], this function exists because a theorem cannot name the
+/// contract of [`drain_oldest`]. Production calls [`drain_oldest`] itself.
+pub fn drain_oldest_contract(triples: &mut Vec<Triple>, wall_jump_indices: &mut Vec<usize>, count: usize)
+    ensures
+        ({
+            let before = old(triples)@;
+            let after = final(triples)@;
+            let jumps = old(wall_jump_indices)@;
+            let rebased = final(wall_jump_indices)@;
+            &&& after.len() == (if count < before.len() {
+                before.len() - count
+            } else {
+                0
+            })
+            &&& forall|i: int| #![trigger after[i]] 0 <= i < after.len() ==> after[i] == before[i + count]
+            &&& forall|k: int|
+                0 <= k < rebased.len() ==> (#[trigger] rebased[k]) + count <= usize::MAX && jumps.contains(
+                    (rebased[k] + count) as usize,
+                )
+            &&& forall|q: int|
+                0 <= q < jumps.len() && (#[trigger] jumps[q]) >= count ==> rebased.contains(
+                    (jumps[q] - count) as usize,
+                )
+            &&& epoch_ok(before) && jumps_ok(jumps, before.len() as int) ==> epoch_ok(after) && jumps_ok(
+                rebased,
+                after.len() as int,
+            )
+        }),
+{
+    proof {
+        lemma_rebased_members(wall_jump_indices@, count, wall_jump_indices@.len() as int);
+    }
+    drain_oldest(triples, wall_jump_indices, count);
+}
+
+// ---------------------------------------------------------------------------------------------
 // C-3..C-7: monotonic mapping
 // ---------------------------------------------------------------------------------------------
 /// `cut` separates the triples before `m` from the ones at or after it at its own position.
@@ -1850,11 +1992,12 @@ pub open spec fn bracket_index(cut: int) -> int {
 
 /// C-5 on cuts. With `i1 < i2` the later anchor is at or after the triple that closes the
 /// first pair, and the earlier anchor is at most one offset change of that pair before it.
+/// Only the earlier cut has to be the search result: an anchor at `c2` already says that its
+/// pair encloses `m2`.
 proof fn lemma_order_at(s: Seq<Triple>, cfg: ClockCfg, m1: i64, m2: i64, c1: int, c2: int)
     requires
         epoch_ok(s),
         mono_cut(s, m1, c1),
-        mono_cut(s, m2, c2),
         m1 <= m2,
     ensures
         match (monotonic_at(s, cfg, m1, c1), monotonic_at(s, cfg, m2, c2)) {
@@ -1953,7 +2096,8 @@ pub proof fn lemma_monotonic_order_exact(
 
 /// C-5, one pair: two timestamps that the search places in the same pair keep their exact
 /// distance and share one half-width. A timestamp equal to the first triple of the pair
-/// belongs to the pair before it, except at the start of the epoch.
+/// belongs to the pair before it, except at the start of the epoch. The first pair needs no
+/// lower bound: a timestamp before the first triple has no anchor.
 pub proof fn lemma_monotonic_same_bracket(
     triples: &[Triple],
     cfg: ClockCfg,
@@ -1970,7 +2114,6 @@ pub proof fn lemma_monotonic_same_bracket(
         m1 <= m2,
         0 <= i,
         i + 1 < triples@.len(),
-        triples@[i].monotonic_ns <= m1,
         m2 <= triples@[i + 1].monotonic_ns,
         i == 0 || triples@[i].monotonic_ns < m1,
     ensures
@@ -2091,8 +2234,6 @@ proof fn lemma_stable_placement(s: Seq<Triple>, cfg: ClockCfg, header: i64, read
 }
 
 proof fn lemma_lowest_until(c: Seq<Candidate>, ceiling: i64, n: int)
-    requires
-        0 <= n <= c.len(),
     ensures
         match lowest_until(c, ceiling, n) {
             Some(low) => {
@@ -2261,8 +2402,6 @@ proof fn lemma_candidates_complete(
     read: Option<i64>,
     segs: int,
 )
-    requires
-        0 <= segs,
     ensures
         ({
             let c = candidates_upto(s, jumps, cfg, header, read, segs);
@@ -2310,7 +2449,6 @@ proof fn lemma_single_candidate(
     segs: int,
 ) -> (seg: int)
     requires
-        0 <= segs,
         candidates_upto(s, jumps, cfg, header, read, segs).len() == 1,
     ensures
         0 <= seg < segs,
@@ -2510,7 +2648,6 @@ pub proof fn lemma_logcat_anchor_single_segment(
     r: Placement,
 )
     requires
-        jumps_ok(wall_jump_indices@, triples@.len() as int),
         map_logcat_wall.ensures((triples, wall_jump_indices, cfg, header_wall_ns, read), r),
         wall_jump_indices@.len() > 0,
     ensures
@@ -2570,7 +2707,6 @@ proof fn lemma_candidate_segment(
     q: int,
 ) -> (seg: int)
     requires
-        0 <= segs,
         0 <= q < candidates_upto(s, jumps, cfg, header, read, segs).len(),
     ensures
         0 <= seg < segs,
@@ -2639,7 +2775,6 @@ pub proof fn lemma_logcat_ambiguous_bound(
     r: Placement,
 )
     requires
-        jumps_ok(wall_jump_indices@, triples@.len() as int),
         map_logcat_wall.ensures((triples, wall_jump_indices, cfg, header_wall_ns, None::<i64>), r),
     ensures
         r matches Placement::Bounded { min_boottime_ns, max_boottime_ns, reason } ==> {
@@ -2900,6 +3035,15 @@ pub proof fn example_f1_offset_jitter()
             &&& monotonic_placement(s, cfg, 21, later)
             &&& forall|r: Placement| #[trigger] monotonic_placement(s, cfg, 19, r) ==> r == earlier
             &&& forall|r: Placement| #[trigger] monotonic_placement(s, cfg, 21, r) ==> r == later
+            // The words of the theorems. Only a pair inside the epoch encloses a timestamp, and
+            // both of its ends count.
+            &&& mono_brackets(s, 19, 0) && mono_brackets(s, 20, 0) && mono_brackets(s, 20, 1) && mono_brackets(s, 40, 1)
+            &&& !mono_brackets(s, 0, -1) && !mono_brackets(s, 19, 1) && !mono_brackets(s, 21, 0) && !mono_brackets(s, 40, 2)
+            // `between` holds at both bounds and in either order of them. The two offsets of
+            // the first pair put 19 at 19 or at 9, and the half-width 10 covers exactly that.
+            &&& between(9, 19, 9) && between(11, 19, 9) && between(19, 19, 9)
+            &&& between(9, 9, 19) && between(11, 9, 19) && between(19, 9, 19)
+            &&& !between(8, 19, 9) && !between(20, 19, 9) && !between(8, 9, 19) && !between(20, 9, 19)
         }),
 {
     let cfg = example_cfg();

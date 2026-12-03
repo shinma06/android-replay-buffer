@@ -921,6 +921,150 @@
       "replace": "                &&& read matches Some(read_bt) ==> max_boottime_ns > read_bt\n",
       "why": "C-8 の反転。Bounded の上端は読み取り時刻ちょうど。それより後ろとは証明できない。",
       "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-s45-between-needs-both-orders",
+      "file": "clock.rs",
+      "find": "    a <= x <= b || b <= x <= a\n}",
+      "replace": "    a <= x <= b && b <= x <= a\n}",
+      "why": "C-4。`between` を両方の順で同時に要求すると、両端が等しいときしか成り立たず、誤差幅が覆う範囲の主張が空になる。具体例（9・11・19 は 19 と 9 の間）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s46-between-excludes-a-bound",
+      "file": "clock.rs",
+      "find": "    a <= x <= b || b <= x <= a\n}",
+      "replace": "    a < x <= b || b <= x <= a\n}",
+      "why": "C-4。`between` が端を含まなくなる。誤差幅は対の両端のオフセットそのものを覆う。具体例（端の 9 と 19）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s47-enclosing-pair-outside-epoch",
+      "file": "clock.rs",
+      "find": "    &&& 0 <= i\n    &&& i + 1 < s.len()\n    &&& s[i].monotonic_ns <= m <= s[i + 1].monotonic_ns\n}",
+      "replace": "    &&& 0 <= i\n    &&& s[i].monotonic_ns <= m <= s[i + 1].monotonic_ns\n}",
+      "why": "C-4・C-5。`mono_brackets` が epoch の外の添字を許す。定理が示す「囲む対」が実在の対でなくなる。具体例（最後の triple は対を始めない）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s48-enclosing-pair-ignores-closing-triple",
+      "file": "clock.rs",
+      "find": "    &&& 0 <= i\n    &&& i + 1 < s.len()\n    &&& s[i].monotonic_ns <= m <= s[i + 1].monotonic_ns\n}",
+      "replace": "    &&& 0 <= i\n    &&& i + 1 < s.len()\n    &&& s[i].monotonic_ns <= m\n}",
+      "why": "C-4・C-5。`mono_brackets` が対の終わりの triple を見ない。具体例（19 を対 (1, 2) は囲まない）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s49-ingest-contract-drops-decision",
+      "file": "clock.rs",
+      "find": "        d == ingest_decision(last_triple(old(triples)@), t, cfg),\n        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "replace": "        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "why": "C-1。`ingest_triple` の契約から判定の節を外す。呼び出し側は受け入れ・sleep・jump の判定を何も知らされない。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s50-ingest-contract-drops-appended-triple",
+      "file": "clock.rs",
+      "find": "        d == ingest_decision(last_triple(old(triples)@), t, cfg),\n        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "replace": "        d == ingest_decision(last_triple(old(triples)@), t, cfg),",
+      "why": "C-1。`ingest_triple` の契約から triple 列の節を外す。受け入れた triple が追加される保証がなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s51-ingest-contract-drops-jump-record",
+      "file": "clock.rs",
+      "find": "        final(wall_jump_indices)@ == ingested_jumps(\n            old(triples)@.len() as int,\n            old(wall_jump_indices)@,\n            d,\n        ),\n",
+      "replace": "",
+      "why": "C-1。`ingest_triple` の契約からジャンプ添字の節を外す。jump が記録される保証がなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s52-ingest-contract-only-short-history",
+      "file": "clock.rs",
+      "find": "        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "replace": "        old(triples)@.len() < 1024 ==> final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "why": "C-1・C-2。`ingest_triple` の契約を短い履歴に限る。全ての入力についての言い直しが成り立たなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s53-ingest-contract-drops-invariant",
+      "file": "clock.rs",
+      "find": "        epoch_ok(old(triples)@) && jumps_ok(old(wall_jump_indices)@, old(triples)@.len() as int) ==> epoch_ok(\n            final(triples)@,\n        ) && jumps_ok(final(wall_jump_indices)@, final(triples)@.len() as int),\n{\n    let n = triples.len();\n    proof {",
+      "replace": "{\n    let n = triples.len();\n    proof {",
+      "why": "C-1。`ingest_triple` の契約から「形を満たす epoch は形を保つ」を外す。`map_logcat_wall` の前提を呼び出し側が保てなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s54-drain-contract-drops-triples",
+      "file": "clock.rs",
+      "find": "        final(triples)@ == drained_triples(old(triples)@, count),\n",
+      "replace": "",
+      "why": "C-1。`drain_oldest` の契約から triple 列の節を外す。どの triple が残るかの保証がなくなる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-s55-drain-contract-drops-rebased-jumps",
+      "file": "clock.rs",
+      "find": "        final(wall_jump_indices)@ == rebased_jumps(\n            old(wall_jump_indices)@,\n            count,\n            old(wall_jump_indices)@.len() as int,\n        ),\n",
+      "replace": "",
+      "why": "C-1。`drain_oldest` の契約からジャンプ添字の節を外す。添字が残りの列に合わせて直される保証がなくなる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-s56-drain-contract-only-below-length",
+      "file": "clock.rs",
+      "find": "        final(triples)@ == drained_triples(old(triples)@, count),\n",
+      "replace": "        count < old(triples)@.len() ==> final(triples)@ == drained_triples(old(triples)@, count),\n",
+      "why": "C-1・C-2。`drain_oldest` の契約を「件数が保持数より少ないとき」に限る。全部捨てる場合の言い直しが成り立たなくなる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-s57-drain-contract-drops-invariant",
+      "file": "clock.rs",
+      "find": "        epoch_ok(old(triples)@) && jumps_ok(old(wall_jump_indices)@, old(triples)@.len() as int) ==> epoch_ok(\n            final(triples)@,\n        ) && jumps_ok(final(wall_jump_indices)@, final(triples)@.len() as int),\n{\n    proof {\n        if epoch_ok(triples@) && jumps_ok(wall_jump_indices@, triples@.len() as int) {\n            lemma_drain_keeps_epoch",
+      "replace": "{\n    proof {\n        if epoch_ok(triples@) && jumps_ok(wall_jump_indices@, triples@.len() as int) {\n            lemma_drain_keeps_epoch",
+      "why": "C-1。`drain_oldest` の契約から「形を満たす epoch は形を保つ」を外す。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-p14-ingest-entry-gains-precondition",
+      "file": "clock.rs",
+      "find": ") -> (d: IngestDecision)\n    ensures\n        d == ingest_decision(last_triple(old(triples)@), t, cfg),",
+      "replace": ") -> (d: IngestDecision)\n    requires\n        epoch_ok(old(triples)@),\n    ensures\n        d == ingest_decision(last_triple(old(triples)@), t, cfg),",
+      "why": "C-2。`ingest_triple` に前提を足す。`&mut` を取る入口は定理から `requires` を名指しできないため、前提なしで呼ぶ `ingest_triple_contract` が全域性を固定する。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-p15-drain-entry-gains-precondition",
+      "file": "clock.rs",
+      "find": "pub fn drain_oldest(triples: &mut Vec<Triple>, wall_jump_indices: &mut Vec<usize>, count: usize)\n    ensures",
+      "replace": "pub fn drain_oldest(triples: &mut Vec<Triple>, wall_jump_indices: &mut Vec<usize>, count: usize)\n    requires\n        count <= old(triples)@.len(),\n    ensures",
+      "why": "C-2。`drain_oldest` に「件数は保持数以下」の前提を足す。前提なしで呼ぶ `drain_oldest_contract` が全域性を固定する。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-p16-contract-accepts-backward-boottime",
+      "file": "clock.rs",
+      "find": "                &&& d.accept == (p.monotonic_ns <= t.monotonic_ns && p.boottime_ns <= t.boottime_ns)",
+      "replace": "                &&& d.accept == (p.monotonic_ns <= t.monotonic_ns)",
+      "why": "C-1 の過大主張。boottime が逆行した triple も受け入れると言い直す。受け入れは両方の時計が逆行しないときだけ。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-p17-contract-wall-jump-forward-only",
+      "file": "clock.rs",
+      "find": "                    &&& d.wall_jump == (wall_delta > cfg.wall_jump_threshold_ns || -wall_delta\n                        > cfg.wall_jump_threshold_ns)",
+      "replace": "                    &&& d.wall_jump == (wall_delta > cfg.wall_jump_threshold_ns)",
+      "why": "C-1 の過大主張。壁時計の巻き戻りは jump でないと言い直す。jump は両方向で数える。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-p18-contract-drain-keeps-every-jump",
+      "file": "clock.rs",
+      "find": "                0 <= q < jumps.len() && (#[trigger] jumps[q]) >= count ==> rebased.contains(",
+      "replace": "                0 <= q < jumps.len() ==> rebased.contains(",
+      "why": "C-1 の過大主張。捨てた triple から始まる jump も残ると言い直す。そのような jump は忘れる。",
+      "witness": "drain_oldest_contract"
     }
   ]
 }

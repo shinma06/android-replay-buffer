@@ -3,7 +3,7 @@
 - 対象 / Target: `core/crates/arb-verified/src/clock.rs`
 - 本番の呼び出し元: `core/crates/arb-core/src/time.rs`（`ClockTimeline` の取り込み・履歴の切り詰め・`map_device_monotonic`・`map_logcat_wall`、K22 の壁時計ジャンプ判定）
 - 関連する要求 / Related requirements: REQ-01、REQ-02、REQ-12、[SPEC-02「どの時刻を使うか」](../specs/SPEC-02-time-selection-bundle.md)
-- ミュータント: [`mutants/clock.json`](mutants/clock.json)（115 体。実装 58、仕様 44、公開契約 13）
+- ミュータント: [`mutants/clock.json`](mutants/clock.json)（133 体。実装 58、仕様 57、公開契約 18）
 
 ## 1. 目的 / Purpose
 
@@ -23,18 +23,18 @@
 
 | ID | 不変条件（自然文） | Verus での表現 | 範囲 |
 | --- | --- | --- | --- |
-| C-1 | 取り込みと履歴の切り詰めは epoch の形を保つ。両時計は非減少（`epoch_ok`）。ジャンプ添字は狭義単調増加で、どれも `j + 1 < 件数`（`jumps_ok`）。時計が逆行した triple は捨て、何も報告しない。スリープは `sleep_offset` の増分がしきい値**超**、壁時計ジャンプは `wall_offset` の変化の絶対値がしきい値**超**。切り詰めは、先頭の triple が消えたジャンプを忘れ、残りを消した件数だけ前にずらす | `ingest_step` の `ensures d == ingest_decision(..)`、`ingest_triple`・`drain_oldest`・`rebase_jumps` の `ensures`、`lemma_ingest_keeps_epoch`、`lemma_drain_keeps_epoch`。空の epoch が形を満たすことは `example_epoch_invariants` | 任意長、全 `i64` × `u64` |
-| C-2 | 全域と添字の安全。途中の計算は溢れず、範囲外の添字を読まない。monotonic の写像はどの列でも（順序が崩れた列でも）止まらない。logcat の写像は `jumps_ok` の下で止まらない。順序どおりの epoch では、二分探索の切れ目は 1 つに決まり、結果は時刻の関数になる | 公開実行関数は `map_logcat_wall` 以外に `requires` がない。`lemma_kernel_accepts_all_inputs`、`lemma_cut_unique`、`lemma_monotonic_unique`。和と差は `i128` で取り、Verus の算術オーバーフロー検査と添字検査を通る | 任意長、全入力 |
+| C-1 | 取り込みと履歴の切り詰めは epoch の形を保つ。両時計は非減少（`epoch_ok`）。ジャンプ添字は狭義単調増加で、どれも `j + 1 < 件数`（`jumps_ok`）。時計が逆行した triple は捨て、何も報告しない。スリープは `sleep_offset` の増分がしきい値**超**、壁時計ジャンプは `wall_offset` の変化の絶対値がしきい値**超**。切り詰めは、先頭の triple が消えたジャンプを忘れ、残りを消した件数だけ前にずらす | `ingest_step` の `ensures d == ingest_decision(..)`、`ingest_triple`・`drain_oldest`・`rebase_jumps` の `ensures`、`lemma_ingest_keeps_epoch`、`lemma_drain_keeps_epoch`。列を書き換える 2 つの入口の契約は `ingest_triple_contract`・`drain_oldest_contract` が全入力で言い直す（4 節）。空の epoch が形を満たすことは `example_epoch_invariants` | 任意長、全 `i64` × `u64` |
+| C-2 | 全域と添字の安全。途中の計算は溢れず、範囲外の添字を読まない。monotonic の写像はどの列でも（順序が崩れた列でも）止まらない。logcat の写像は `jumps_ok` の下で止まらない。順序どおりの epoch では、二分探索の切れ目は 1 つに決まり、結果は時刻の関数になる | 公開実行関数は `map_logcat_wall` 以外に `requires` がない。`lemma_kernel_accepts_all_inputs`（`&mut` を取る 2 つの入口は、前提なしで呼ぶ `ingest_triple_contract`・`drain_oldest_contract`）、`lemma_cut_unique`、`lemma_monotonic_unique`。和と差は `i128` で取り、Verus の算術オーバーフロー検査と添字検査を通る | 任意長、全入力 |
 | C-3 | `Bounded` は常に `min ≤ max` | `lemma_map_monotonic_result`、`lemma_map_logcat_result`（`Bounded` を返す 6 か所すべて） | 任意長、全入力 |
 | C-4 | 対の内側の `Anchored`。時刻 `m` を囲む対 `(i, i + 1)` があり、`sleep_offset` の増分がしきい値以下なら、中心は `m + sleep_offset(i)`、誤差幅は対の両端のオフセット差の絶対値。区間 `[中心 − 幅, 中心 + 幅]` は、対のどちらのオフセットで写像した値も含む（オフセットが増えた場合も減った場合も）。増分がしきい値超なら `Bounded [m + sleep_offset(i), m + sleep_offset(i + 1)]`（`DeviceSleepSpanned`） | `lemma_map_monotonic_result` の `Anchored`・`DeviceSleepSpanned` の節、`lemma_bracket_placement` | 任意長、全入力 |
 | C-5 | 順序（発見 F1、3 節）。同じ epoch で `m1 ≤ m2` がどちらも `Anchored`（中心 `b1`・`b2`、`m1` の誤差幅 `hw1`）なら、常に `b1 − hw1 ≤ b2`。`m1` を囲む対で `sleep_offset` が減っていなければ `b1 ≤ b2`。同じ対に入る 2 点は `b2 − b1 = m2 − m1` で、誤差幅も等しい | `lemma_monotonic_order`、`lemma_monotonic_order_exact`、`lemma_monotonic_same_bracket` | 任意長（`epoch_ok` の下） |
 | C-6 | 対の外側。最も近い triple までの monotonic 距離がアンカー寿命**超**なら `Unanchored`（`ClockSyncStale`）。寿命以内で最後の triple 以降なら `Bounded [m + sleep_offset(最後), i64::MAX]`。先頭より前なら、先頭のオフセットが 0 以上のときだけ `Bounded [m, m + sleep_offset(先頭)]`。点には決して外挿しない | `lemma_map_monotonic_result` の `UnbracketedMonotonicExtrapolation`・`ClockSyncStale` の節 | 任意長、全入力 |
 | C-7 | triple が 1 個なら、`Anchored` になるのは標本時刻ちょうどだけで、中心はその boottime、誤差幅は 0。triple が 0 個なら `Unanchored`（`NoClockAnchor`） | `lemma_map_monotonic_result` の先頭 2 行と `Anchored` の節 | 全入力 |
-| C-8 | 因果の上限。読み取り時刻 `r` があるとき、`Anchored` の中心は `r + 壁時計ジャンプしきい値` 以下、`Bounded` の上端はちょうど `r`。ジャンプの最中（閉区間 `[boottime(j), boottime(j + 1)]`）に読んだ行は必ず `Bounded [i64::MIN, r]`（`DeviceWallJumpSpanned`）で、下端を作らない | `lemma_map_logcat_result` | 任意長、全入力（`jumps_ok` の下） |
+| C-8 | 因果の上限。読み取り時刻 `r` があるとき、`Anchored` の中心は `r + 壁時計ジャンプしきい値` 以下、`Bounded` の上端はちょうど `r`。ジャンプの最中（閉区間 `[boottime(j), boottime(j + 1)]`）に読んだ行は必ず `Bounded [i64::MIN, r]`（`DeviceWallJumpSpanned`）で、下端を作らない | `lemma_map_logcat_result` | 任意長、全入力（定理は `jumps_ok` を仮定しない。`map_logcat_wall` を呼ぶ前提が `jumps_ok`） |
 | C-9 | ジャンプのない epoch で、壁時刻を囲む最初の対による `Anchored`。対の両端の `wall_offset` で写像した 2 つの boottime を `boot_min ≤ boot_max` とすると、中心は `boot_min + floor(幅 / 2)`、誤差幅は `ceil(幅 / 2)`。`中心 + 誤差幅 = boot_max`、`boot_min − 1 ≤ 中心 − 誤差幅 ≤ boot_min` なので、区間は `[boot_min, boot_max]` を含む。誤差幅は飽和しない。囲む対がなければ壁時刻が最も近い triple（同距離なら最初）で写像し、誤差幅は区間内の隣とのオフセット差の大きい方 | `lemma_bracket_fix`、`lemma_logcat_stable_bracket`、`lemma_logcat_stable_nearest`、`lemma_first_wall_bracket`、`lemma_nearest_wall_index` | 任意長、全入力 |
-| C-10 | 候補の絞り込み。ジャンプがある epoch では、区間ごとの推定のうち「その区間の `[先頭の boottime − 寿命, 末尾の boottime + 寿命]` に入り、読み取りの上限を守る」ものだけが候補になる。`Anchored` は候補がちょうど 1 区間のときだけで、読み取りがそのジャンプの始まり以降なのに候補がジャンプより前にある場合（jump をまたぐ）は `Anchored` にしない。読み取りなしの `Bounded` は 2 つ以上の候補の包（最小と最大）で、全区間の候補を含む | `lemma_logcat_anchor_single_segment`、`lemma_logcat_ambiguous_bound`、`lemma_map_logcat_result` | 任意長、全入力（`jumps_ok` の下） |
+| C-10 | 候補の絞り込み。ジャンプがある epoch では、区間ごとの推定のうち「その区間の `[先頭の boottime − 寿命, 末尾の boottime + 寿命]` に入り、読み取りの上限を守る」ものだけが候補になる。`Anchored` は候補がちょうど 1 区間のときだけで、読み取りがそのジャンプの始まり以降なのに候補がジャンプより前にある場合（jump をまたぐ）は `Anchored` にしない。読み取りなしの `Bounded` は 2 つ以上の候補の包（最小と最大）で、全区間の候補を含む | `lemma_logcat_anchor_single_segment`、`lemma_logcat_ambiguous_bound`、`lemma_map_logcat_result` | 任意長、全入力（同上） |
 
-実行関数の事後条件は仕様関数との一致です（`map_logcat_wall` は `r == logcat_placement(..)`、`map_monotonic` は `monotonic_placement(..)`）。上の表の定理は、仕様関数を使わずに書き直した呼び出し側向けの言明で、仕様が弱ければ 5 節のミュータントが生き残ります。具体値での確認は `example_ingest`、`example_drain`、`example_monotonic_mapping`、`example_f1_offset_jitter`、`example_logcat_stable`、`example_logcat_jump_forward`、`example_logcat_jump_rollback` にあります。
+実行関数の事後条件は仕様関数との一致です（`map_logcat_wall` は `r == logcat_placement(..)`、`map_monotonic` は `monotonic_placement(..)`）。上の表の定理は、仕様関数を使わずに書き直した呼び出し側向けの言明で、仕様が弱ければ 5 節のミュータントが生き残ります。定理が使う 2 つの語（`mono_brackets`: epoch 内の対が時刻を囲む、`between`: 両端を含み、端の順序を問わない）の意味は `example_f1_offset_jitter` が具体値で固定します。具体値での確認は `example_ingest`、`example_drain`、`example_monotonic_mapping`、`example_f1_offset_jitter`、`example_logcat_stable`、`example_logcat_jump_forward`、`example_logcat_jump_rollback` にあります。
 
 ## 3. エッジケースの判断 / Edge-case decisions
 
@@ -96,7 +96,7 @@
 `requires` を持つ公開実行関数は `map_logcat_wall` だけで、前提は `jumps_ok`（ジャンプ添字が狭義単調増加で `j + 1 < 件数`）です。区間を切り出す添字の安全に使います。呼び出し側がこれを満たす根拠は次の 3 点です。
 
 1. `BootEpochState::new` は空の列で始めます。空の epoch は `epoch_ok`・`jumps_ok` を満たします（`example_epoch_invariants`）。
-2. 列を書き換えるのは `clock::ingest_triple` と `clock::drain_oldest` だけです。どちらも `requires` がなく、形を満たす epoch を受け取れば形を満たす epoch を返します（C-1）。
+2. 列を書き換えるのは `clock::ingest_triple` と `clock::drain_oldest` だけです。どちらも `requires` がなく、形を満たす epoch を受け取れば形を満たす epoch を返します（C-1）。Verus の定理は `&mut` を取る関数の契約（`.requires`・`.ensures`）を名指しできません。そこで `ingest_triple_contract`・`drain_oldest_contract` が、任意の入力でこの 2 つを呼び、呼び出し側が得る事実を仕様関数なしで言い直します（受け入れの条件、しきい値、追加される triple、記録される添字、残る triple、ずらした添字、形の保存）。この 2 つは契約を固定するための関数で、本番は呼びません。契約を弱める・前提を足す変更は、この 2 つの証明が落として検出します。
 3. `time.rs` が列を直接書き換えないことは、`check-architecture.py` の RS-7 が見張ります（`.triples`・`.wall_jump_indices` への変更メソッド呼び出しと代入を禁止）。RS-7 は正規表現の見張りで、証明ではありません。可変参照を別名に束縛して書き換える形は検出しません。
 
 C-5 と C-10 の「意味」も同じ根拠に依存します（`epoch_ok` が崩れた列では、順序の定理は前提を満たしません）。
@@ -105,7 +105,7 @@ C-5 と C-10 の「意味」も同じ根拠に依存します（`epoch_ok` が�
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 
-115 体すべてが検証エラーで落ちます（`pdd-check.py --verify --mutations`）。資源上限（rlimit）だけで落ちるものはありません。`e` は実装の一か所を壊すもの（58 体、witness はその実行関数）、`s` は仕様関数を緩めるもの（44 体、witness は呼び出し側向けの定理か具体例）、`p` は定理の結論を強める・前提を外すもの（13 体、witness はその定理）です。
+133 体すべてが検証エラーで落ちます（`pdd-check.py --verify --mutations`）。資源上限（rlimit）だけで落ちるものはありません。`e` は実装の一か所を壊すもの（58 体、witness はその実行関数）、`s` は仕様関数・定理の語・入口の契約を緩めるもの（57 体、witness は呼び出し側向けの定理・具体例・契約の言い直し）、`p` は定理の結論を強める・前提を外す・入口に前提を足すもの（18 体、witness はその定理か契約の言い直し）です。
 
 | ミュータント ID | 壊す箇所 | 落ちる不変条件（落ちる場所） |
 | --- | --- | --- |
@@ -133,6 +133,18 @@ C-5 と C-10 の「意味」も同じ根拠に依存します（`epoch_ok` が�
 | `clock-p06`〜`p08` | 誤差幅の半分で覆える、対の推定はちょうど対称、`Anchored` は読み取りより後ろに出ない、と主張する | C-4・C-9・C-8 |
 | `clock-p09`・`p10` | 取り込み前の順序を仮定しない、切り詰め後も元の添字のままで形を満たすと主張する | C-1 |
 | `clock-p11`〜`p13` | triple 1 個で任意の時刻を断定、読み取りなしの `Bounded` の条件を反転、`Bounded` の上端が読み取りより後ろ | C-7・C-10・C-8 |
+| `clock-s45`〜`s48` | 定理の語 `between`（両方の順を同時に要求、端を除く）・`mono_brackets`（epoch の外の添字、対の終わりを見ない） | C-4・C-5（`example_f1_offset_jitter`） |
+| `clock-s49`〜`s53` | `ingest_triple` の契約から節を 1 つずつ外す（判定、追加される triple、ジャンプの記録、形の保存）、短い履歴に限る | C-1・C-2（`ingest_triple_contract`） |
+| `clock-s54`〜`s57` | `drain_oldest` の契約から節を 1 つずつ外す（残る triple、ずらした添字、形の保存）、件数が保持数より少ない場合に限る | C-1・C-2（`drain_oldest_contract`） |
+| `clock-p14`・`p15` | `ingest_triple`・`drain_oldest` に前提を足す | C-2（`ingest_triple_contract`、`drain_oldest_contract`） |
+| `clock-p16`〜`p18` | 契約の言い直しの過大主張: boottime の逆行を受け入れる、巻き戻りは jump でない、捨てた triple から始まる jump も残る | C-1 |
+
+手書きのミュータントとは別に、機械的な 2 種類の掃引を確認に使いました（コミットしていません）。(1) 仕様関数と実行コードの比較・加減・論理演算子・定数を 1 か所ずつ入れ替える（`clock` 608 か所、`stride` 30 か所）。(2) 仕様関数の連言、全関数の `requires`、実行関数の `ensures` を 1 節ずつ外す。生き残りは次の等価な書き換えだけです。
+
+- **同値の比較**。最小・最大・絶対値・飽和の境界（`a <= b` と `a < b` で同じ値を返す）。`magnitude`・`saturated`・`bracket_fix`・`nearest_fix`・`lowest_until`・`highest`・`nearest_mono_distance` と、対応する実行関数。
+- **`max(cut, 1)` の書き方**。`monotonic_at`・`map_monotonic`・`bracket_index` の `cut < 1`。
+- **反射的な範囲**。`epoch_ok` の `i <= j`（`i == j` は自明）、`drained_triples`・`drain_oldest` の `count < len`（`count == len` で `skip` は空の列）。
+- **到達しない入力**。`segment_fix` の `lo > hi`、`segment_start` の負の区間番号、`fix_in_segment` の `lo > hi`（前提 `lo <= hi`）。
 
 ## 6. レビューチェックリスト
 

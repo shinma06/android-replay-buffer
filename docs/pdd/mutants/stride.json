@@ -117,8 +117,8 @@
     {
       "id": "stride-p03-step-without-room",
       "file": "stride.rs",
-      "find": "    requires\n        2 <= cap <= last,\n        0 <= i,\n    ensures",
-      "replace": "    requires\n        2 <= cap,\n        0 <= i,\n    ensures",
+      "find": "    requires\n        2 <= cap <= last,\n    ensures\n        stride_at(i, last, cap) < stride_at(i + 1, last, cap),",
+      "replace": "    requires\n        2 <= cap,\n    ensures\n        stride_at(i, last, cap) < stride_at(i + 1, last, cap),",
       "why": "S-2。`last >= cap - 1`（`len > cap`）の前提を外すと、歩幅が 1 未満になり狭義単調は証明できない。",
       "witness": "lemma_stride_step"
     }

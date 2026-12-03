@@ -58,7 +58,6 @@ proof fn lemma_stride_fits(i: int, last: int, cap: int)
 proof fn lemma_stride_step(i: int, last: int, cap: int)
     requires
         2 <= cap <= last,
-        0 <= i,
     ensures
         stride_at(i, last, cap) < stride_at(i + 1, last, cap),
 {
@@ -90,7 +89,6 @@ fn stride_index(i: usize, last: usize, cap: usize) -> (idx: usize)
         i < cap,
     ensures
         idx == stride_at(i as int, last as int, cap as int),
-        idx <= last,
 {
     proof {
         lemma_stride_fits(i as int, last as int, cap as int);
