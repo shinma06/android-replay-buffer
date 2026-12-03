@@ -1188,7 +1188,11 @@
         "device_clock_offset":{"oneOf":[{"$ref":"#/$defs/DeviceClockOffset"},{"type":"null"}]},
         "save":{"type":"object","properties":{"ring_pinned_secs":{"$ref":"#/$defs/UInt"},"ring_unpinned_secs":{"$ref":"#/$defs/UInt"},"ring_pin_pressure":{"type":"boolean","description":"Save pins fill the ring time window; see attention."}},"required":["active_jobs","failed_jobs","oldest_failed_job_id","ring_pinned_chunk_count","ring_pinned_secs","ring_unpinned_secs","ring_pin_pressure"]},
         "crash_autosave":{"type":"object","required":["enabled","in_flight","post_roll_until_utc","last_bundle_id","last_error"]},
-        "attention":{"type":"array","items":{"type":"object","required":["kind"]}}
+        "attention":{"type":"array","items":{
+          "type":"object","required":["kind"],
+          "if":{"properties":{"kind":{"const":"ring_pin_pressure"}}},
+          "then":{"properties":{"ring_pinned_secs":{"$ref":"#/$defs/UInt"},"ring_unpinned_secs":{"$ref":"#/$defs/UInt"},"hint":{"type":"string","minLength":1}},"required":["ring_pinned_secs","ring_unpinned_secs","hint"]}
+        }}
       },
       "required":["daemon","recording_control","capture","config_summary","input_capture","device_clock_offset","save","crash_autosave","attention"]
     },

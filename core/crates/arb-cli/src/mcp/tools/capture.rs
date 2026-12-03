@@ -108,7 +108,7 @@ const FAILED_JOBS_HINT: &str =
     "Recover failed save jobs in Android Studio or with arb-cli jobs (retry, retarget or discard).";
 
 /// Save pins that fill the ring time window evict recent unpinned history at every write.
-const RING_PIN_PRESSURE_HINT: &str = "Save pins fill the ring time window, so recent unpinned history is evicted at once. Let active saves finish; retry or discard failed save jobs in Android Studio or with arb-cli jobs.";
+const RING_PIN_PRESSURE_HINT: &str = "Save pins fill the ring time window, limiting how much new history can be retained. Let active saves finish; retry or discard failed save jobs in Android Studio or with arb-cli jobs.";
 
 /// The `config.get` fields an agent needs to read the human's recording setup. Older daemons
 /// may omit a field; it is published as null.

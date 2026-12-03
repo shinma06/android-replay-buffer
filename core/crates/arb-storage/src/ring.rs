@@ -517,7 +517,7 @@ impl PinJournal {
     }
 }
 
-/// O(1) summary snapshot of Zone-1 live ring usage and retention span.
+/// Summary snapshot of Zone-1 live ring usage and retention span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RingStoreStats {
     /// Total number of tracked chunks in the ring store.
@@ -528,10 +528,18 @@ pub struct RingStoreStats {
     pub total_duration_ns: u64,
     /// Number of tracked chunks currently protected by durable pin journals.
     pub pinned_chunk_count: usize,
+    /// Count of distinct IDs in the pin journal, including any missing from the ring.
+    pub journaled_pin_count: usize,
     /// Aggregate payload bytes held by pinned tracked chunks.
     pub pinned_bytes: u64,
-    /// Aggregate media duration in nanoseconds held by pinned tracked chunks.
+    /// Pinned duration in nanoseconds, saturated to the range of a chunk duration.
     pub pinned_duration_ns: u64,
+    /// Unpinned duration in nanoseconds, saturated after subtracting the pinned ledger.
+    unpinned_duration_ns: u64,
+    /// Whole seconds held by pinned chunks, converted directly from the full-width ledger.
+    pub pinned_secs: u64,
+    /// Whole seconds held by unpinned chunks, converted directly from the full-width ledger.
+    pub unpinned_secs: u64,
     /// Creation timestamp (`PcContinuousMono` ns) of the oldest tracked chunk, if any.
     pub oldest_created_cont_ns: Option<i64>,
     /// Creation timestamp (`PcContinuousMono` ns) of the newest tracked chunk, if any.
@@ -539,11 +547,10 @@ pub struct RingStoreStats {
 }
 
 impl RingStoreStats {
-    /// Media duration held by tracked chunks that no save job pins.
+    /// Aggregate duration of unpinned chunks in nanoseconds, saturated after subtraction.
     #[must_use]
     pub const fn unpinned_duration_ns(&self) -> u64 {
-        self.total_duration_ns
-            .saturating_sub(self.pinned_duration_ns)
+        self.unpinned_duration_ns
     }
 
     /// Whether pins alone fill the ring time budget `max_duration_ns` (INTENT-001 `D`).
@@ -552,7 +559,8 @@ impl RingStoreStats {
     /// while the retained duration exceeds `D`, before each write. With `pinned >= D`, every
     /// earlier unpinned chunk of positive duration is evicted by the next write, so only the
     /// newest unpinned chunk survives. At `pinned == D` the outcome is the same as above it,
-    /// hence `>=`. `D == 0` means no time budget and never reports pressure.
+    /// hence `>=`. Zero-duration unpinned chunks may coexist at equality.
+    /// The warning is disabled when `D == 0`.
     #[must_use]
     pub const fn pin_duration_pressure(&self, max_duration_ns: u64) -> bool {
         self.pinned_chunk_count > 0
@@ -588,10 +596,14 @@ pub struct RingStore<D: DiskSpaceProvider = OsDiskSpaceProvider> {
     span_floor: i64,
     span_ends: BTreeSet<(i64, String)>,
     descriptor_snapshots: AtomicU64,
+    #[cfg(test)]
+    pin_stats_rebuilds: AtomicU64,
     evictable_order: BTreeSet<(i64, String)>,
     totals: Totals,
     pinned_chunks: BTreeSet<String>,
     synced_pin_generation: u64,
+    // Per store: journal IDs are shared, tracked descriptors belong to this ring.
+    pinned_stats: Mutex<Option<(u64, Totals)>>,
     discontinuities: Vec<DiscontinuityEvent>,
     pressure_active: bool,
     budget_checks: u64,
@@ -665,10 +677,13 @@ impl<D: DiskSpaceProvider> RingStore<D> {
             span_ends,
             span_floor: i64::MIN,
             descriptor_snapshots: AtomicU64::new(0),
+            #[cfg(test)]
+            pin_stats_rebuilds: AtomicU64::new(0),
             evictable_order,
             totals,
             pinned_chunks,
             synced_pin_generation,
+            pinned_stats: Mutex::new(None),
             discontinuities: Vec::new(),
             pressure_active: false,
             budget_checks: 0,
@@ -739,34 +754,48 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         ))
     }
 
-    /// Returns ring usage and retention span statistics without cloning descriptors or
-    /// rescanning the pin journal directory. Totals are O(1); the pinned figures are an exact
-    /// sum over the current pin set, so they cost O(pinned chunks), never O(all chunks).
+    /// Returns one snapshot of ring usage and pin ownership. The pinned ledger is reused
+    /// while the journal generation and the tracked descriptors it names stay unchanged.
     ///
     /// # Errors
     ///
     /// Returns [`StorageError`] if pin journal synchronization fails.
     pub fn stats(&self) -> Result<RingStoreStats, StorageError> {
-        let latest = self
-            .pin_journal
-            .sync_if_generation_changed(self.synced_pin_generation)?;
-        let pin_set = latest.as_ref().map_or(&self.pinned_chunks, |(_, ids)| ids);
-        // The kernel ledger summed over pinned descriptors only: its `duration_ns` is the
-        // pinned duration, and its pinned count and bytes equal the live ledger's.
-        let pinned = pin_set
-            .iter()
-            .filter_map(|id| self.chunks.get(id))
-            .fold(Totals::empty(), |t, desc| {
-                ring::ledger_insert(t, desc.budget_meta(true))
-            });
-
+        let mut pins = self.pin_journal.lock_cache()?;
+        self.pin_journal.sync_cache_locked(&mut pins)?;
+        let mut cached = self
+            .pinned_stats
+            .lock()
+            .map_err(|_| StorageError::CorruptData {
+                reason: "ring pin statistics mutex poisoned".into(),
+            })?;
+        let pinned = match *cached {
+            Some((generation, totals)) if generation == pins.generation => totals,
+            _ => {
+                #[cfg(test)]
+                self.pin_stats_rebuilds.fetch_add(1, Ordering::Relaxed);
+                let descriptors = pins
+                    .pinned
+                    .iter()
+                    .filter_map(|id| self.chunks.get(id))
+                    .map(|d| d.budget_meta(true));
+                let totals = ring::ledger_recover(ChunkCursor(descriptors));
+                *cached = Some((pins.generation, totals));
+                totals
+            }
+        };
+        let unpinned_ns = self.totals.duration_ns - pinned.duration_ns;
         Ok(RingStoreStats {
             chunk_count: self.chunks.len(),
             total_bytes: u64::try_from(self.totals.bytes).unwrap_or(u64::MAX),
             total_duration_ns: u64::try_from(self.totals.duration_ns).unwrap_or(u64::MAX),
             pinned_chunk_count: pinned.pinned_count,
+            journaled_pin_count: pins.pinned.len(),
             pinned_bytes: u64::try_from(pinned.pinned_bytes).unwrap_or(u64::MAX),
             pinned_duration_ns: u64::try_from(pinned.duration_ns).unwrap_or(u64::MAX),
+            unpinned_duration_ns: u64::try_from(unpinned_ns).unwrap_or(u64::MAX),
+            pinned_secs: u64::try_from(pinned.duration_ns / 1_000_000_000).unwrap_or(u64::MAX),
+            unpinned_secs: u64::try_from(unpinned_ns / 1_000_000_000).unwrap_or(u64::MAX),
             oldest_created_cont_ns: self.ordered_chunks.first().map(|(ts, _)| *ts),
             newest_created_cont_ns: self.ordered_chunks.last().map(|(ts, _)| *ts),
         })
@@ -1044,6 +1073,9 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         }
         let meta = descriptor.budget_meta(self.pinned_chunks.contains(&descriptor.chunk_id));
         self.totals = ring::ledger_insert(self.totals, meta);
+        if meta.pinned {
+            self.pinned_stats = Mutex::new(None);
+        }
         if ring::evictable(meta) {
             self.evictable_order.insert(order_key);
         }
@@ -1072,6 +1104,9 @@ impl<D: DiskSpaceProvider> RingStore<D> {
         self.ordered_chunks.remove(&order_key);
         self.evictable_order.remove(&order_key);
         self.totals = ring::ledger_remove(self.totals, meta);
+        if meta.pinned {
+            self.pinned_stats = Mutex::new(None);
+        }
     }
 
     fn sync_pin_state(&mut self, cache: &PinJournalCache) {
@@ -1458,6 +1493,55 @@ mod tests {
             .map(|d| d.chunk_id)
             .filter(|id| !pinned.contains(id))
             .collect()
+    }
+
+    #[test]
+    fn unchanged_pin_set_is_not_rescanned_on_status_polls_or_unpinned_writes() {
+        let tmp = TempDir::new().unwrap();
+        let mut ring = pressure_ring(&tmp, 10);
+        write_secs(&mut ring, "p", 0, 1);
+        ring.pin_chunks("save", tmp.path(), vec!["p".into()], "now")
+            .unwrap();
+        assert_eq!(ring.stats().unwrap().pinned_chunk_count, 1);
+        let rebuilds = || {
+            ring.pin_stats_rebuilds
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let first = rebuilds();
+        assert_eq!(ring.stats().unwrap().pinned_chunk_count, 1);
+        assert_eq!(rebuilds(), first, "poll rescanned the same pins");
+        write_secs(&mut ring, "u", 1, 1);
+        assert_eq!(ring.stats().unwrap().pinned_chunk_count, 1);
+        assert_eq!(
+            ring.pin_stats_rebuilds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            first
+        );
+    }
+
+    #[test]
+    fn pin_stats_keep_shared_chunks_once_and_subtract_before_narrowing() {
+        let tmp = TempDir::new().unwrap();
+        let mut ring = pressure_ring(&tmp, 10);
+        ring.write_closed_chunk("shared", RingChunkKind::Video, 0, u64::MAX, &[1])
+            .unwrap();
+        for job in ["a", "b"] {
+            ring.pin_chunks(job, tmp.path(), vec!["shared".into()], "now")
+                .unwrap();
+        }
+        write_secs(&mut ring, "other", 1, 1);
+        drop(ring);
+        let ring = pressure_ring(&tmp, 10);
+        for job in ["a", "b"] {
+            let stats = ring.stats().unwrap();
+            assert_eq!(stats.pinned_chunk_count, 1);
+            assert_eq!(stats.unpinned_duration_ns(), SEC);
+            assert!(stats.pin_duration_pressure(10 * SEC));
+            ring.unpin_job(job).unwrap();
+        }
+        let released = ring.stats().unwrap();
+        assert!(!released.pin_duration_pressure(10 * SEC));
+        assert_eq!(released.unpinned_secs, u64::MAX / SEC + 1);
     }
 
     /// Hunter 1: D = 10 s with two 6 s pinned chunks (12 s) leaves at most the newest 1 s

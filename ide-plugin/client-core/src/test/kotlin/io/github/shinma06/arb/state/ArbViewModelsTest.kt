@@ -163,16 +163,17 @@ class ArbViewModelsTest {
         assertTrue(calmState.banners.none { it.kind == CaptureBannerKind.RING_PIN_PRESSURE })
 
         val pressured = calm.copy(ringPinnedSecs = 12L, ringUnpinnedSecs = 1L, ringPinPressure = true)
-        val banner = CaptureBarReducer.fromStatus(CaptureBarState(), pressured).banners
+        val hotState = CaptureBarReducer.fromStatus(calmState, pressured)
+        val banner = hotState.banners
             .single { it.kind == CaptureBannerKind.RING_PIN_PRESSURE }
         assertTrue(banner.title.contains("ピン留め 12 秒"), banner.title)
-        assertTrue(banner.detail.contains("約 1 秒"), banner.detail)
+        assertTrue(banner.detail.contains("未保護のチャンクは合計 1 秒"), banner.detail)
         assertTrue(banner.detail.contains("再試行または破棄"), banner.detail)
         assertTrue(banner.detail.contains("完了を待って"), banner.detail)
 
         // Pins released: the next status clears the banner.
         val released = CaptureBarReducer.fromStatus(
-            CaptureBarState(),
+            hotState,
             pressured.copy(ringPinnedChunkCount = 0L, ringPinnedSecs = 0L, ringUnpinnedSecs = 13L, ringPinPressure = false),
         )
         assertTrue(released.banners.none { it.kind == CaptureBannerKind.RING_PIN_PRESSURE })

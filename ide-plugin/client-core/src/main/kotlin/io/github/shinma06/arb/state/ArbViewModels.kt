@@ -220,7 +220,7 @@ object CaptureBarReducer {
                         kind = CaptureBannerKind.RING_PIN_PRESSURE,
                         title = "保存のピン留めが録画の保持時間を占有しています（ピン留め ${status.ringPinnedSecs} 秒）",
                         detail = "保存中または保存に失敗したジョブが保護するチャンクが保持時間の上限に達しているため、" +
-                            "新しい録画は直近の約 ${status.ringUnpinnedSecs} 秒しか残りません。" +
+                            "新しい録画を長く保持できません。未保護のチャンクは合計 ${status.ringUnpinnedSecs} 秒です。" +
                             "失敗した保存ジョブを再試行または破棄するか、保存中のジョブの完了を待ってください。",
                     ),
                 )

@@ -349,7 +349,10 @@ impl TrayViewState {
             let _ = write!(line, " · 静止 {} 回", self.static_hold_events);
         }
         if let Some(secs) = self.ring_pin_pressure_secs {
-            let _ = write!(line, " · 保存のピン留めが保持時間を占有（{secs}s）");
+            let _ = write!(
+                line,
+                " · 保存のピン留めが保持時間を占有（{secs}s） · 保存の完了待ち、失敗時は再試行または破棄"
+            );
         }
         for error in &self.section_errors {
             let _ = write!(line, " · {error}");
@@ -1867,6 +1870,10 @@ mod tests {
                 .contains("保存のピン留めが保持時間を占有（12s）"),
             "{}",
             hot.status_line()
+        );
+        assert!(
+            hot.status_line()
+                .contains("保存の完了待ち、失敗時は再試行または破棄")
         );
         for calm in [
             json!({ "buffered_secs": 1, "capture": capture,

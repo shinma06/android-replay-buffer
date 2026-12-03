@@ -116,7 +116,8 @@ satisfies:
 3. 保存時は対象チャンクの pin、ジョブ ID、出力先・保存窓・トリガーなど再構成に必要な情報を永続化する。`pinned` → `draining` → `materializing` と進む。
 4. 同じファイルシステムのステージングに動画・ログ・読み取り専用の `timeline.sqlite` 等を書き、SHA-256 を含む `manifest.json` を確定して原子的に公開する。確定後の内容は WORM（一度書き込んだ内容を変更しない）。編集状態・リース・論理削除は外部の `catalog.sqlite` に保存する。
 5. 正常完了は `completed`。`failed_retryable` は pin を維持し、`save.retry` で再試行、`save.retarget` で出力先を変えて再試行できる。明示破棄は `save.discard`。起動回復は残存 pin とジョブを照合し、所有を確認できた未確定作業領域を回収する。別のディレクトリを名前の類似だけで消してはならない。
-6. pin の合計時間が時間上限 D 以上になると、書き込みのたびにそれ以前の未 pin チャンクがすべて退避され、新しい履歴は最新の 1 チャンクしか残らない。D ちょうどでも同じ結果になるため、閾値は「pin 時間 ≥ D」（D > 0 かつ pin が 1 件以上）とする。退避規則（[INTENT-001](../pdd/INTENT-001-ring-budget-and-eviction.md)）は変えず、観測と警告だけを加える。`system.status` は pin と未 pin の時間を秒単位の切り捨てで `ring_pinned_secs`・`ring_unpinned_secs`（`buffered_secs` と違い D で頭打ちにしない）として返し、この状態を `ring_pin_pressure` で示す。旧デーモンは 3 項目を省略し、クライアントは 0・0・false と読む。IDE のバナー、トレイの状態行、MCP `arb_status` の `attention` の `ring_pin_pressure` が同じ状態を示し、失敗した保存ジョブの再試行・破棄か、保存中ジョブの完了待ちを案内する。
+6. D > 0 で、保存ジョブが保護するチャンクの合計時間が D 以上になると（pin 時間 ≥ D）、新しい正の長さの未 pin チャンクを履歴として蓄積できなくなる。D ちょうどで未 pin の時間が 0 の間は、長さ 0 のチャンクが複数残りうる。退避は [INTENT-001](../pdd/INTENT-001-ring-budget-and-eviction.md) に従う。
+   `system.status` の `ring_pinned_secs`・`ring_unpinned_secs` は、リングに登録済みの全チャンクを pin の有無で分け、それぞれの合計 ns を秒に切り捨てた値。同じ ID を複数ジョブが保護しても一度だけ数える。D を超える場合もそのまま返す。`ring_pin_pressure` の閾値判定は切り捨て前に行う。`buffered_secs` は現在のセッションの最古から最新までの経過時間で、書き込み待ちのイベントも含め、D > 0 なら D で頭打ちになる。3 つの秒数に加算関係はない。旧デーモンが追加 3 項目を省略した場合は 0・0・false と読む。IDE のバナー、トレイの状態行、MCP `arb_status.attention` の `ring_pin_pressure` で失敗ジョブの再試行・破棄か保存中ジョブの完了待ちを案内する。
 
 失敗原因が保存先なら retarget、一時障害なら retry、内部データの破損なら discard を案内する。失敗から既定 900 秒後に管理域へ一度だけ自動救出する。設定 failed_job_rescue_after_secs が 0 なら無効。救出失敗時と破損時は pin を保持し、ユーザーの操作を待つ。元の保存先に既に WORM を発行済みの場合、管理域の救出先には新しいバンドル ID を割り当てる。元の記録、カタログ行、リースを保ったまま救出メモを残せる。
 

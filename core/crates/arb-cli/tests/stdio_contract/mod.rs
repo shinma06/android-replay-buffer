@@ -3556,15 +3556,18 @@ fn ring_pin_pressure_follows_failed_save_pins_on_every_version() {
         cache_dir: root.path().join("c"),
     };
     let faults = Arc::new(FaultInjection::default());
-    let server = DaemonServer::start(
-        DaemonConfig::new(paths.clone())
-            .with_fault_injection(Arc::clone(&faults))
-            .with_ring_policy(RingBudgetPolicy {
-                max_ring_duration_ns: D_NS,
-                ..RingBudgetPolicy::default()
-            }),
-    )
-    .unwrap();
+    let start = || {
+        DaemonServer::start(
+            DaemonConfig::new(paths.clone())
+                .with_fault_injection(Arc::clone(&faults))
+                .with_ring_policy(RingBudgetPolicy {
+                    max_ring_duration_ns: D_NS,
+                    ..RingBudgetPolicy::default()
+                }),
+        )
+        .unwrap()
+    };
+    let mut server = start();
     server
         .ingest_device_source_with_mode(
             &mut FaultScenario::NormalFhd30.build(),
@@ -3610,6 +3613,27 @@ fn ring_pin_pressure_follows_failed_save_pins_on_every_version() {
         assert!(entry[0]["hint"].as_str().unwrap().contains("arb-cli jobs"));
         assert_eq!(hot["save"]["ring_pin_pressure"], true);
         assert_eq!(hot["save"]["ring_pinned_secs"], pinned);
+
+        if version == *ProtocolVersion::ALL.last().unwrap() {
+            drop(c);
+            drop(rpc);
+            server.shutdown();
+            // A failed job survives in the catalog but its pin journal is missing.
+            let journal = paths
+                .data_dir
+                .join("save_jobs")
+                .join(format!("{}.json", job_id.as_str().unwrap()));
+            std::fs::remove_file(journal).unwrap();
+            server = start();
+            rpc = RpcClient::connect_endpoint(&paths.ipc_endpoint()).unwrap();
+            let recovered = rpc.call("system.status", json!({})).unwrap();
+            assert_eq!(recovered["recovery"]["repinned_jobs"], 1);
+            assert_eq!(recovered["ring_pin_pressure"], true);
+            assert_eq!(recovered["ring_pinned_secs"], pinned);
+            c = Client::open(&paths);
+            c.init(version.as_str());
+            c.load_schemas();
+        }
 
         rpc.call("save.discard", json!({"job_id":job_id})).unwrap();
         let calm = c.tool("arb_status", json!({}));

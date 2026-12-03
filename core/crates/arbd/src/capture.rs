@@ -285,17 +285,6 @@ fn decode_ring_chunk(bytes: &[u8]) -> Result<Vec<CaptureEvent>, DaemonError> {
     Ok(events)
 }
 
-/// Pinned-duration view of the Zone-1 ring for `system.status` (observability only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RingPinTelemetry {
-    /// Whole seconds of media held by pinned chunks.
-    pub pinned_secs: u64,
-    /// Whole seconds of media held by unpinned chunks.
-    pub unpinned_secs: u64,
-    /// Pins fill the ring time budget, so new unpinned history cannot accumulate.
-    pub pressure: bool,
-}
-
 /// Notification emitted by [`CapturePipeline::ingest_event`] when a live fatal `am_crash` arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrashAutoSaveNotice {
@@ -1299,24 +1288,6 @@ impl CapturePipeline {
     /// Returns [`DaemonError::Storage`] if pin journals cannot be read.
     pub fn ring_stats(&self) -> Result<(usize, u64, usize), DaemonError> {
         Ok(self.ring.usage_counts()?)
-    }
-
-    /// Returns the pinned and unpinned ring durations in whole seconds and whether pins
-    /// fill the ring time budget, so newly closed unpinned chunks are evicted at once
-    /// ([`arb_storage::ring::RingStoreStats::pin_duration_pressure`]). Seconds use the same floor as
-    /// [`Self::buffered_secs`] but are not capped, so an overrun stays visible.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DaemonError::Storage`] if pin journals cannot be read.
-    pub fn ring_pin_telemetry(&self) -> Result<RingPinTelemetry, DaemonError> {
-        const NS_PER_SEC: u64 = 1_000_000_000;
-        let stats = self.ring.stats()?;
-        Ok(RingPinTelemetry {
-            pinned_secs: stats.pinned_duration_ns / NS_PER_SEC,
-            unpinned_secs: stats.unpinned_duration_ns() / NS_PER_SEC,
-            pressure: stats.pin_duration_pressure(self.ring.policy().max_ring_duration_ns),
-        })
     }
 
     /// Computes the honest elapsed duration currently retained in the Zone-1 ring buffer (in
@@ -7220,6 +7191,12 @@ mod tests {
         pipeline
             .ingest_event(video_event(10_000_000_000, vec![0, 0, 0, 1, 0x65]))
             .expect("ingest start");
+        assert_eq!(
+            pipeline.ring.stats().unwrap().chunk_count,
+            0,
+            "active batch is still open"
+        );
+        assert_eq!(pipeline.ring.stats().unwrap().unpinned_duration_ns(), 0);
         pipeline.flush_pending_chunk().expect("flush start");
         pipeline
             .ingest_event(video_event(22_000_000_000, vec![0, 0, 0, 1, 0x41]))

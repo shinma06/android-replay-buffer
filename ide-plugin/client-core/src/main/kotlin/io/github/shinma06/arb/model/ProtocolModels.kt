@@ -2,9 +2,8 @@
  * Kotlin mirrors of the `arbd` JSON-RPC wire DTOs (SPEC-03).
  *
  * Wire-mirrored request/response fields are intentionally kept in step with the `arbd`
- * SPEC-03 contracts even when the IDE UI does not surface them yet, so Gson round-trips
- * stay lossless and a later UI can read them without a protocol change. Only pure Kotlin
- * helpers with no wire counterpart and no caller are removed as dead code.
+ * SPEC-03 contracts even when the IDE UI does not surface them yet. Gson uses these
+ * declared properties when reading or writing the corresponding messages.
  */
 package io.github.shinma06.arb.model
 
