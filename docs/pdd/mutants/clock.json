@@ -1,0 +1,1166 @@
+{
+  "schema": 1,
+  "kernel": "clock",
+  "mutants": [
+    {
+      "id": "clock-e01-ingest-accepts-backward-monotonic",
+      "file": "clock.rs",
+      "find": "    if t.monotonic_ns < p.monotonic_ns || t.boottime_ns < p.boottime_ns {\n        return IngestDecision { accept: false, ..quiet };",
+      "replace": "    if t.boottime_ns < p.boottime_ns {\n        return IngestDecision { accept: false, ..quiet };",
+      "why": "C-1。monotonic が逆行した triple を受け入れる。`ingest_decision` との一致で落ちる。",
+      "witness": "ingest_step"
+    },
+    {
+      "id": "clock-e02-ingest-accepts-backward-boottime",
+      "file": "clock.rs",
+      "find": "    if t.monotonic_ns < p.monotonic_ns || t.boottime_ns < p.boottime_ns {\n        return IngestDecision { accept: false, ..quiet };",
+      "replace": "    if t.monotonic_ns < p.monotonic_ns {\n        return IngestDecision { accept: false, ..quiet };",
+      "why": "C-1。boottime が逆行した triple を受け入れる。`ingest_decision` との一致で落ちる。",
+      "witness": "ingest_step"
+    },
+    {
+      "id": "clock-e03-ingest-sleep-threshold-inclusive",
+      "file": "clock.rs",
+      "find": "        sleep: sleep_delta > i128::from(cfg.sleep_threshold_ns),",
+      "replace": "        sleep: sleep_delta >= i128::from(cfg.sleep_threshold_ns),",
+      "why": "C-1。しきい値ちょうどの増分を sleep と報告する。しきい値は排他的。",
+      "witness": "ingest_step"
+    },
+    {
+      "id": "clock-e04-ingest-sleep-delta-reversed",
+      "file": "clock.rs",
+      "find": "    let sleep_delta = sleep_offset_of(t) - sleep_offset_of(p);\n    IngestDecision {",
+      "replace": "    let sleep_delta = sleep_offset_of(p) - sleep_offset_of(t);\n    IngestDecision {",
+      "why": "C-1。sleep の差分の向きを逆にする。オフセットが減ったときに sleep と報告してしまう。",
+      "witness": "ingest_step"
+    },
+    {
+      "id": "clock-e05-wall-jump-ignores-rollback",
+      "file": "clock.rs",
+      "find": "    magnitude_of(wall_offset_of(after) - wall_offset_of(before)) > i128::from(threshold_ns)",
+      "replace": "    wall_offset_of(after) - wall_offset_of(before) > i128::from(threshold_ns)",
+      "why": "C-1。壁時計の巻き戻りを jump として検出しない。絶対値で比べる仕様と一致しない。",
+      "witness": "wall_jump_between"
+    },
+    {
+      "id": "clock-e06-wall-jump-threshold-inclusive",
+      "file": "clock.rs",
+      "find": "    magnitude_of(wall_offset_of(after) - wall_offset_of(before)) > i128::from(threshold_ns)",
+      "replace": "    magnitude_of(wall_offset_of(after) - wall_offset_of(before)) >= i128::from(threshold_ns)",
+      "why": "C-1。しきい値ちょうどの変化を jump と報告する。しきい値は排他的。",
+      "witness": "wall_jump_between"
+    },
+    {
+      "id": "clock-e07-ingest-jump-index-off-by-one",
+      "file": "clock.rs",
+      "find": "        wall_jump_indices.push(n - 1);",
+      "replace": "        wall_jump_indices.push(n);",
+      "why": "C-1。jump の添字を後ろの triple にずらす。`idx + 1 < len` が崩れ、logcat の区間分けが範囲外を読む。",
+      "witness": "ingest_triple"
+    },
+    {
+      "id": "clock-e08-ingest-stores-rejected-triple",
+      "file": "clock.rs",
+      "find": "    if !d.accept {\n        return d;\n    }\n    if d.wall_jump {",
+      "replace": "    if d.wall_jump {",
+      "why": "C-1。逆行した triple も保存する。`epoch_ok` が保てない。",
+      "witness": "ingest_triple"
+    },
+    {
+      "id": "clock-e09-ingest-forgets-jump",
+      "file": "clock.rs",
+      "find": "    if d.wall_jump {\n        wall_jump_indices.push(n - 1);\n    }\n    triples.push(t);",
+      "replace": "    triples.push(t);",
+      "why": "C-1。壁時計の jump を記録しない。jump をまたぐ logcat が安定区間として写像される。",
+      "witness": "ingest_triple"
+    },
+    {
+      "id": "clock-e10-rebase-drops-boundary-jump",
+      "file": "clock.rs",
+      "find": "        if idx >= drained {\n            out.push(idx - drained);",
+      "replace": "        if idx > drained {\n            out.push(idx - drained);",
+      "why": "C-1。捨てた直後の triple から始まる jump（新しい添字 0）を忘れる。",
+      "witness": "rebase_jumps"
+    },
+    {
+      "id": "clock-e11-rebase-keeps-old-index",
+      "file": "clock.rs",
+      "find": "            out.push(idx - drained);",
+      "replace": "            out.push(idx);",
+      "why": "C-1。履歴を捨てたあとも古い添字を残す。別の triple の対を jump と見なす。",
+      "witness": "rebase_jumps"
+    },
+    {
+      "id": "clock-e12-drain-past-end-keeps-all",
+      "file": "clock.rs",
+      "find": "    let start = if count < n {\n        count\n    } else {\n        n\n    };",
+      "replace": "    let start = if count < n {\n        count\n    } else {\n        0\n    };",
+      "why": "C-1。保持数以上を捨てる要求で何も捨てない。`drained_triples` との一致で落ちる。",
+      "witness": "drain_oldest"
+    },
+    {
+      "id": "clock-e13-search-nonstrict-comparison",
+      "file": "clock.rs",
+      "find": "        let before = triples[mid].monotonic_ns < monotonic_ns;",
+      "replace": "        let before = triples[mid].monotonic_ns <= monotonic_ns;",
+      "why": "C-2/C-4。二分探索の比較を `<=` にする。triple と同じ時刻で 1 つ後ろの対を選ぶ。`mono_cut` で落ちる。",
+      "witness": "lower_bound_monotonic"
+    },
+    {
+      "id": "clock-e14-search-skips-final-probe",
+      "file": "clock.rs",
+      "find": "    if triples[base].monotonic_ns < monotonic_ns {\n        base + 1\n    } else {\n        base\n    }",
+      "replace": "    if triples[base].monotonic_ns < monotonic_ns {\n        base\n    } else {\n        base\n    }",
+      "why": "C-2。最後の比較結果を捨てる。切れ目が 1 つ手前になり、`mono_cut` で落ちる。",
+      "witness": "lower_bound_monotonic"
+    },
+    {
+      "id": "clock-e15-bracket-excludes-first-triple",
+      "file": "clock.rs",
+      "find": "        if before.monotonic_ns <= monotonic_ns && monotonic_ns <= after.monotonic_ns {",
+      "replace": "        if before.monotonic_ns < monotonic_ns && monotonic_ns <= after.monotonic_ns {",
+      "why": "C-4。対の先頭と同じ時刻を対の外として扱う。エポック先頭の標本が Bounded に落ちる。",
+      "witness": "map_monotonic"
+    },
+    {
+      "id": "clock-e16-bracket-sleep-threshold-inclusive",
+      "file": "clock.rs",
+      "find": "    if sleep_delta > i128::from(cfg.sleep_threshold_ns) {",
+      "replace": "    if sleep_delta >= i128::from(cfg.sleep_threshold_ns) {",
+      "why": "C-4。しきい値ちょうどの増分を sleep またぎとして Bounded にする。",
+      "witness": "place_in_bracket"
+    },
+    {
+      "id": "clock-e17-bracket-anchors-on-later-offset",
+      "file": "clock.rs",
+      "find": "    let mapped = i128::from(monotonic_ns) + offset;\n    if sleep_delta",
+      "replace": "    let mapped = i128::from(monotonic_ns) + offset + sleep_delta;\n    if sleep_delta",
+      "why": "C-4。対の後ろ側のオフセットで写像する。Anchored の中心がずれる。",
+      "witness": "place_in_bracket"
+    },
+    {
+      "id": "clock-e18-bracket-half-width-zero",
+      "file": "clock.rs",
+      "find": "            half_width_ns: saturate(magnitude_of(sleep_delta)),",
+      "replace": "            half_width_ns: 0,",
+      "why": "C-4。対の内側を幅 0 で断定する。オフセットの揺れを誤差に含めない旧来の過信。",
+      "witness": "place_in_bracket"
+    },
+    {
+      "id": "clock-e19-bracket-half-width-halved",
+      "file": "clock.rs",
+      "find": "            half_width_ns: saturate(magnitude_of(sleep_delta)),",
+      "replace": "            half_width_ns: saturate(magnitude_of(sleep_delta) / 2),",
+      "why": "C-4。誤差幅を半分にする。対の反対側のオフセットで写像した値を覆えない。",
+      "witness": "place_in_bracket"
+    },
+    {
+      "id": "clock-e20-sleep-bound-collapses",
+      "file": "clock.rs",
+      "find": "            max_boottime_ns: narrow(mapped + sleep_delta),",
+      "replace": "            max_boottime_ns: narrow(mapped),",
+      "why": "C-3/C-4。sleep をまたぐ区間の上端を下端と同じにする。sleep 後に起きた出来事を含まない。",
+      "witness": "place_in_bracket"
+    },
+    {
+      "id": "clock-e21-single-triple-anchors-any-time",
+      "file": "clock.rs",
+      "find": "    if n == 1 && triples[0].monotonic_ns == monotonic_ns {",
+      "replace": "    if n == 1 {",
+      "why": "C-7。triple が 1 つなら時刻を問わず幅 0 で断定する。標本時刻以外は外挿になる。",
+      "witness": "map_monotonic"
+    },
+    {
+      "id": "clock-e22-stale-threshold-inclusive",
+      "file": "clock.rs",
+      "find": "    if nearest_monotonic_distance(triples, monotonic_ns) > i128::from(cfg.max_anchor_age_ns) {",
+      "replace": "    if nearest_monotonic_distance(triples, monotonic_ns) >= i128::from(cfg.max_anchor_age_ns) {",
+      "why": "C-6。アンカー寿命ちょうどの距離を stale にする。寿命は包含的。",
+      "witness": "map_monotonic"
+    },
+    {
+      "id": "clock-e23-nearest-distance-takes-last",
+      "file": "clock.rs",
+      "find": "        if distance < best {\n            best = distance;\n        }\n        i += 1;",
+      "replace": "        best = distance;\n        i += 1;",
+      "why": "C-6。最小距離ではなく最後の triple との距離を返す。近い triple があるのに stale になる。",
+      "witness": "nearest_monotonic_distance"
+    },
+    {
+      "id": "clock-e24-after-last-invents-upper-bound",
+      "file": "clock.rs",
+      "find": "            Ok(min_boottime_ns) => Placement::Bounded {\n                min_boottime_ns,\n                max_boottime_ns: i64::MAX,",
+      "replace": "            Ok(min_boottime_ns) => Placement::Bounded {\n                min_boottime_ns,\n                max_boottime_ns: min_boottime_ns,",
+      "why": "C-6。最後の triple より後で上端を作る。未観測の sleep がないと決めつける。",
+      "witness": "bound_unbracketed"
+    },
+    {
+      "id": "clock-e25-before-first-ignores-negative-offset",
+      "file": "clock.rs",
+      "find": "        Ok(max_boottime_ns) if monotonic_ns <= max_boottime_ns => Placement::Bounded {",
+      "replace": "        Ok(max_boottime_ns) => Placement::Bounded {",
+      "why": "C-3/C-6。先頭のオフセットが負でも Bounded を返す。`min > max` の区間ができる。",
+      "witness": "bound_unbracketed"
+    },
+    {
+      "id": "clock-e26-after-last-boundary-exclusive",
+      "file": "clock.rs",
+      "find": "    if monotonic_ns >= last.monotonic_ns {",
+      "replace": "    if monotonic_ns > last.monotonic_ns {",
+      "why": "C-6。最後の triple と同じ時刻を「先頭より前」の枝に送る。上端が先頭のオフセットになる。",
+      "witness": "bound_unbracketed"
+    },
+    {
+      "id": "clock-e27-wall-bracket-forward-only",
+      "file": "clock.rs",
+      "find": "    (before.realtime_ns <= header_wall_ns && header_wall_ns <= after.realtime_ns) || (after.realtime_ns\n        <= header_wall_ns && header_wall_ns <= before.realtime_ns)",
+      "replace": "    (before.realtime_ns <= header_wall_ns && header_wall_ns <= after.realtime_ns)",
+      "why": "C-9。壁時計が進む向きの対だけを囲みとして扱う。しきい値未満の巻き戻りの対を見落とす。",
+      "witness": "brackets_wall"
+    },
+    {
+      "id": "clock-e28-wall-midpoint-rounds-up",
+      "file": "clock.rs",
+      "find": "    let mid = boot_min + span / 2;\n    match i64::try_from(mid) {",
+      "replace": "    let mid = boot_min + (span + 1) / 2;\n    match i64::try_from(mid) {",
+      "why": "C-9。中点を切り上げる。幅が奇数のとき中心が 1 ns ずれ、上端を越える。",
+      "witness": "fix_in_bracket"
+    },
+    {
+      "id": "clock-e29-wall-half-width-rounds-down",
+      "file": "clock.rs",
+      "find": "                    half_width_ns: saturate((span + 1) / 2),",
+      "replace": "                    half_width_ns: saturate(span / 2),",
+      "why": "C-9。誤差幅を切り捨てる。幅が奇数のとき上端の候補を覆えない。",
+      "witness": "fix_in_bracket"
+    },
+    {
+      "id": "clock-e30-wall-distance-takes-farther",
+      "file": "clock.rs",
+      "find": "                    distance_ns: if to_before <= to_after {\n                        to_before\n                    } else {\n                        to_after\n                    },",
+      "replace": "                    distance_ns: if to_before <= to_after {\n                        to_after\n                    } else {\n                        to_before\n                    },",
+      "why": "C-9。遠い側の triple との距離を返す。新しい対の内側が stale になる。",
+      "witness": "fix_in_bracket"
+    },
+    {
+      "id": "clock-e31-wall-offsets-swapped",
+      "file": "clock.rs",
+      "find": "    let from_before = header - wall_offset_of(before);\n    let from_after = header - wall_offset_of(after);",
+      "replace": "    let from_before = header + wall_offset_of(before);\n    let from_after = header + wall_offset_of(after);",
+      "why": "C-9。壁時計オフセットを足す。boottime ではなく `2 × realtime − boottime` を返す。",
+      "witness": "fix_in_bracket"
+    },
+    {
+      "id": "clock-e32-nearest-takes-last-on-tie",
+      "file": "clock.rs",
+      "find": "        if distance < best {\n            k = i;",
+      "replace": "        if distance <= best {\n            k = i;",
+      "why": "C-9。壁時刻の距離が同じなら後ろの triple を選ぶ。本番の `min_by_key`（最初の最小）と変わる。",
+      "witness": "fix_at_nearest"
+    },
+    {
+      "id": "clock-e33-nearest-ignores-previous-drift",
+      "file": "clock.rs",
+      "find": "    if k > lo {\n        drift = magnitude_of(wall_offset_of(triples[k - 1]) - offset);\n    }\n",
+      "replace": "",
+      "why": "C-9。直前の triple とのオフセット差を誤差幅に入れない。",
+      "witness": "fix_at_nearest"
+    },
+    {
+      "id": "clock-e34-nearest-drift-crosses-segment",
+      "file": "clock.rs",
+      "find": "    if k + 1 < hi {\n        let next = magnitude_of(wall_offset_of(triples[k + 1]) - offset);",
+      "replace": "    if k + 1 < triples.len() {\n        let next = magnitude_of(wall_offset_of(triples[k + 1]) - offset);",
+      "why": "C-9/C-10。区間の外の隣（jump の向こう側）との差を誤差幅に入れる。jump の大きさが幅になる。",
+      "witness": "fix_at_nearest"
+    },
+    {
+      "id": "clock-e35-nearest-uses-first-triple",
+      "file": "clock.rs",
+      "find": "    let nearest = triples[k];\n    let offset = wall_offset_of(nearest);",
+      "replace": "    let nearest = triples[lo];\n    let offset = wall_offset_of(nearest);",
+      "why": "C-9。最寄りではなく区間の先頭の triple で写像する。エポック全体の累積ずれを拾う旧不具合。",
+      "witness": "fix_at_nearest"
+    },
+    {
+      "id": "clock-e36-segment-skips-last-pair",
+      "file": "clock.rs",
+      "find": "    while i + 1 < hi\n",
+      "replace": "    while i + 2 < hi\n",
+      "why": "C-9。区間の最後の対を囲みの候補から外す。",
+      "witness": "fix_in_segment"
+    },
+    {
+      "id": "clock-e37-ceiling-ignores-tolerance",
+      "file": "clock.rs",
+      "find": "        Some(read_bt) => i128::from(boottime_ns) <= i128::from(read_bt) + i128::from(\n            cfg.wall_jump_threshold_ns,\n        ),",
+      "replace": "        Some(read_bt) => i128::from(boottime_ns) <= i128::from(read_bt),",
+      "why": "C-8。読み取り時刻の許容幅を無視する。時計の粒度だけ後ろに出た正しい行を捨てる。",
+      "witness": "respects_read_ceiling"
+    },
+    {
+      "id": "clock-e38-stable-stale-threshold-inclusive",
+      "file": "clock.rs",
+      "find": "    if fix.distance_ns > i128::from(cfg.max_anchor_age_ns) {",
+      "replace": "    if fix.distance_ns >= i128::from(cfg.max_anchor_age_ns) {",
+      "why": "C-8。アンカー寿命ちょうどの距離を stale にする。",
+      "witness": "place_in_stable_epoch"
+    },
+    {
+      "id": "clock-e39-stable-stale-invents-lower-bound",
+      "file": "clock.rs",
+      "find": "            Some(read_bt) => Placement::Bounded {\n                min_boottime_ns: i64::MIN,\n                max_boottime_ns: read_bt,\n                reason: Reason::ClockSyncStale,",
+      "replace": "            Some(read_bt) => Placement::Bounded {\n                min_boottime_ns: read_bt,\n                max_boottime_ns: read_bt,\n                reason: Reason::ClockSyncStale,",
+      "why": "C-8。stale な行の下端を読み取り時刻にする。遅れて届いた行は読み取りより前に書かれている。",
+      "witness": "place_in_stable_epoch"
+    },
+    {
+      "id": "clock-e40-stable-ignores-read-ceiling",
+      "file": "clock.rs",
+      "find": "        Some(read_bt) if !respects_read_ceiling(fix.boottime_ns, read_boottime_ns, cfg) => Placement::Bounded {",
+      "replace": "        Some(read_bt) if false => Placement::Bounded {",
+      "why": "C-8。読み取り時刻より後ろに写像された行をそのまま Anchored にする。因果の上限を破る。",
+      "witness": "place_in_stable_epoch"
+    },
+    {
+      "id": "clock-e41-read-in-jump-open-interval",
+      "file": "clock.rs",
+      "find": "        if jump_start <= read_bt && read_bt <= jump_end {",
+      "replace": "        if jump_start < read_bt && read_bt < jump_end {",
+      "why": "C-8。jump の両端ちょうどで読んだ行を jump の外として扱う。",
+      "witness": "read_inside_jump"
+    },
+    {
+      "id": "clock-e42-read-in-jump-first-only",
+      "file": "clock.rs",
+      "find": "        if jump_start <= read_bt && read_bt <= jump_end {\n            return true;\n        }\n        k += 1;",
+      "replace": "        if jump_start <= read_bt && read_bt <= jump_end {\n            return true;\n        }\n        return false;",
+      "why": "C-8。最初の jump だけを調べる。2 つ目以降の jump の最中に読んだ行を見落とす。",
+      "witness": "read_inside_jump"
+    },
+    {
+      "id": "clock-e43-span-ignores-read",
+      "file": "clock.rs",
+      "find": "        if candidate_bt <= jump_end && read_bt >= jump_start && candidate_bt <= jump_start {",
+      "replace": "        if candidate_bt <= jump_end && candidate_bt <= jump_start {",
+      "why": "C-10。読み取りが jump より前でも「jump をまたぐ」と判定する。jump 前の確かな行まで Bounded に落ちる。",
+      "witness": "candidate_spans_jump"
+    },
+    {
+      "id": "clock-e44-span-ignores-jump-start",
+      "file": "clock.rs",
+      "find": "        if candidate_bt <= jump_end && read_bt >= jump_start && candidate_bt <= jump_start {",
+      "replace": "        if candidate_bt <= jump_end && read_bt >= jump_start {",
+      "why": "C-10。候補が jump の後ろ側にあっても「jump をまたぐ」と判定する。",
+      "witness": "candidate_spans_jump"
+    },
+    {
+      "id": "clock-e45-candidate-window-ignores-age",
+      "file": "clock.rs",
+      "find": "    let age = i128::from(cfg.max_anchor_age_ns);\n    let within_segment",
+      "replace": "    let age: i128 = 0;\n    let within_segment",
+      "why": "C-10。区間の窓からアンカー寿命の余白を除く。区間の少し外に写像された正しい候補を捨てる。",
+      "witness": "candidate_in_range"
+    },
+    {
+      "id": "clock-e46-candidate-window-ends-at-first-triple",
+      "file": "clock.rs",
+      "find": "    let within_segment = i128::from(triples[lo].boottime_ns) - age <= at && at <= i128::from(\n        triples[hi - 1].boottime_ns,\n    ) + age;",
+      "replace": "    let within_segment = i128::from(triples[lo].boottime_ns) - age <= at && at <= i128::from(\n        triples[lo].boottime_ns,\n    ) + age;",
+      "why": "C-10。窓の上端を区間の先頭の triple で測る。長い区間の後半の候補を捨てる。",
+      "witness": "candidate_in_range"
+    },
+    {
+      "id": "clock-e47-candidate-ignores-read-ceiling",
+      "file": "clock.rs",
+      "find": "    if within_segment && respects_read_ceiling(fix.boottime_ns, read_boottime_ns, cfg) {",
+      "replace": "    if within_segment {",
+      "why": "C-8/C-10。読み取り時刻より後ろの候補を残す。因果的にあり得ない区間が候補になる。",
+      "witness": "candidate_in_range"
+    },
+    {
+      "id": "clock-e48-segments-skip-last",
+      "file": "clock.rs",
+      "find": "    if let Some(candidate) = candidate_in_range(triples, lo, n, cfg, header_wall_ns, read_boottime_ns) {\n        out.push(candidate);\n    }\n    out\n",
+      "replace": "    out\n",
+      "why": "C-10。最後の区間（最新の壁時計）を候補にしない。",
+      "witness": "collect_candidates"
+    },
+    {
+      "id": "clock-e49-segment-includes-triple-after-jump",
+      "file": "clock.rs",
+      "find": "        let hi = wall_jump_indices[seg] + 1;",
+      "replace": "        let hi = wall_jump_indices[seg] + 2;",
+      "why": "C-10。区間に jump の向こう側の triple を含める。jump をまたぐ対で補間する。",
+      "witness": "collect_candidates"
+    },
+    {
+      "id": "clock-e50-lowest-ignores-ceiling",
+      "file": "clock.rs",
+      "find": "        if bt <= ceiling {\n            low = match low {",
+      "replace": "        if bt <= ceiling || low.is_none() {\n            low = match low {",
+      "why": "C-3。読み取り時刻より後ろの候補を下端にする。`min > max` の区間ができる。",
+      "witness": "lowest_boottime_until"
+    },
+    {
+      "id": "clock-e51-lowest-takes-largest",
+      "file": "clock.rs",
+      "find": "                Some(seen) if seen <= bt => Some(seen),",
+      "replace": "                Some(seen) if seen >= bt => Some(seen),",
+      "why": "C-10。候補の最大を下端にする。早い側の候補が区間から外れる。",
+      "witness": "lowest_boottime_until"
+    },
+    {
+      "id": "clock-e52-highest-takes-smallest",
+      "file": "clock.rs",
+      "find": "            Some(seen) if seen >= bt => Some(seen),",
+      "replace": "            Some(seen) if seen <= bt => Some(seen),",
+      "why": "C-10。候補の最小を上端にする。遅い側の候補が区間から外れる。",
+      "witness": "highest_boottime"
+    },
+    {
+      "id": "clock-e53-degrade-single-candidate-floor",
+      "file": "clock.rs",
+      "find": "        let floor = if several {\n            lowest_boottime_until(candidates, read_bt)",
+      "replace": "        let floor = if several || !candidates.is_empty() {\n            lowest_boottime_until(candidates, read_bt)",
+      "why": "C-8/C-10。候補が 1 つでも下端を作る。jump をまたぐ行は jump の前後どちらでもあり得る。",
+      "witness": "degrade_ambiguous"
+    },
+    {
+      "id": "clock-e54-degrade-upper-bound-ignores-read",
+      "file": "clock.rs",
+      "find": "            min_boottime_ns: floor.unwrap_or(i64::MIN),\n            max_boottime_ns: read_bt,",
+      "replace": "            min_boottime_ns: floor.unwrap_or(i64::MIN),\n            max_boottime_ns: i64::MAX,",
+      "why": "C-8。曖昧な行の上端を読み取り時刻にしない。",
+      "witness": "degrade_ambiguous"
+    },
+    {
+      "id": "clock-e55-read-in-jump-invents-lower-bound",
+      "file": "clock.rs",
+      "find": "        if read_inside_jump(triples, wall_jump_indices, read_bt) {\n            return Placement::Bounded {\n                min_boottime_ns: i64::MIN,",
+      "replace": "        if read_inside_jump(triples, wall_jump_indices, read_bt) {\n            return Placement::Bounded {\n                min_boottime_ns: read_bt,",
+      "why": "C-8。jump の最中に読んだ行の下端を読み取り時刻にする。logd が溜めていた行を締め出す。",
+      "witness": "map_logcat_wall"
+    },
+    {
+      "id": "clock-e56-single-candidate-ignores-span",
+      "file": "clock.rs",
+      "find": "        if !spans_jump {\n            return Placement::Anchored {",
+      "replace": "        if !spans_jump || read_boottime_ns.is_some() {\n            return Placement::Anchored {",
+      "why": "C-10。jump をまたぐ単独候補を Anchored にする。jump 後の区間の行を jump 前に断定する。",
+      "witness": "map_logcat_wall"
+    },
+    {
+      "id": "clock-e57-anchors-first-of-many",
+      "file": "clock.rs",
+      "find": "    if candidates.len() == 1 {\n        let only = candidates[0];",
+      "replace": "    if candidates.len() >= 1 {\n        let only = candidates[0];",
+      "why": "C-10。候補が複数あっても最初の 1 つで断定する。巻き戻りで 2 区間が同じ壁時刻を持つ場合に誤る。",
+      "witness": "map_logcat_wall"
+    },
+    {
+      "id": "clock-e58-jumps-take-stable-path",
+      "file": "clock.rs",
+      "find": "    if wall_jump_indices.is_empty() {\n        return place_in_stable_epoch(",
+      "replace": "    if wall_jump_indices.is_empty() || read_boottime_ns.is_none() {\n        return place_in_stable_epoch(",
+      "why": "C-10。読み取り時刻がないとき jump を無視して全体を 1 区間として写像する。jump をまたぐ対で補間する。",
+      "witness": "map_logcat_wall"
+    },
+    {
+      "id": "clock-s01-epoch-ok-ignores-boottime",
+      "file": "clock.rs",
+      "find": "            &&& (#[trigger] s[i]).monotonic_ns <= (#[trigger] s[j]).monotonic_ns\n            &&& s[i].boottime_ns <= s[j].boottime_ns\n        }\n}",
+      "replace": "            &&& (#[trigger] s[i]).monotonic_ns <= (#[trigger] s[j]).monotonic_ns\n        }\n}",
+      "why": "C-1 の定義から boottime の順序を落とす。boottime が逆行する列を「順序どおり」と認める。",
+      "witness": "example_epoch_invariants"
+    },
+    {
+      "id": "clock-s02-epoch-ok-ignores-monotonic",
+      "file": "clock.rs",
+      "find": "            &&& (#[trigger] s[i]).monotonic_ns <= (#[trigger] s[j]).monotonic_ns\n            &&& s[i].boottime_ns <= s[j].boottime_ns\n        }\n}",
+      "replace": "            &&& (#[trigger] s[i]).boottime_ns <= (#[trigger] s[j]).boottime_ns\n        }\n}",
+      "why": "C-1 の定義から monotonic の順序を落とす。",
+      "witness": "example_epoch_invariants"
+    },
+    {
+      "id": "clock-s03-jumps-ok-allows-last-index",
+      "file": "clock.rs",
+      "find": "    &&& forall|k: int| 0 <= k < jumps.len() ==> (#[trigger] jumps[k]) + 1 < n",
+      "replace": "    &&& forall|k: int| 0 <= k < jumps.len() ==> (#[trigger] jumps[k]) < n",
+      "why": "C-1 の定義で、後ろの triple がない添字を jump と認める。",
+      "witness": "example_epoch_invariants"
+    },
+    {
+      "id": "clock-s04-jumps-ok-allows-duplicates",
+      "file": "clock.rs",
+      "find": "    &&& forall|a: int, b: int| 0 <= a < b < jumps.len() ==> (#[trigger] jumps[a]) < (#[trigger] jumps[b])\n}",
+      "replace": "    &&& forall|a: int, b: int| 0 <= a < b < jumps.len() ==> (#[trigger] jumps[a]) <= (#[trigger] jumps[b])\n}",
+      "why": "C-1 の定義で、同じ添字の重複を認める。空の区間ができる。",
+      "witness": "example_epoch_invariants"
+    },
+    {
+      "id": "clock-s05-ingest-spec-accepts-backward-boottime",
+      "file": "clock.rs",
+      "find": "        Some(p) => if t.monotonic_ns < p.monotonic_ns || t.boottime_ns < p.boottime_ns {",
+      "replace": "        Some(p) => if t.monotonic_ns < p.monotonic_ns {",
+      "why": "C-1。仕様が boottime の逆行を受け入れる。取り込み後の `epoch_ok` を示せない。",
+      "witness": "lemma_ingest_keeps_epoch"
+    },
+    {
+      "id": "clock-s06-ingest-spec-accepts-backward-monotonic",
+      "file": "clock.rs",
+      "find": "        Some(p) => if t.monotonic_ns < p.monotonic_ns || t.boottime_ns < p.boottime_ns {",
+      "replace": "        Some(p) => if t.boottime_ns < p.boottime_ns {",
+      "why": "C-1。仕様が monotonic の逆行を受け入れる。取り込み後の `epoch_ok` を示せない。",
+      "witness": "lemma_ingest_keeps_epoch"
+    },
+    {
+      "id": "clock-s07-ingest-spec-sleep-inclusive",
+      "file": "clock.rs",
+      "find": "                sleep: sleep_offset(t) - sleep_offset(p) > cfg.sleep_threshold_ns,",
+      "replace": "                sleep: sleep_offset(t) - sleep_offset(p) >= cfg.sleep_threshold_ns,",
+      "why": "C-1。仕様の sleep しきい値を包含的にする。具体例（増分 1000 は sleep でない）で落ちる。",
+      "witness": "example_ingest"
+    },
+    {
+      "id": "clock-s08-wall-jump-spec-ignores-rollback",
+      "file": "clock.rs",
+      "find": "    magnitude(wall_offset(after) - wall_offset(before)) > threshold_ns\n}",
+      "replace": "    wall_offset(after) - wall_offset(before) > threshold_ns\n}",
+      "why": "C-1。仕様が巻き戻りを jump と見なさない。具体例（−101 ns）で落ちる。",
+      "witness": "example_ingest"
+    },
+    {
+      "id": "clock-s09-ingested-jump-spec-index",
+      "file": "clock.rs",
+      "find": "        jumps.push((n - 1) as usize)",
+      "replace": "        jumps.push(n as usize)",
+      "why": "C-1。仕様が jump の添字を後ろの triple にずらす。取り込み後の `jumps_ok` を示せない。",
+      "witness": "lemma_ingest_keeps_epoch"
+    },
+    {
+      "id": "clock-s10-rebase-spec-drops-boundary-jump",
+      "file": "clock.rs",
+      "find": "    } else if jumps[n - 1] >= drained {",
+      "replace": "    } else if jumps[n - 1] > drained {",
+      "why": "C-1。仕様が境界ちょうどの jump を忘れる。具体例（`[1, 5, 9]` から 5 個捨てると `[0, 4]`）で落ちる。",
+      "witness": "example_drain"
+    },
+    {
+      "id": "clock-s11-drain-spec-past-end-keeps-all",
+      "file": "clock.rs",
+      "find": "    if count < s.len() {\n        s.skip(count as int)\n    } else {\n        Seq::empty()\n    }",
+      "replace": "    if count < s.len() {\n        s.skip(count as int)\n    } else {\n        s\n    }",
+      "why": "C-1。仕様が保持数以上の要求で何も捨てない。具体例で落ちる。",
+      "witness": "example_drain"
+    },
+    {
+      "id": "clock-s12-mono-cut-nonstrict",
+      "file": "clock.rs",
+      "find": "    &&& cut > 0 ==> s[cut - 1].monotonic_ns < m",
+      "replace": "    &&& cut > 0 ==> s[cut - 1].monotonic_ns <= m",
+      "why": "C-2。切れ目の定義を緩める。triple と同じ時刻で切れ目が 2 通りになり、一意性を示せない。",
+      "witness": "lemma_cut_unique"
+    },
+    {
+      "id": "clock-s13-bracket-spec-half-width-zero",
+      "file": "clock.rs",
+      "find": "            half_width_ns: saturated(magnitude(delta)),",
+      "replace": "            half_width_ns: 0,",
+      "why": "C-4。仕様が対の内側を幅 0 で断定する。F1 の具体例（幅 10）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s14-bracket-spec-sleep-inclusive",
+      "file": "clock.rs",
+      "find": "    if delta > cfg.sleep_threshold_ns {\n        Placement::Bounded {",
+      "replace": "    if delta >= cfg.sleep_threshold_ns {\n        Placement::Bounded {",
+      "why": "C-4。仕様の sleep しきい値を包含的にする。具体例（増分 1000 は Anchored）で落ちる。",
+      "witness": "example_monotonic_mapping"
+    },
+    {
+      "id": "clock-s15-bracket-spec-anchors-on-later-offset",
+      "file": "clock.rs",
+      "find": "    let mapped = m + sleep_offset(before);\n    if delta",
+      "replace": "    let mapped = m + sleep_offset(after);\n    if delta",
+      "why": "C-4。仕様が対の後ろ側のオフセットで写像する。F1 の具体例（19 → 19）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s16-single-triple-spec-any-time",
+      "file": "clock.rs",
+      "find": "    } else if s.len() == 1 && s[0].monotonic_ns == m {",
+      "replace": "    } else if s.len() == 1 {",
+      "why": "C-7。仕様が triple 1 つで任意の時刻を断定する。「1 つなら標本時刻だけ」の定理で落ちる。",
+      "witness": "lemma_map_monotonic_result"
+    },
+    {
+      "id": "clock-s17-stale-spec-inclusive",
+      "file": "clock.rs",
+      "find": "    } else if nearest_mono_distance(s, m, s.len() as int) > cfg.max_anchor_age_ns {",
+      "replace": "    } else if nearest_mono_distance(s, m, s.len() as int) >= cfg.max_anchor_age_ns {",
+      "why": "C-6。仕様のアンカー寿命を排他的にする。具体例（距離 1000 は Bounded）で落ちる。",
+      "witness": "example_monotonic_mapping"
+    },
+    {
+      "id": "clock-s18-nearest-mono-spec-takes-last",
+      "file": "clock.rs",
+      "find": "        if mono_distance(s[n - 1], m) < rest {\n            mono_distance(s[n - 1], m)\n        } else {\n            rest\n        }",
+      "replace": "        mono_distance(s[n - 1], m)",
+      "why": "C-6。仕様が最後の triple との距離を返す。具体例（先頭の 5 ns 手前は Bounded）で落ちる。",
+      "witness": "example_monotonic_mapping"
+    },
+    {
+      "id": "clock-s19-after-last-spec-finite-upper-bound",
+      "file": "clock.rs",
+      "find": "                min_boottime_ns: (m + sleep_offset(last)) as i64,\n                max_boottime_ns: i64::MAX,",
+      "replace": "                min_boottime_ns: (m + sleep_offset(last)) as i64,\n                max_boottime_ns: (m + sleep_offset(last)) as i64,",
+      "why": "C-6。仕様が最後の triple より後に上端を作る。「上端は `i64::MAX`」の定理で落ちる。",
+      "witness": "lemma_map_monotonic_result"
+    },
+    {
+      "id": "clock-s20-before-first-spec-allows-negative-offset",
+      "file": "clock.rs",
+      "find": "    } else if fits_i64(m + sleep_offset(first)) && sleep_offset(first) >= 0 {",
+      "replace": "    } else if fits_i64(m + sleep_offset(first)) {",
+      "why": "C-3。仕様が負のオフセットで `min > max` を返す。`min <= max` の定理で落ちる。",
+      "witness": "lemma_map_monotonic_result"
+    },
+    {
+      "id": "clock-s21-wall-brackets-spec-forward-only",
+      "file": "clock.rs",
+      "find": "    ||| before.realtime_ns <= header <= after.realtime_ns\n    ||| after.realtime_ns <= header <= before.realtime_ns\n}",
+      "replace": "    ||| before.realtime_ns <= header <= after.realtime_ns\n}",
+      "why": "C-9。仕様が壁時計の進む向きの対だけを囲みとする。具体例（逆向きの対で 147 ± 103）で落ちる。",
+      "witness": "example_logcat_stable"
+    },
+    {
+      "id": "clock-s22-bracket-fix-spec-rounds-up",
+      "file": "clock.rs",
+      "find": "    let mid = boot_min + span / 2;\n    let to_before",
+      "replace": "    let mid = boot_min + (span + 1) / 2;\n    let to_before",
+      "why": "C-9。仕様の中点を切り上げる。「中点は切り捨て」の定理で落ちる。",
+      "witness": "lemma_bracket_fix"
+    },
+    {
+      "id": "clock-s23-bracket-fix-spec-half-width-rounds-down",
+      "file": "clock.rs",
+      "find": "                half_width_ns: saturated((span + 1) / 2),",
+      "replace": "                half_width_ns: saturated(span / 2),",
+      "why": "C-9。仕様の誤差幅を切り捨てる。「中心 + 幅 = 上端」の定理で落ちる。",
+      "witness": "lemma_bracket_fix"
+    },
+    {
+      "id": "clock-s24-bracket-fix-spec-farther-distance",
+      "file": "clock.rs",
+      "find": "                distance_ns: (if to_before <= to_after {\n                    to_before\n                } else {\n                    to_after\n                }) as i128,",
+      "replace": "                distance_ns: (if to_before <= to_after {\n                    to_after\n                } else {\n                    to_before\n                }) as i128,",
+      "why": "C-9。仕様が遠い側との距離を返す。「距離は両方以下」の定理で落ちる。",
+      "witness": "lemma_bracket_fix"
+    },
+    {
+      "id": "clock-s25-nearest-wall-spec-last-on-tie",
+      "file": "clock.rs",
+      "find": "        if wall_distance(s[hi - 1], header) < wall_distance(s[rest], header) {",
+      "replace": "        if wall_distance(s[hi - 1], header) <= wall_distance(s[rest], header) {",
+      "why": "C-9。仕様が同距離で後ろの triple を選ぶ。「同距離なら最初」の定理で落ちる。",
+      "witness": "lemma_nearest_wall_index"
+    },
+    {
+      "id": "clock-s26-nearest-fix-spec-ignores-next-drift",
+      "file": "clock.rs",
+      "find": "    let next_drift = if k + 1 < hi {\n        magnitude(wall_offset(s[k + 1]) - offset)\n    } else {\n        0\n    };",
+      "replace": "    let next_drift: int = 0;",
+      "why": "C-9。仕様が次の triple とのオフセット差を誤差幅に入れない。最寄り経路の定理で落ちる。",
+      "witness": "lemma_logcat_stable_nearest"
+    },
+    {
+      "id": "clock-s27-nearest-fix-spec-ignores-previous-drift",
+      "file": "clock.rs",
+      "find": "    let prev_drift = if k > lo {\n        magnitude(wall_offset(s[k - 1]) - offset)\n    } else {\n        0\n    };",
+      "replace": "    let prev_drift: int = 0;",
+      "why": "C-9。仕様が直前の triple とのオフセット差を誤差幅に入れない。最寄り経路の定理で落ちる。",
+      "witness": "lemma_logcat_stable_nearest"
+    },
+    {
+      "id": "clock-s28-read-ceiling-spec-always-true",
+      "file": "clock.rs",
+      "find": "        Some(read_bt) => boottime_ns <= read_bt + cfg.wall_jump_threshold_ns,\n        None => true,",
+      "replace": "        Some(read_bt) => true,\n        None => true,",
+      "why": "C-8。仕様から読み取り時刻の上限を外す。「Anchored は read + 許容幅以下」の定理で落ちる。",
+      "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-s29-read-ceiling-spec-no-tolerance",
+      "file": "clock.rs",
+      "find": "        Some(read_bt) => boottime_ns <= read_bt + cfg.wall_jump_threshold_ns,\n        None => true,",
+      "replace": "        Some(read_bt) => boottime_ns <= read_bt,\n        None => true,",
+      "why": "C-8。仕様から許容幅を外す。具体例（read 47 で 147 は Anchored）で落ちる。",
+      "witness": "example_logcat_stable"
+    },
+    {
+      "id": "clock-s30-stable-spec-stale-inclusive",
+      "file": "clock.rs",
+      "find": "        Some(fix) => if fix.distance_ns > cfg.max_anchor_age_ns {",
+      "replace": "        Some(fix) => if fix.distance_ns >= cfg.max_anchor_age_ns {",
+      "why": "C-8。仕様のアンカー寿命を排他的にする。具体例（距離 1000 は Anchored）で落ちる。",
+      "witness": "example_logcat_stable"
+    },
+    {
+      "id": "clock-s31-stable-spec-stale-lower-bound",
+      "file": "clock.rs",
+      "find": "                Some(read_bt) => Placement::Bounded {\n                    min_boottime_ns: i64::MIN,\n                    max_boottime_ns: read_bt,\n                    reason: Reason::ClockSyncStale,",
+      "replace": "                Some(read_bt) => Placement::Bounded {\n                    min_boottime_ns: read_bt,\n                    max_boottime_ns: read_bt,\n                    reason: Reason::ClockSyncStale,",
+      "why": "C-8。仕様が stale な行の下端を読み取り時刻にする。具体例（下端は `i64::MIN`）で落ちる。",
+      "witness": "example_logcat_stable"
+    },
+    {
+      "id": "clock-s32-read-in-jump-spec-open-interval",
+      "file": "clock.rs",
+      "find": "    s[j as int].boottime_ns <= read_bt <= s[j + 1].boottime_ns\n}",
+      "replace": "    s[j as int].boottime_ns < read_bt < s[j + 1].boottime_ns\n}",
+      "why": "C-8。仕様が jump の両端ちょうどの読み取りを外に置く。具体例（200 と 300）で落ちる。",
+      "witness": "example_logcat_jump_forward"
+    },
+    {
+      "id": "clock-s33-spans-jump-spec-ignores-read",
+      "file": "clock.rs",
+      "find": "    &&& candidate_bt <= s[j + 1].boottime_ns\n    &&& read_bt >= s[j as int].boottime_ns\n    &&& candidate_bt <= s[j as int].boottime_ns",
+      "replace": "    &&& candidate_bt <= s[j + 1].boottime_ns\n    &&& candidate_bt <= s[j as int].boottime_ns",
+      "why": "C-10。仕様が読み取りの位置を見ずに「jump をまたぐ」とする。具体例（read 180 は Anchored）で落ちる。",
+      "witness": "example_logcat_jump_forward"
+    },
+    {
+      "id": "clock-s34-segment-start-spec-overlaps-jump",
+      "file": "clock.rs",
+      "find": "    } else {\n        jumps[seg - 1] + 1\n    }",
+      "replace": "    } else {\n        jumps[seg - 1] as int\n    }",
+      "why": "C-10。仕様の区間が jump の手前の triple から始まる。jump をまたぐ対が候補を作り、具体例で落ちる。",
+      "witness": "example_logcat_jump_forward"
+    },
+    {
+      "id": "clock-s35-segment-end-spec-stops-before-jump",
+      "file": "clock.rs",
+      "find": "    if seg < jumps.len() {\n        jumps[seg] + 1\n    } else {",
+      "replace": "    if seg < jumps.len() {\n        jumps[seg] as int\n    } else {",
+      "why": "C-10。仕様の区間が jump 直前の triple を含まない。具体例（147 ± 3）で落ちる。",
+      "witness": "example_logcat_jump_forward"
+    },
+    {
+      "id": "clock-s36-candidate-spec-ignores-window",
+      "file": "clock.rs",
+      "find": "        Some(fix) => if s[lo].boottime_ns - cfg.max_anchor_age_ns <= fix.boottime_ns <= s[hi\n            - 1].boottime_ns + cfg.max_anchor_age_ns && under_read_ceiling(fix.boottime_ns, read, cfg) {",
+      "replace": "        Some(fix) => if under_read_ceiling(fix.boottime_ns, read, cfg) {",
+      "why": "C-10。仕様が区間の窓を見ない。「Anchored は自分の区間の窓の中」の定理で落ちる。",
+      "witness": "lemma_logcat_anchor_single_segment"
+    },
+    {
+      "id": "clock-s37-candidate-spec-ignores-read-ceiling",
+      "file": "clock.rs",
+      "find": "            - 1].boottime_ns + cfg.max_anchor_age_ns && under_read_ceiling(fix.boottime_ns, read, cfg) {",
+      "replace": "            - 1].boottime_ns + cfg.max_anchor_age_ns {",
+      "why": "C-8/C-10。仕様が候補に読み取りの上限を課さない。「Anchored は read + 許容幅以下」の定理で落ちる。",
+      "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-s38-logcat-spec-anchors-many",
+      "file": "clock.rs",
+      "find": "    } else if c.len() == 1 && !(read is Some && spans_any_jump(s, jumps, c[0].boottime_ns, read.unwrap())) {",
+      "replace": "    } else if c.len() >= 1 && !(read is Some && spans_any_jump(s, jumps, c[0].boottime_ns, read.unwrap())) {",
+      "why": "C-10。仕様が複数候補でも最初の 1 つで断定する。「Anchored は唯一の候補」の定理で落ちる。",
+      "witness": "lemma_logcat_anchor_single_segment"
+    },
+    {
+      "id": "clock-s39-logcat-spec-ignores-span",
+      "file": "clock.rs",
+      "find": "    } else if c.len() == 1 && !(read is Some && spans_any_jump(s, jumps, c[0].boottime_ns, read.unwrap())) {",
+      "replace": "    } else if c.len() == 1 {",
+      "why": "C-10。仕様が jump をまたぐ単独候補を断定する。「読み取りが過ぎた jump の手前には置かない」の定理で落ちる。",
+      "witness": "lemma_logcat_anchor_single_segment"
+    },
+    {
+      "id": "clock-s40-logcat-spec-skips-read-in-jump",
+      "file": "clock.rs",
+      "find": "    } else if read is Some && read_in_any_jump(s, jumps, read.unwrap()) {\n        Placement::Bounded {\n            min_boottime_ns: i64::MIN,\n            max_boottime_ns: read.unwrap(),\n            reason: Reason::DeviceWallJumpSpanned,\n        }\n",
+      "replace": "",
+      "why": "C-8。仕様から「jump の最中の読み取り」の枝を外す。「その場合は `(i64::MIN, read]`」の定理で落ちる。",
+      "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-s41-degraded-spec-single-candidate-floor",
+      "file": "clock.rs",
+      "find": "            min_boottime_ns: if n >= 2 {\n                match lowest_until(c, read_bt, n) {",
+      "replace": "            min_boottime_ns: if n >= 1 {\n                match lowest_until(c, read_bt, n) {",
+      "why": "C-8/C-10。仕様が候補 1 つで下端を作る。具体例（read 350 で `(i64::MIN, 350]`）で落ちる。",
+      "witness": "example_logcat_jump_forward"
+    },
+    {
+      "id": "clock-s42-lowest-spec-ignores-ceiling",
+      "file": "clock.rs",
+      "find": "        if bt > ceiling {\n            rest\n        } else {",
+      "replace": "        if false {\n            rest\n        } else {",
+      "why": "C-3。仕様が読み取りより後ろの候補を下端にする。具体例（read 147 で下端なし）で落ちる。",
+      "witness": "example_logcat_rollback_before_both"
+    },
+    {
+      "id": "clock-s43-lowest-spec-takes-last",
+      "file": "clock.rs",
+      "find": "                Some(low) => if low <= bt {\n                    Some(low)\n                } else {\n                    Some(bt)\n                },",
+      "replace": "                Some(low) => Some(bt),",
+      "why": "C-10。仕様が最後の候補を下端にする。具体例（150 と 350 の包）で落ちる。",
+      "witness": "example_logcat_jump_rollback"
+    },
+    {
+      "id": "clock-s44-stable-spec-anchors-above-ceiling",
+      "file": "clock.rs",
+      "find": "        } else if !under_read_ceiling(fix.boottime_ns, read, cfg) {\n            Placement::Bounded {\n                min_boottime_ns: i64::MIN,\n                max_boottime_ns: read.unwrap(),\n                reason: Reason::DeviceWallJumpSpanned,\n            }\n",
+      "replace": "",
+      "why": "C-8。仕様が読み取りより後ろの行を Anchored にする。具体例（read 46 は Bounded）で落ちる。",
+      "witness": "example_logcat_stable"
+    },
+    {
+      "id": "clock-p01-f1-unconditional-order",
+      "file": "clock.rs",
+      "find": "                Placement::Anchored { boottime_ns: b2, .. },\n            ) => b1 - hw1 <= b2,",
+      "replace": "                Placement::Anchored { boottime_ns: b2, .. },\n            ) => b1 <= b2,",
+      "why": "F1 の過大主張。3 つ以上の triple で「Anchored は無条件に順序を保つ」とは証明できない。",
+      "witness": "lemma_monotonic_order"
+    },
+    {
+      "id": "clock-p02-f1-unconditional-order-on-cuts",
+      "file": "clock.rs",
+      "find": "                &&& b1 - hw1 <= b2\n",
+      "replace": "                &&& b1 <= b2\n",
+      "why": "F1 の過大主張を切れ目の補題で試す。隣の対のオフセットが縮むと `b1 > b2` になり得る。",
+      "witness": "lemma_order_at"
+    },
+    {
+      "id": "clock-p03-order-without-ingest-invariant",
+      "file": "clock.rs",
+      "find": "    requires\n        epoch_ok(triples@),\n        map_monotonic.ensures((triples, cfg, m1), r1),\n        map_monotonic.ensures((triples, cfg, m2), r2),\n        m1 <= m2,\n    ensures\n",
+      "replace": "    requires\n        map_monotonic.ensures((triples, cfg, m1), r1),\n        map_monotonic.ensures((triples, cfg, m2), r2),\n        m1 <= m2,\n    ensures\n",
+      "why": "C-5 から C-1 の前提を外す。順序の定理は取り込みの不変条件なしでは成り立たない。",
+      "witness": "lemma_monotonic_order"
+    },
+    {
+      "id": "clock-p04-exact-order-without-offset-condition",
+      "file": "clock.rs",
+      "find": "        m1 <= m2,\n        forall|i: int| #[trigger]\n            mono_brackets(triples@, m1, i) ==> sleep_offset(triples@[i]) <= sleep_offset(triples@[i + 1]),\n    ensures",
+      "replace": "        m1 <= m2,\n    ensures",
+      "why": "F1。「オフセットが減らない」前提を外すと、厳密な順序 `b1 <= b2` は証明できない。",
+      "witness": "lemma_monotonic_order_exact"
+    },
+    {
+      "id": "clock-p05-same-bracket-boundary",
+      "file": "clock.rs",
+      "find": "        m2 <= triples@[i + 1].monotonic_ns,\n        i == 0 || triples@[i].monotonic_ns < m1,\n    ensures",
+      "replace": "        m2 <= triples@[i + 1].monotonic_ns,\n    ensures",
+      "why": "C-5。対の先頭と同じ時刻は 1 つ前の対に属する。この条件を外すと差の保存は証明できない。",
+      "witness": "lemma_monotonic_same_bracket"
+    },
+    {
+      "id": "clock-p06-half-of-half-width-covers",
+      "file": "clock.rs",
+      "find": "                    between(x as int, m + sleep_offset(before), m + sleep_offset(after)) ==> boottime_ns\n                        - half_width_ns <= x <= boottime_ns + half_width_ns\n            },\n            Placement::Bounded { min_boottime_ns, max_boottime_ns, reason } => {\n                &&& reason == Reason::DeviceSleepSpanned",
+      "replace": "                    between(x as int, m + sleep_offset(before), m + sleep_offset(after)) ==> boottime_ns\n                        - half_width_ns / 2 <= x <= boottime_ns + half_width_ns / 2\n            },\n            Placement::Bounded { min_boottime_ns, max_boottime_ns, reason } => {\n                &&& reason == Reason::DeviceSleepSpanned",
+      "why": "C-4 の過大主張。誤差幅の半分では対の反対側のオフセットを覆えない（幅は過大でない）。",
+      "witness": "lemma_bracket_placement"
+    },
+    {
+      "id": "clock-p07-bracket-fix-exactly-symmetric",
+      "file": "clock.rs",
+      "find": "                &&& boot_min - 1 <= fix.boottime_ns - fix.half_width_ns <= boot_min\n                &&& fix.distance_ns",
+      "replace": "                &&& fix.boottime_ns - fix.half_width_ns == boot_min\n                &&& fix.distance_ns",
+      "why": "C-9 の過大主張。幅が奇数のとき下端は 1 ns 外に出る。ちょうど対称とは証明できない。",
+      "witness": "lemma_bracket_fix"
+    },
+    {
+      "id": "clock-p08-anchor-never-after-read",
+      "file": "clock.rs",
+      "find": "                &&& read matches Some(read_bt) ==> boottime_ns <= read_bt + cfg.wall_jump_threshold_ns\n            },\n            Placement::Bounded { min_boottime_ns, max_boottime_ns, reason } => {\n                &&& min_boottime_ns <= max_boottime_ns\n                &&& read matches Some(read_bt) ==> max_boottime_ns == read_bt",
+      "replace": "                &&& read matches Some(read_bt) ==> boottime_ns <= read_bt\n            },\n            Placement::Bounded { min_boottime_ns, max_boottime_ns, reason } => {\n                &&& min_boottime_ns <= max_boottime_ns\n                &&& read matches Some(read_bt) ==> max_boottime_ns == read_bt",
+      "why": "C-8 の過大主張。Anchored は許容幅の分だけ読み取りより後ろになり得る。",
+      "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-p09-ingest-keeps-order-without-order",
+      "file": "clock.rs",
+      "find": "        s.len() <= usize::MAX,\n        epoch_ok(s),\n        jumps_ok(jumps, s.len() as int),\n    ensures\n        ({\n            let d = ingest_decision",
+      "replace": "        s.len() <= usize::MAX,\n        jumps_ok(jumps, s.len() as int),\n    ensures\n        ({\n            let d = ingest_decision",
+      "why": "C-1。取り込み前の順序を仮定しないと、取り込み後の順序は証明できない（帰納の前提）。",
+      "witness": "lemma_ingest_keeps_epoch"
+    },
+    {
+      "id": "clock-p10-drain-keeps-unrebased-jumps",
+      "file": "clock.rs",
+      "find": "        jumps_ok(\n            rebased_jumps(jumps, count, jumps.len() as int),\n            drained_triples(s, count).len() as int,\n        ),\n{",
+      "replace": "        jumps_ok(jumps, drained_triples(s, count).len() as int),\n{",
+      "why": "C-1 の過大主張。履歴を捨てたあと、元の添字のままでは `jumps_ok` は成り立たない。",
+      "witness": "lemma_drain_keeps_epoch"
+    },
+    {
+      "id": "clock-p11-single-triple-anchors-any-time",
+      "file": "clock.rs",
+      "find": "        triples@.len() == 1 && triples@[0].monotonic_ns == monotonic_ns ==> r == (Placement::Anchored {",
+      "replace": "        triples@.len() == 1 ==> r == (Placement::Anchored {",
+      "why": "C-7 の過大主張。triple 1 つが断定できるのは標本時刻だけ。",
+      "witness": "lemma_map_monotonic_result"
+    },
+    {
+      "id": "clock-p12-ambiguous-bound-without-jumps",
+      "file": "clock.rs",
+      "find": "                &&& read is None ==> wall_jump_indices@.len() > 0\n",
+      "replace": "                &&& read is None ==> wall_jump_indices@.len() == 0\n",
+      "why": "C-10 の反転。読み取りなしの Bounded は jump があるときだけ。逆は証明できない。",
+      "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-p13-logcat-bound-reaches-past-read",
+      "file": "clock.rs",
+      "find": "                &&& read matches Some(read_bt) ==> max_boottime_ns == read_bt\n",
+      "replace": "                &&& read matches Some(read_bt) ==> max_boottime_ns > read_bt\n",
+      "why": "C-8 の反転。Bounded の上端は読み取り時刻ちょうど。それより後ろとは証明できない。",
+      "witness": "lemma_map_logcat_result"
+    },
+    {
+      "id": "clock-s45-between-needs-both-orders",
+      "file": "clock.rs",
+      "find": "    a <= x <= b || b <= x <= a\n}",
+      "replace": "    a <= x <= b && b <= x <= a\n}",
+      "why": "C-4。`between` を両方の順で同時に要求すると、両端が等しいときしか成り立たず、誤差幅が覆う範囲の主張が空になる。具体例（9・11・19 は 19 と 9 の間）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s46-between-excludes-a-bound",
+      "file": "clock.rs",
+      "find": "    a <= x <= b || b <= x <= a\n}",
+      "replace": "    a < x <= b || b <= x <= a\n}",
+      "why": "C-4。`between` が端を含まなくなる。誤差幅は対の両端のオフセットそのものを覆う。具体例（端の 9 と 19）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s47-enclosing-pair-outside-epoch",
+      "file": "clock.rs",
+      "find": "    &&& 0 <= i\n    &&& i + 1 < s.len()\n    &&& s[i].monotonic_ns <= m <= s[i + 1].monotonic_ns\n}",
+      "replace": "    &&& 0 <= i\n    &&& s[i].monotonic_ns <= m <= s[i + 1].monotonic_ns\n}",
+      "why": "C-4・C-5。`mono_brackets` が epoch の外の添字を許す。定理が示す「囲む対」が実在の対でなくなる。具体例（最後の triple は対を始めない）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s48-enclosing-pair-ignores-closing-triple",
+      "file": "clock.rs",
+      "find": "    &&& 0 <= i\n    &&& i + 1 < s.len()\n    &&& s[i].monotonic_ns <= m <= s[i + 1].monotonic_ns\n}",
+      "replace": "    &&& 0 <= i\n    &&& i + 1 < s.len()\n    &&& s[i].monotonic_ns <= m\n}",
+      "why": "C-4・C-5。`mono_brackets` が対の終わりの triple を見ない。具体例（19 を対 (1, 2) は囲まない）で落ちる。",
+      "witness": "example_f1_offset_jitter"
+    },
+    {
+      "id": "clock-s49-ingest-contract-drops-decision",
+      "file": "clock.rs",
+      "find": "        d == ingest_decision(last_triple(old(triples)@), t, cfg),\n        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "replace": "        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "why": "C-1。`ingest_triple` の契約から判定の節を外す。呼び出し側は受け入れ・sleep・jump の判定を何も知らされない。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s50-ingest-contract-drops-appended-triple",
+      "file": "clock.rs",
+      "find": "        d == ingest_decision(last_triple(old(triples)@), t, cfg),\n        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "replace": "        d == ingest_decision(last_triple(old(triples)@), t, cfg),",
+      "why": "C-1。`ingest_triple` の契約から triple 列の節を外す。受け入れた triple が追加される保証がなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s51-ingest-contract-drops-jump-record",
+      "file": "clock.rs",
+      "find": "        final(wall_jump_indices)@ == ingested_jumps(\n            old(triples)@.len() as int,\n            old(wall_jump_indices)@,\n            d,\n        ),\n",
+      "replace": "",
+      "why": "C-1。`ingest_triple` の契約からジャンプ添字の節を外す。jump が記録される保証がなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s52-ingest-contract-only-short-history",
+      "file": "clock.rs",
+      "find": "        final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "replace": "        old(triples)@.len() < 1024 ==> final(triples)@ == ingested_triples(old(triples)@, t, d),",
+      "why": "C-1・C-2。`ingest_triple` の契約を短い履歴に限る。全ての入力についての言い直しが成り立たなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s53-ingest-contract-drops-invariant",
+      "file": "clock.rs",
+      "find": "        epoch_ok(old(triples)@) && jumps_ok(old(wall_jump_indices)@, old(triples)@.len() as int) ==> epoch_ok(\n            final(triples)@,\n        ) && jumps_ok(final(wall_jump_indices)@, final(triples)@.len() as int),\n{\n    let n = triples.len();\n    proof {",
+      "replace": "{\n    let n = triples.len();\n    proof {",
+      "why": "C-1。`ingest_triple` の契約から「形を満たす epoch は形を保つ」を外す。`map_logcat_wall` の前提を呼び出し側が保てなくなる。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-s54-drain-contract-drops-triples",
+      "file": "clock.rs",
+      "find": "        final(triples)@ == drained_triples(old(triples)@, count),\n",
+      "replace": "",
+      "why": "C-1。`drain_oldest` の契約から triple 列の節を外す。どの triple が残るかの保証がなくなる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-s55-drain-contract-drops-rebased-jumps",
+      "file": "clock.rs",
+      "find": "        final(wall_jump_indices)@ == rebased_jumps(\n            old(wall_jump_indices)@,\n            count,\n            old(wall_jump_indices)@.len() as int,\n        ),\n",
+      "replace": "",
+      "why": "C-1。`drain_oldest` の契約からジャンプ添字の節を外す。添字が残りの列に合わせて直される保証がなくなる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-s56-drain-contract-only-below-length",
+      "file": "clock.rs",
+      "find": "        final(triples)@ == drained_triples(old(triples)@, count),\n",
+      "replace": "        count < old(triples)@.len() ==> final(triples)@ == drained_triples(old(triples)@, count),\n",
+      "why": "C-1・C-2。`drain_oldest` の契約を「件数が保持数より少ないとき」に限る。全部捨てる場合の言い直しが成り立たなくなる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-s57-drain-contract-drops-invariant",
+      "file": "clock.rs",
+      "find": "        epoch_ok(old(triples)@) && jumps_ok(old(wall_jump_indices)@, old(triples)@.len() as int) ==> epoch_ok(\n            final(triples)@,\n        ) && jumps_ok(final(wall_jump_indices)@, final(triples)@.len() as int),\n{\n    proof {\n        if epoch_ok(triples@) && jumps_ok(wall_jump_indices@, triples@.len() as int) {\n            lemma_drain_keeps_epoch",
+      "replace": "{\n    proof {\n        if epoch_ok(triples@) && jumps_ok(wall_jump_indices@, triples@.len() as int) {\n            lemma_drain_keeps_epoch",
+      "why": "C-1。`drain_oldest` の契約から「形を満たす epoch は形を保つ」を外す。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-p14-ingest-entry-gains-precondition",
+      "file": "clock.rs",
+      "find": ") -> (d: IngestDecision)\n    ensures\n        d == ingest_decision(last_triple(old(triples)@), t, cfg),",
+      "replace": ") -> (d: IngestDecision)\n    requires\n        epoch_ok(old(triples)@),\n    ensures\n        d == ingest_decision(last_triple(old(triples)@), t, cfg),",
+      "why": "C-2。`ingest_triple` に前提を足す。`&mut` を取る入口は定理から `requires` を名指しできないため、前提なしで呼ぶ `ingest_triple_contract` が全域性を固定する。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-p15-drain-entry-gains-precondition",
+      "file": "clock.rs",
+      "find": "pub fn drain_oldest(triples: &mut Vec<Triple>, wall_jump_indices: &mut Vec<usize>, count: usize)\n    ensures",
+      "replace": "pub fn drain_oldest(triples: &mut Vec<Triple>, wall_jump_indices: &mut Vec<usize>, count: usize)\n    requires\n        count <= old(triples)@.len(),\n    ensures",
+      "why": "C-2。`drain_oldest` に「件数は保持数以下」の前提を足す。前提なしで呼ぶ `drain_oldest_contract` が全域性を固定する。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-p16-contract-accepts-backward-boottime",
+      "file": "clock.rs",
+      "find": "                &&& d.accept == (p.monotonic_ns <= t.monotonic_ns && p.boottime_ns <= t.boottime_ns)",
+      "replace": "                &&& d.accept == (p.monotonic_ns <= t.monotonic_ns)",
+      "why": "C-1 の過大主張。boottime が逆行した triple も受け入れると言い直す。受け入れは両方の時計が逆行しないときだけ。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-p17-contract-wall-jump-forward-only",
+      "file": "clock.rs",
+      "find": "                    &&& d.wall_jump == (wall_delta > cfg.wall_jump_threshold_ns || -wall_delta\n                        > cfg.wall_jump_threshold_ns)",
+      "replace": "                    &&& d.wall_jump == (wall_delta > cfg.wall_jump_threshold_ns)",
+      "why": "C-1 の過大主張。壁時計の巻き戻りは jump でないと言い直す。jump は両方向で数える。",
+      "witness": "ingest_triple_contract"
+    },
+    {
+      "id": "clock-p18-contract-drain-keeps-every-jump",
+      "file": "clock.rs",
+      "find": "                0 <= q < jumps.len() && (#[trigger] jumps[q]) >= count ==> rebased.contains(",
+      "replace": "                0 <= q < jumps.len() ==> rebased.contains(",
+      "why": "C-1 の過大主張。捨てた triple から始まる jump も残ると言い直す。そのような jump は忘れる。",
+      "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-a01-c4-width",
+      "file": "clock.rs",
+      "find": "saturated(magnitude(delta))",
+      "replace": "saturated(if delta > 1000 { delta + 1 } else { magnitude(delta) })",
+      "why": "C-4。正方向の変化が 1000 ns を超えたときに誤差幅を 1 ns 広げる。",
+      "witness": "lemma_selected_mono_pair"
+    },
+    {
+      "id": "clock-a02-c6-overflow-reason",
+      "file": "clock.rs",
+      "find": "} else if fits_i64(m + sleep_offset(first)) && sleep_offset(first) >= 0 {",
+      "replace": "} else if !fits_i64(m + sleep_offset(first)) { Placement::Unanchored { reason: Reason::NoClockAnchor } } else if fits_i64(m + sleep_offset(first)) && sleep_offset(first) >= 0 {",
+      "why": "C-6。先頭より前の外挿が表現不能なときに NoClockAnchor と誤分類する。",
+      "witness": "lemma_outside_mono_epoch"
+    },
+    {
+      "id": "clock-a03-c9-fresh",
+      "file": "clock.rs",
+      "find": "Some(fix) => if fix.distance_ns > cfg.max_anchor_age_ns {",
+      "replace": "Some(fix) => if fix.distance_ns > cfg.max_anchor_age_ns || (fix.distance_ns > 1000 && fix.distance_ns == cfg.max_anchor_age_ns) {",
+      "why": "C-9。寿命ちょうどで stale と誤分類する。",
+      "witness": "lemma_stable_logcat_cases"
+    },
+    {
+      "id": "clock-a04-c8-jump",
+      "file": "clock.rs",
+      "find": "s[j as int].boottime_ns <= read_bt <= s[j + 1].boottime_ns",
+      "replace": "s[j as int].boottime_ns <= read_bt <= s[j + 1].boottime_ns && read_bt != i64::MIN",
+      "why": "C-8。読み取りが i64::MIN で始まるジャンプの端点を除外する。",
+      "witness": "lemma_wall_jump_tests"
+    },
+    {
+      "id": "clock-a05-c10-range",
+      "file": "clock.rs",
+      "find": "Some(fix) => if s[lo].boottime_ns - cfg.max_anchor_age_ns <= fix.boottime_ns",
+      "replace": "Some(fix) => if header != i64::MAX && s[lo].boottime_ns - cfg.max_anchor_age_ns <= fix.boottime_ns",
+      "why": "C-10。i64::MAX のヘッダが条件を満たしても区間候補を落とす。",
+      "witness": "lemma_segment_candidate_cases"
+    },
+    {
+      "id": "clock-a06-c10-spans",
+      "file": "clock.rs",
+      "find": "&&& candidate_bt <= s[j + 1].boottime_ns",
+      "replace": "&&& read_bt != i64::MAX\n    &&& candidate_bt <= s[j + 1].boottime_ns",
+      "why": "C-10。i64::MAX の読み取りでジャンプのまたぎを無視する。",
+      "witness": "lemma_wall_jump_tests"
+    },
+    {
+      "id": "clock-a07-cap-equality",
+      "file": "clock.rs",
+      "find": "if e.triples.len() > cap {",
+      "replace": "if e.triples.len() >= cap {",
+      "why": "C-1。上限ちょうどで履歴を削る。",
+      "witness": "bound_epoch_history"
+    },
+    {
+      "id": "clock-a08-cap-half-plus-one",
+      "file": "clock.rs",
+      "find": "drain_oldest(&mut triples, &mut jumps, cap / 2);",
+      "replace": "drain_oldest(&mut triples, &mut jumps, cap / 2 + 1);",
+      "why": "C-1。切り詰めで 1 件余分に捨てる。",
+      "witness": "bound_epoch_history"
+    },
+    {
+      "id": "clock-a09-cap-weakened-contract",
+      "file": "clock.rs",
+      "find": "if s.len() > cap {\n                &&& final(e).model().0",
+      "replace": "if s.len() > cap {\n                &&& true || final(e).model().0",
+      "why": "C-1。保持された triple 列との対応を新しい入口の事後条件から落とす。",
+      "witness": "live_history_contract"
+    },
+    {
+      "id": "clock-a10-candidate-suppress-single",
+      "file": "clock.rs",
+      "find": "} else if c.len() == 1 && !(read is Some && spans_any_jump",
+      "replace": "} else if header != i64::MAX && c.len() == 1 && !(read is Some && spans_any_jump",
+      "why": "C-10。ジャンプをまたがない有効な単独候補を落とす。",
+      "witness": "lemma_lone_logcat_candidate"
+    },
+    {
+      "id": "clock-a11-stable-width-nearest",
+      "file": "clock.rs",
+      "find": "if prev_drift >= next_drift {\n                        prev_drift",
+      "replace": "if prev_drift >= next_drift {\n                        prev_drift + 1",
+      "why": "C-9。最寄り標本の誤差幅を不当に広げる。",
+      "witness": "lemma_nearest_segment_fix"
+    },
+    {
+      "id": "clock-a12-prefix-loses-segment",
+      "file": "clock.rs",
+      "find": "Some(c) => head.push(c),",
+      "replace": "Some(c) => if segs > 20 { head } else { head.push(c) },",
+      "why": "C-10。21 区間目以降の候補を取りこぼす。",
+      "witness": "lemma_candidates_per_segment"
+    }
+  ]
+}

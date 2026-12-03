@@ -54,12 +54,49 @@ _NS = rf"(?:NANOS_PER_SEC(?:\s+as\s+[iu]\d+)?|{_NS_LITERAL})"
 _DIVIDE = r"(?:/|\.\s*(?:div_euclid|div_floor|div_ceil|checked_div|wrapping_div|saturating_div)\s*\()"
 TICK_ARITHMETIC = (rf"(?:\*\s*{_NS}\s*\)?|\b{_NS}\s*\)|\b{_NS_LITERAL})\s*{_DIVIDE}",
                    rf"\b{_NS}\s*\*[^;]*?{_DIVIDE}")
+# The K3 mapping owns the device-clock search. K22's separate boottime search and offset
+# comparison are scoped out below. The epoch's mutable state is private to arb-verified.
+# Direct subtraction of raw readings can be written with widening conversions, casts,
+# parentheses, or an integer method. Match the two fields, not the local variable names.
+def clock_difference(left: str, right: str) -> str:
+    return (rf"\.\s*{left}\b[\s)]*(?:as\s+[iu]\d+[\s)]*)?"
+            rf"(?:-|\.\s*(?:(?:checked|wrapping|saturating|strict)_)?sub\s*\()[^;{{}}]*?\.\s*{right}\b")
+
+
+CLOCK_ARITHMETIC = (
+    r"(?:\.|::)\s*sleep_offset_ns\s*\(",
+    r"(?:\.|::)\s*wall_offset_ns\s*\(",
+    r"\b(?:partition_point|binary_search\w*)\s*\(",
+    clock_difference("boottime_ns", "monotonic_ns"),
+    clock_difference("realtime_ns", "boottime_ns"),
+)
+# Keep the widened stride out of gesture.rs, even if the product and quotient are split,
+# parenthesized, or spelled with integer methods. Unrelated floating-point scaling is legal.
+_WIDE = r"(?:\bas\s+u128\b|\bu128\s*::\s*(?:from|try_from)\s*\()"
+_MUL = r"(?:\*|\.\s*(?:(?:checked|wrapping|saturating|strict)_)?mul\s*\()"
+STRIDE_ARITHMETIC = (
+    rf"\bas\s+u128\b[\s)]*{_DIVIDE}",
+    rf"(?:{_WIDE}[^;{{}}]*?{_MUL}|{_MUL}[^;{{}}]*?{_WIDE})",
+    r"(?:/|\.\s*(?:(?:checked|wrapping|saturating|strict)_)?div\w*\s*\()\s*\(*\s*cap\s*-\s*1\b",
+)
+REQUIRED_ENTRIES = {
+    "arb-core/src/time.rs": {
+        "ingest_device_triple": "ingest_epoch",
+        "bound_live_history": "bound_epoch_history",
+        "map_monotonic_in_epoch": "map_monotonic",
+        "map_logcat_wall_in_epoch": "map_logcat_wall",
+    },
+    "arb-core/src/gesture.rs": {"decimate": "decimate_indices"},
+}
+
 S2C_WRAPPERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "arb-storage/src/ring.rs": ("ring", RING_ARITHMETIC),
     "arb-core/src/state.rs": ("ring", (RING_ARITHMETIC[1],)),
     "arb-core/src/selection.rs": ("select", ()),
     "arb-core/src/save_window.rs": ("select", ()),
     "arb-core/src/video_commit.rs": ("video_commit", ()),
+    "arb-core/src/time.rs": ("clock", CLOCK_ARITHMETIC),
+    "arb-core/src/gesture.rs": ("stride", STRIDE_ARITHMETIC),
     "arb-media/src/jpeg.rs": ("tile", (r"\blong\s*/\s*2\b",)),
     "arb-media/src/mp4.rs": ("ticks", TICK_ARITHMETIC),
     "arb-media/src/timeline.rs": ("timeline", ()),
@@ -375,7 +412,7 @@ def flatten_use(tree: str, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[str
     return out
 
 
-def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
+def kernel_bindings(src: str, kernel: str, entry: str | None = None) -> tuple[set[str], set[str]]:
     """Names through which `src` reaches `arb_verified::<kernel>`.
 
     Returns (module bindings, imported function names). A function is an imported name that starts
@@ -389,7 +426,7 @@ def kernel_bindings(src: str, kernel: str) -> tuple[set[str], set[str]]:
                 continue
             if len(path) == 2:
                 modules.add(bound)
-            elif len(path) == 3 and path[2][:1].islower():
+            elif len(path) == 3 and path[2][:1].islower() and (entry is None or path[2] == entry):
                 functions.add(bound)
     return modules, functions
 
@@ -413,7 +450,7 @@ def _has_unqualified_call(code: str, pattern: str, check_dot: bool) -> bool:
     )
 
 
-def delegates_to_kernel(src: str, kernel: str) -> bool:
+def delegates_to_kernel(src: str, kernel: str, *, entry: str | None = None, imports: str | None = None) -> bool:
     """True when production code calls a function of `arb_verified::<kernel>`.
 
     An import, a re-export, a type or a string alone does not count: the decision must actually
@@ -421,12 +458,37 @@ def delegates_to_kernel(src: str, kernel: str) -> bool:
     """
     code = re.sub(r"\bfn\s+\w+", "fn", src)  # a declaration is not a call
     call = r"\s*(?:::\s*<(?:[^<>]|<[^>]*>)*>\s*)?\("
-    if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*[a-z_]\w*{call}", code):
+    name = re.escape(entry) if entry else r"[a-z_]\w*"
+    if re.search(rf"\barb_verified\s*::\s*{kernel}\s*::\s*{name}{call}", code):
         return True
-    modules, functions = kernel_bindings(code, kernel)
-    if any(_has_unqualified_call(code, rf"(?<!\w){m}\s*::\s*[a-z_]\w*{call}", False) for m in modules):
+    modules, functions = kernel_bindings(imports if imports is not None else code, kernel, entry)
+    if any(_has_unqualified_call(code, rf"(?<!\w){m}\s*::\s*{name}{call}", False) for m in modules):
         return True
     return any(_has_unqualified_call(code, rf"(?<!\w){f}{call}", True) for f in functions)
+
+
+def function_span(src: str, name: str) -> tuple[int, int] | None:
+    """Bounds of a named wrapper's body in rs7_text (strings and comments already blanked)."""
+    decl = re.search(rf"\bfn\s+{name}\s*\([^{{;]*\{{", src)
+    if not decl:
+        return None
+    start = decl.end()
+    depth = 1
+    for brace in re.finditer(r"[{}]", src[start:]):
+        depth += 1 if brace.group() == "{" else -1
+        if depth == 0:
+            return start, start + brace.start()
+    return None
+
+
+def entry_violations(rel: str, src: str) -> list[str]:
+    out = []
+    kernel = S2C_WRAPPERS[rel][0]
+    for wrapper, entry in REQUIRED_ENTRIES.get(rel, {}).items():
+        span = function_span(src, wrapper)
+        if not span or not delegates_to_kernel(src[span[0]:span[1]], kernel, entry=entry, imports=src):
+            out.append(f"{rel}: {wrapper} must call arb_verified::{kernel}::{entry}")
+    return out
 
 
 def rs7_violations(rel: str, src: str) -> list[str]:
@@ -438,6 +500,14 @@ def rs7_violations(rel: str, src: str) -> list[str]:
                    "the verified kernel must make this decision (S2C=0)")
     # Whole-source match, so line breaks inside the expression do not hide it.
     code = src
+    if rel == "arb-core/src/time.rs":
+        # The offset-estimation algorithm in K22 owns this search and is outside K3.
+        # DeviceClockTriple also exposes its two pre-existing public offset accessors.
+        for name in ("best_sync_probe_offset", "sleep_offset_ns", "wall_offset_ns"):
+            span = function_span(src, name)
+            if span:
+                lo, hi = span
+                code = code[:lo] + re.sub(r"[^\n]", " ", code[lo:hi]) + code[hi:]
     for pattern in forbidden:
         for m in re.finditer(pattern, code):
             n = code.count("\n", 0, m.start()) + 1
@@ -452,7 +522,8 @@ def rs7_wrappers() -> None:
         if not path.is_file():
             fail("RS-7", f"{rel} is missing; update S2C_WRAPPERS if the wrapper moved")
             continue
-        for msg in rs7_violations(rel, rs7_text(path.read_text(encoding="utf-8"))):
+        src = rs7_text(path.read_text(encoding="utf-8"))
+        for msg in rs7_violations(rel, src) + entry_violations(rel, src):
             fail("RS-7", msg)
 
 
@@ -482,7 +553,31 @@ def self_test() -> int:
         RING_ARITHMETIC[0]: ["t.saturating_add(u128::from(x))", "t.saturating_sub(\n    u128::from(x))",
                              "t.saturating_add\n    (u128\n    ::from(x))"],
         RING_ARITHMETIC[1]: ["host_free_bytes.saturating_sub(x)", "host_free_bytes\n    .saturating_sub(x)"],
+        CLOCK_ARITHMETIC[0]: ["after.sleep_offset_ns() - before.sleep_offset_ns()", "DeviceClockTriple::sleep_offset_ns(&t)"],
+        CLOCK_ARITHMETIC[1]: ["header - before.wall_offset_ns()", "DeviceClockTriple::\nwall_offset_ns(&t)"],
+        CLOCK_ARITHMETIC[2]: ["triples.partition_point(|t| t.monotonic_ns < m)",
+                              "triples.binary_search_by_key(&(m), |t| (t).monotonic_ns)",
+                              "triples\n.partition_point(|t| { let k = (t).monotonic_ns; k < m })"],
+        CLOCK_ARITHMETIC[3]: ["i128::from(t.boottime_ns) - i128::from(t.monotonic_ns)",
+                              "(t.boottime_ns as i128)\n.checked_sub(t.monotonic_ns as i128)"],
+        CLOCK_ARITHMETIC[4]: ["(t.realtime_ns as i128) - (t.boottime_ns as i128)"],
+        STRIDE_ARITHMETIC[0]: ["i as u128\n / d", "((i as u128) * (last as u128)).checked_div(d)"],
+        STRIDE_ARITHMETIC[1]: ["(i as u128) * (last as u128)", "u128::from(i).saturating_mul(last)",
+                               "i.checked_mul(last as u128)"],
+        STRIDE_ARITHMETIC[2]: ["i * last / (cap - 1)", "product\n.checked_div((cap - 1) as u128)"],
     }
+    allowed = {
+        "arb-core/src/time.rs": [
+            "probe.pc_recv_sleep_offset_ns() - prev.pc_recv_sleep_offset_ns()",
+            "epoch.valid_probes.push(probe.clone())",
+        ],
+        "arb-core/src/gesture.rs": ["x / dw * f64::from(frame_w)", "u128::from(a) / u128::from(b)"],
+    }
+    for rel, literals in allowed.items():
+        k = S2C_WRAPPERS[rel][0]
+        for literal in literals:
+            expect(f"{rel}: `{literal}` stays legal", rel,
+                   f"use arb_verified::{k} as kernel;\nfn f() {{ kernel::go(); }}\nfn g() {{ let _ = {literal}; }}\n", False)
     for rel, (k, forbidden) in S2C_WRAPPERS.items():
         clean = {
             "module alias": f"use arb_verified::{k}::{{self as kernel, Type}};\nfn f() {{ kernel::go(); }}\n",
@@ -561,6 +656,15 @@ def self_test() -> int:
                 expect(f"{rel}: real wrapper + injected `{literal.replace(chr(10), '⏎')}`", rel,
                        raw + f"\nfn injected() {{ let _ = {literal}; }}\n", True)
         prod = rs7_text(raw)
+        if entry_violations(rel, prod):
+            problems.append(f"{rel}: a required entry does not delegate")
+        for wrapper, entry in REQUIRED_ENTRIES.get(rel, {}).items():
+            span = function_span(prod, wrapper)
+            if span:
+                lo, hi = span
+                changed = prod[:lo] + prod[lo:hi].replace(entry, "local_copy") + prod[hi:]
+                if not entry_violations(rel, changed):
+                    problems.append(f"{rel}: removing just {wrapper}'s call to {entry} went unnoticed")
         modules, functions = kernel_bindings(prod, k)
         names = sorted(modules | functions)
         stripped = prod
