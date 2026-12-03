@@ -2214,6 +2214,9 @@ mod tests {
                 DEFAULT_MAX_IPC_LINE_BYTES,
             )
             .unwrap();
+            // Keep the server pipe open until the client finishes reading the hello response and drops
+            // its handle (on Windows named pipes, closing immediately can drop unread bytes with 233).
+            let _ = read_frame_line(&mut stream, DEFAULT_MAX_IPC_LINE_BYTES);
         });
         assert_eq!(tray.dispatch(&TrayMenuEvent::StartDaemon).unwrap(), None);
         assert!(
@@ -2221,6 +2224,7 @@ mod tests {
             "Start clears the record"
         );
         assert!(tray.client.is_some());
+        drop(tray);
         daemon.join().unwrap();
     }
 }
