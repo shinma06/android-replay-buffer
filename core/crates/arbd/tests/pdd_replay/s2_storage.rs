@@ -121,6 +121,8 @@ pub(crate) enum Drift {
     PurgeFromStaleMark,
     /// Reopens the storage without `recover_saves_on_startup`.
     SkipStartupRecovery,
+    /// Runs catalog recovery without admitting provisional pin journals first.
+    SkipProvisionalRecovery,
 }
 
 struct Job {
@@ -394,10 +396,19 @@ impl Prod {
         // reconciliation, then the ring.
         drop(std::mem::replace(&mut self.ring, ring));
         self.catalog = catalog;
-        if self.drift != Drift::SkipStartupRecovery {
-            let journal = PinJournal::open(&self.data).map_err(err)?;
-            recover_saves_on_startup(&self.data, &self.catalog, &journal, &self.now())
-                .map_err(err)?;
+        match self.drift {
+            Drift::SkipStartupRecovery => {}
+            Drift::SkipProvisionalRecovery => {
+                let journal = PinJournal::open(&self.data).map_err(err)?;
+                self.catalog
+                    .recover_on_startup_with_pins(&self.now(), &journal)
+                    .map_err(err)?;
+            }
+            _ => {
+                let journal = PinJournal::open(&self.data).map_err(err)?;
+                recover_saves_on_startup(&self.data, &self.catalog, &journal, &self.now())
+                    .map_err(err)?;
+            }
         }
         // A job that startup recovery did not admit died with the process.
         if let Some(job) = &self.job
@@ -727,6 +738,7 @@ fn s2_traces_replay_on_real_storage() {
 
 #[test]
 fn s2_mutations_are_caught() {
+    let all_traces = traces();
     for (mutation, property, drift) in [
         (
             S2Mutation::EvictPinned,
@@ -746,12 +758,39 @@ fn s2_mutations_are_caught() {
     ] {
         let path = replay_common::counterexample(S2Model { mutation }, property);
         println!("{mutation:?}: {path:?}");
+        let target: &[Trace<S2Action, Obs>] = if drift == Drift::SkipStartupRecovery {
+            let idx = all_traces
+                .iter()
+                .position(|t| t.name == "crash-while-staged-recovers-retryable-and-retries")
+                .expect("staged crash trace");
+            &all_traces[idx..=idx]
+        } else {
+            &all_traces
+        };
         let failure = replay_common::assert_drift_rejected(
             &S2Model::default(),
-            &traces(),
+            target,
             |_| Prod::new(Drift::None),
             |_| Prod::new(drift),
         );
+        if drift == Drift::SkipStartupRecovery {
+            assert!(
+                failure.contains("staging: true"),
+                "SkipStartupRecovery must catch leaked ARB staging, got: {failure}"
+            );
+        }
         println!("{drift:?}: {failure}");
     }
+    let provisional = replay_common::assert_drift_rejected(
+        &S2Model::default(),
+        &all_traces,
+        |_| Prod::new(Drift::None),
+        |_| Prod::new(Drift::SkipProvisionalRecovery),
+    );
+    assert!(
+        provisional.contains("crash-before-commit-keeps-the-provisional-save-retryable")
+            && provisional.contains("job: None"),
+        "SkipProvisionalRecovery must catch lost provisional save, got: {provisional}"
+    );
+    println!("SkipProvisionalRecovery: {provisional}");
 }

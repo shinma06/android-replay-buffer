@@ -1145,7 +1145,9 @@ impl Model for S2Model {
             }
             S2Action::Discard => {
                 let mut j = s.job?;
-                if j.terminal() || !j.durable() {
+                // Production `Catalog::discard_job` requires a committed catalog row; provisional
+                // `Pinned` jobs are durable across crashes (`durable()`) but not yet in the catalog.
+                if j.terminal() || matches!(j.phase, JobPhase::Pinned) {
                     return None;
                 }
                 j.phase = JobPhase::Discarded;

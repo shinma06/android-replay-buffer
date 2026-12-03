@@ -91,8 +91,10 @@ pub(crate) enum Drift {
     None,
     /// The second daemon gets its own runtime directory, so the instance lock never contends.
     SecondDaemonIgnoresLock,
-    /// A refused handover is forced through with `shutdown_handle().trigger()`.
+    /// A handover refused because crash work is running is forced through anyway.
     ForcedHandover,
+    /// A handover from a non-owner IDE is accepted instead of rejected.
+    UnauthorizedHandover,
     /// The parent-EOF callback is not installed.
     EofIgnored,
 }
@@ -482,10 +484,13 @@ impl Production<S1Action, Obs> for Prod {
         };
         let slot = self.slots[d].as_ref().ok_or("slot")?;
         let foreign_owner = slot.bound && slot.owner != Owner::Ide(i);
-        if !self.busy(d)? && !foreign_owner {
+        let busy = self.busy(d)?;
+        if !busy && !foreign_owner {
             return Ok(true);
         }
-        if self.drift == Drift::ForcedHandover {
+        let inject_drift = (self.drift == Drift::ForcedHandover && busy && !foreign_owner)
+            || (self.drift == Drift::UnauthorizedHandover && foreign_owner && !busy);
+        if inject_drift {
             let server = self.slot(d)?.server.as_ref().ok_or("server")?;
             server.shutdown_handle().trigger();
             return Ok(false);
@@ -547,6 +552,23 @@ fn s1_mutations_are_caught() {
             make(Drift::None),
             make(drift),
         );
+        if drift == Drift::ForcedHandover {
+            assert!(
+                failure.contains("FinishCrash"),
+                "ForcedHandover must trigger while crash work is running, got: {failure}"
+            );
+        }
         println!("{drift:?}: {failure}");
     }
+    let unauth = replay_common::assert_drift_rejected(
+        &S1Model::default(),
+        &traces(),
+        make(Drift::None),
+        make(Drift::UnauthorizedHandover),
+    );
+    assert!(
+        unauth.contains("accepted disabled HandoverRequest(1)"),
+        "UnauthorizedHandover must be caught on non-owner probe, got: {unauth}"
+    );
+    println!("UnauthorizedHandover: {unauth}");
 }
