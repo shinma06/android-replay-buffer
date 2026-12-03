@@ -318,6 +318,229 @@ pub fn ingest_step(prev: Option<Triple>, t: Triple, cfg: ClockCfg) -> (d: Ingest
     }
 }
 
+/// Keep every surviving index in order, including repeated indices if a raw caller
+/// supplies them. Comparing sequence contents also pins the multiplicity.
+proof fn lemma_rebase_sequence(j: Seq<usize>, d: usize, n: int)
+    requires
+        0 <= n <= j.len(),
+    ensures
+        rebased_jumps(j, d, n) == j.take(n).filter_map(
+            |x: usize|
+                if x >= d {
+                    Some((x - d) as usize)
+                } else {
+                    None
+                },
+        ),
+    decreases n,
+{
+    if n > 0 {
+        lemma_rebase_sequence(j, d, n - 1);
+        let f = |x: usize|
+            if x >= d {
+                Some((x - d) as usize)
+            } else {
+                None
+            };
+        assert(j.take(n).drop_last() =~= j.take(n - 1));
+        if j[n - 1] >= d {
+            let prior = j.take(n - 1).filter_map(f);
+            let x = (j[n - 1] - d) as usize;
+            assert(prior + seq![x] =~= prior.push(x));
+        }
+    }
+}
+
+/// C-1: the pure re-indexing entry preserves exact order and multiplicity on every input.
+pub proof fn lemma_rebase_result(j: &[usize], d: usize, out: Vec<usize>)
+    requires
+        rebase_jumps.ensures((j, d), out),
+    ensures
+        out@ == j@.filter_map(
+            |x: usize|
+                if x >= d {
+                    Some((x - d) as usize)
+                } else {
+                    None
+                },
+        ),
+{
+    lemma_rebase_sequence(j@, d, j@.len() as int);
+    assert(j@.take(j@.len() as int) =~= j@);
+}
+
+/// C-1: this public entry also accepts pairs whose clocks went backwards.
+pub proof fn lemma_wall_jump_result(a: Triple, b: Triple, limit: u64, jump: bool)
+    requires
+        wall_jump_between.ensures((a, b, limit), jump),
+    ensures
+        jump == (vstd::math::abs((b.realtime_ns - b.boottime_ns) - (a.realtime_ns - a.boottime_ns))
+            > limit),
+{
+}
+
+/// The two columns of one boot's history. Rust callers can only borrow them together,
+/// read-only. Every constructor and update must establish the Verus type invariant.
+#[derive(Debug)]
+pub struct Epoch {
+    triples: Vec<Triple>,
+    jumps: Vec<usize>,
+}
+
+impl Epoch {
+    /// Logical view of the two columns, in storage order.
+    pub closed spec fn model(&self) -> (Seq<Triple>, Seq<usize>) {
+        (self.triples@, self.jumps@)
+    }
+
+    #[verifier::type_invariant]
+    spec fn well_formed(&self) -> bool {
+        epoch_ok(self.triples@) && jumps_ok(self.jumps@, self.triples@.len() as int)
+    }
+}
+
+impl Clone for Epoch {
+    fn clone(&self) -> (result: Self)
+        ensures
+            result.model() == self.model(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let triples = self.triples.clone();
+        let jumps = self.jumps.clone();
+        assert(triples@ =~= self.triples@);
+        assert(jumps@ =~= self.jumps@);
+        Epoch { triples, jumps }
+    }
+}
+
+/// Start a new boot with no observations or jumps.
+#[must_use]
+pub fn empty_epoch() -> (e: Epoch)
+    ensures
+        e.model() == (Seq::<Triple>::empty(), Seq::<usize>::empty()),
+{
+    Epoch { triples: Vec::new(), jumps: Vec::new() }
+}
+
+/// Borrow both columns without cloning. The jump indices refer to this exact slice.
+#[must_use]
+pub fn epoch_slices(e: &Epoch) -> (p: (&[Triple], &[usize]))
+    ensures
+        (p.0@, p.1@) == e.model(),
+        epoch_ok(p.0@),
+        jumps_ok(p.1@, p.0@.len() as int),
+{
+    proof {
+        use_type_invariant(e);
+    }
+    (e.triples.as_slice(), e.jumps.as_slice())
+}
+
+// Move the two Vec headers together. An unwinding operation cannot expose a partially
+// updated pair. No element is copied and the existing capacities travel with the vectors.
+fn take_epoch_columns(e: &mut Epoch) -> (columns: (Vec<Triple>, Vec<usize>))
+    ensures
+        (columns.0@, columns.1@) == old(e).model(),
+{
+    let mut prior = empty_epoch();
+    core::mem::swap(&mut prior, e);
+    (prior.triples, prior.jumps)
+}
+
+/// Append to a live epoch using the same transition as the slice-level K3 checks.
+pub fn ingest_epoch(e: &mut Epoch, t: Triple, cfg: ClockCfg) -> (d: IngestDecision)
+    ensures
+        d == ingest_decision(last_triple(old(e).model().0), t, cfg),
+        final(e).model().0 == ingested_triples(old(e).model().0, t, d),
+        final(e).model().1 == ingested_jumps(old(e).model().0.len() as int, old(e).model().1, d),
+{
+    proof {
+        use_type_invariant(&*e);
+    }
+    let (mut triples, mut jumps) = take_epoch_columns(e);
+    let d = ingest_triple(&mut triples, &mut jumps, t, cfg);
+    *e = Epoch { triples, jumps };
+    d
+}
+
+/// Crossing the live cap drops exactly its oldest half and rebases the surviving jumps.
+pub fn bound_epoch_history(e: &mut Epoch, cap: usize)
+    ensures
+        ({
+            let (s, j) = old(e).model();
+            if s.len() > cap {
+                &&& final(e).model().0 == s.skip((cap / 2) as int)
+                &&& final(e).model().1 == rebased_jumps(j, (cap / 2) as usize, j.len() as int)
+            } else {
+                final(e).model() == (s, j)
+            }
+        }),
+{
+    proof {
+        use_type_invariant(&*e);
+    }
+    if e.triples.len() > cap {
+        let (mut triples, mut jumps) = take_epoch_columns(e);
+        drain_oldest(&mut triples, &mut jumps, cap / 2);
+        *e = Epoch { triples, jumps };
+    }
+}
+
+/// C-1 at the production entry. Cap equality retains every row. Above the cap
+/// each surviving jump moves by half the cap, in input order, with no duplicate.
+pub fn live_history_contract(mut epoch: Epoch, cap: usize) -> (out: Epoch)
+    ensures
+        ({
+            let (s, j) = epoch.model();
+            let dropped = if s.len() <= cap {
+                0
+            } else {
+                cap as int / 2
+            };
+            &&& out.model().0 == s.skip(dropped)
+            &&& out.model().1 == j.filter_map(
+                |x: usize|
+                    if x >= dropped {
+                        Some((x - dropped) as usize)
+                    } else {
+                        None
+                    },
+            )
+        }),
+{
+    let ghost original = epoch.model();
+    let ghost dropped = if original.0.len() <= cap {
+        0usize
+    } else {
+        (cap / 2) as usize
+    };
+    proof {
+        lemma_rebase_sequence(original.1, dropped, original.1.len() as int);
+        assert(original.1.take(original.1.len() as int) =~= original.1);
+        if original.0.len() <= cap {
+            lemma_rebase_zero(original.1, original.1.len() as int);
+            assert(original.0.skip(0) =~= original.0);
+        }
+    }
+    bound_epoch_history(&mut epoch, cap);
+    epoch
+}
+
+proof fn lemma_rebase_zero(j: Seq<usize>, n: int)
+    requires
+        0 <= n <= j.len(),
+    ensures
+        rebased_jumps(j, 0, n) == j.take(n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_rebase_zero(j, n - 1);
+        assert(j.take(n - 1).push(j[n - 1]) =~= j.take(n));
+    }
+}
+
 /// C-1: an accepted triple keeps both clocks ordered, and a recorded jump index names the
 /// pair it ends.
 pub proof fn lemma_ingest_keeps_epoch(s: Seq<Triple>, jumps: Seq<usize>, t: Triple, cfg: ClockCfg)
@@ -1885,6 +2108,19 @@ proof fn lemma_bracket_placement(before: Triple, after: Triple, cfg: ClockCfg, m
     requires
         before.monotonic_ns <= m <= after.monotonic_ns,
     ensures
+        ({
+            let a = before.boottime_ns + (m - before.monotonic_ns);
+            let b = after.boottime_ns - (after.monotonic_ns - m);
+            bracket_placement(before, after, cfg, m) == if b - a > cfg.sleep_threshold_ns {
+                Placement::Bounded { min_boottime_ns: a as i64, max_boottime_ns: b as i64, reason: Reason::DeviceSleepSpanned }
+            } else if i64::MIN <= a <= i64::MAX {
+                Placement::Anchored { boottime_ns: a as i64,
+                    half_width_ns: vstd::math::min(vstd::math::abs(b - a) as int, u64::MAX as int) as u64,
+                    kind: AnchorKind::Monotonic }
+            } else {
+                Placement::Unanchored { reason: Reason::NoClockAnchor }
+            }
+        }),
         match bracket_placement(before, after, cfg, m) {
             Placement::Anchored { boottime_ns, half_width_ns, kind } => {
                 &&& kind == AnchorKind::Monotonic
@@ -1979,6 +2215,138 @@ pub proof fn lemma_map_monotonic_result(triples: &[Triple], cfg: ClockCfg, monot
             lemma_bracket_placement(s[idx - 1], s[idx], cfg, monotonic_ns);
         }
     }
+}
+
+/// C-1 and C-2 use these predicates at the caller boundary. Pin their meaning for
+/// arbitrary sequences, including long epochs that no concrete example enumerates.
+pub proof fn lemma_epoch_shape(s: Seq<Triple>, j: Seq<usize>, n: int)
+    ensures
+        epoch_ok(s) == (forall|a: int, b: int|
+            0 <= a < b < s.len() ==> {
+                &&& (#[trigger] s[a]).boottime_ns <= (#[trigger] s[b]).boottime_ns
+                &&& s[a].monotonic_ns <= s[b].monotonic_ns
+            }),
+        jumps_ok(j, n) == ((forall|k: int| 0 <= k < j.len() ==> (#[trigger] j[k]) + 1 < n) && (
+        forall|a: int, b: int| 0 <= a < b < j.len() ==> (#[trigger] j[a]) < (#[trigger] j[b]))),
+{
+}
+
+/// C-4: the selected pair fixes the variant, center, and exact (unsaturated) width.
+/// Mathematical endpoints can be outside i64. Containment here is over integers.
+pub proof fn lemma_selected_mono_pair(
+    triples: &[Triple],
+    cfg: ClockCfg,
+    m: i64,
+    i: int,
+    r: Placement,
+)
+    requires
+        epoch_ok(triples@),
+        map_monotonic.ensures((triples, cfg, m), r),
+        0 <= i,
+        i + 1 < triples@.len(),
+        triples@[i].monotonic_ns <= m <= triples@[i + 1].monotonic_ns,
+        i == 0 || triples@[i].monotonic_ns < m,
+    ensures
+        ({
+            let a = triples@[i].boottime_ns + (m - triples@[i].monotonic_ns);
+            let b = triples@[i + 1].boottime_ns - (triples@[i + 1].monotonic_ns - m);
+            if b - a > cfg.sleep_threshold_ns {
+                r == (Placement::Bounded {
+                    min_boottime_ns: a as i64,
+                    max_boottime_ns: b as i64,
+                    reason: Reason::DeviceSleepSpanned,
+                })
+            } else if i64::MIN <= a <= i64::MAX {
+                &&& r == (Placement::Anchored {
+                    boottime_ns: a as i64,
+                    half_width_ns: vstd::math::abs(b - a) as u64,
+                    kind: AnchorKind::Monotonic,
+                })
+                &&& r matches Placement::Anchored { boottime_ns, half_width_ns, .. } ==> {
+                    &&& half_width_ns == vstd::math::abs(b - a)
+                    &&& boottime_ns - half_width_ns <= a <= boottime_ns + half_width_ns
+                    &&& boottime_ns - half_width_ns <= b <= boottime_ns + half_width_ns
+                }
+            } else {
+                r == (Placement::Unanchored { reason: Reason::NoClockAnchor })
+            }
+        }),
+{
+    let s = triples@;
+    let cut = if s[i].monotonic_ns < m {
+        i + 1
+    } else {
+        0
+    };
+    assert(mono_cut(s, m, cut));
+    lemma_monotonic_unique(s, cfg, m, cut, r);
+    assert(s[i].boottime_ns <= s[i + 1].boottime_ns);
+}
+
+/// C-6: outside an ordered epoch the nearest endpoint fixes freshness, the other
+/// bound, and the exact failure reason when a bound is unrepresentable.
+pub proof fn lemma_outside_mono_epoch(triples: &[Triple], cfg: ClockCfg, m: i64, r: Placement)
+    requires
+        epoch_ok(triples@),
+        map_monotonic.ensures((triples, cfg, m), r),
+        triples@.len() > 0,
+        m < triples@[0].monotonic_ns || m > triples@[triples@.len() - 1].monotonic_ns,
+    ensures
+        ({
+            let first = triples@[0];
+            let last = triples@[triples@.len() - 1];
+            let before = m < first.monotonic_ns;
+            let distance = if before {
+                first.monotonic_ns - m
+            } else {
+                m - last.monotonic_ns
+            };
+            let edge = if before {
+                first.boottime_ns - distance
+            } else {
+                last.boottime_ns + distance
+            };
+            if distance > cfg.max_anchor_age_ns {
+                r == (Placement::Unanchored { reason: Reason::ClockSyncStale })
+            } else if edge < i64::MIN || edge > i64::MAX || (before && edge < m) {
+                r == (Placement::Unanchored { reason: Reason::UnbracketedMonotonicExtrapolation })
+            } else {
+                r == (Placement::Bounded {
+                    min_boottime_ns: if before {
+                        m
+                    } else {
+                        edge as i64
+                    },
+                    max_boottime_ns: if before {
+                        edge as i64
+                    } else {
+                        i64::MAX
+                    },
+                    reason: Reason::UnbracketedMonotonicExtrapolation,
+                })
+            }
+        }),
+{
+    let s = triples@;
+    let n = s.len() as int;
+    let before = m < s[0].monotonic_ns;
+    let edge = if before {
+        0
+    } else {
+        n - 1
+    };
+    let cut = if before {
+        0
+    } else {
+        n
+    };
+    lemma_monotonic_unique(s, cfg, m, cut, r);
+    lemma_nearest_mono_distance(s, m, n);
+    let k = choose|k: int|
+        0 <= k < n && nearest_mono_distance(s, m, n) == mono_distance(#[trigger] s[k], m);
+    assert(s[0].monotonic_ns <= s[k].monotonic_ns <= s[n - 1].monotonic_ns);
+    assert(nearest_mono_distance(s, m, n) == mono_distance(s[edge], m));
 }
 
 /// Index of the first triple of the pair that the search uses for a cut.
@@ -2306,6 +2674,12 @@ proof fn lemma_highest(c: Seq<Candidate>, n: int)
 /// a read exactly the hull of the candidates.
 proof fn lemma_degraded_placement(c: Seq<Candidate>, read: Option<i64>)
     ensures
+        read matches Some(t) ==> degraded_placement(c, read) == (Placement::Bounded {
+            min_boottime_ns: if c.len() >= 2 && lowest_until(c, t, c.len() as int) is Some {
+                lowest_until(c, t, c.len() as int).unwrap()
+            } else { i64::MIN },
+            max_boottime_ns: t, reason: Reason::DeviceWallJumpSpanned,
+        }),
         match degraded_placement(c, read) {
             Placement::Anchored { .. } => false,
             Placement::Bounded { min_boottime_ns, max_boottime_ns, reason } => {
@@ -2515,8 +2889,11 @@ pub proof fn lemma_map_logcat_result(
                 &&& reason == Reason::NoClockAnchor ==> wall_jump_indices@.len() == 0
             },
         },
-        read matches Some(read_bt) ==> (triples@.len() > 0 && (exists|k: int|
-            0 <= k < wall_jump_indices@.len() && read_in_jump(triples@, #[trigger] wall_jump_indices@[k], read_bt))
+        read matches Some(read_bt) ==> (triples@.len() > 0 && (exists|k: int| {
+            let j = #[trigger] wall_jump_indices@[k];
+            &&& 0 <= k < wall_jump_indices@.len()
+            &&& triples@[j as int].boottime_ns <= read_bt <= triples@[j + 1].boottime_ns
+        })
             ==> r == (Placement::Bounded {
             min_boottime_ns: i64::MIN,
             max_boottime_ns: read_bt,
@@ -2694,6 +3071,264 @@ pub proof fn lemma_logcat_anchor_single_segment(
         let seg = lemma_single_candidate(s, jumps, cfg, header_wall_ns, read, segs);
         assert(segment_candidate(s, jumps, cfg, header_wall_ns, read, seg) == Some(c[0]));
     }
+}
+
+/// The first real-time bracket selects the segment fix. Both directions include
+/// equality, also when the wall clock went backwards.
+pub proof fn lemma_wall_segment_selection(s: Seq<Triple>, header: i64, lo: int, hi: int, k: int)
+    requires
+        0 <= lo < hi <= s.len(),
+    ensures
+        wall_brackets_at(s, header, k) == (s[k].realtime_ns <= header <= s[k + 1].realtime_ns || s[k
+            + 1].realtime_ns <= header <= s[k].realtime_ns),
+        first_wall_bracket(s, header, lo, hi) matches Some(i) ==> segment_fix(s, header, lo, hi)
+            == bracket_fix(s[i], s[i + 1], header),
+        first_wall_bracket(s, header, lo, hi) is None ==> segment_fix(s, header, lo, hi)
+            == nearest_fix(s, header, lo, hi),
+{
+}
+
+/// Counting along segment boundaries fixes the candidate sequence even when two
+/// distinct segments produce identical times. Soundness and membership alone would
+/// allow a duplicate or an omitted candidate.
+pub proof fn lemma_candidates_per_segment(
+    s: Seq<Triple>,
+    j: Seq<usize>,
+    cfg: ClockCfg,
+    header: i64,
+    read: Option<i64>,
+    n: int,
+)
+    requires
+        0 <= n <= j.len() + 1,
+    ensures
+        candidates_upto(s, j, cfg, header, read, n) == Seq::new(n as nat, |k: int| k).filter_map(
+            |k: int| segment_candidate(s, j, cfg, header, read, k),
+        ),
+    decreases n,
+{
+    if n > 0 {
+        lemma_candidates_per_segment(s, j, cfg, header, read, n - 1);
+        let ids = Seq::new(n as nat, |k: int| k);
+        let prior = Seq::new((n - 1) as nat, |k: int| k);
+        assert(ids.drop_last() =~= prior);
+        if let Some(c) = segment_candidate(s, j, cfg, header, read, n - 1) {
+            let prefix = candidates_upto(s, j, cfg, header, read, n - 1);
+            assert(prefix + seq![c] =~= prefix.push(c));
+        }
+    }
+}
+
+/// C-8: use the actual jump endpoints, independently of the predicates used in the loop.
+pub proof fn lemma_wall_jump_tests(s: Seq<Triple>, j: usize, read: i64, bt: i64)
+    requires
+        j + 1 < s.len(),
+    ensures
+        read_in_jump(s, j, read) == (s[j as int].boottime_ns <= read <= s[j + 1].boottime_ns),
+        spans_jump(s, j, bt, read) == (bt <= s[j + 1].boottime_ns && bt <= s[j as int].boottime_ns
+            && s[j as int].boottime_ns <= read),
+{
+}
+
+/// C-9: the segment estimate determines the result in both directions. Freshness
+/// includes the threshold, then the causal ceiling includes its tolerance.
+pub proof fn lemma_stable_logcat_cases(
+    triples: &[Triple],
+    jumps: &[usize],
+    cfg: ClockCfg,
+    header: i64,
+    read: Option<i64>,
+    r: Placement,
+)
+    requires
+        map_logcat_wall.ensures((triples, jumps, cfg, header, read), r),
+        jumps@.len() == 0,
+    ensures
+        match segment_fix(triples@, header, 0, triples@.len() as int) {
+            None => r == (Placement::Unanchored { reason: Reason::NoClockAnchor }),
+            Some(f) => if f.distance_ns > cfg.max_anchor_age_ns {
+                r == match read {
+                    Some(t) => Placement::Bounded {
+                        min_boottime_ns: i64::MIN,
+                        max_boottime_ns: t,
+                        reason: Reason::ClockSyncStale,
+                    },
+                    None => Placement::Unanchored { reason: Reason::ClockSyncStale },
+                }
+            } else if read is Some && f.boottime_ns > read.unwrap() + cfg.wall_jump_threshold_ns {
+                r == (Placement::Bounded {
+                    min_boottime_ns: i64::MIN,
+                    max_boottime_ns: read.unwrap(),
+                    reason: Reason::DeviceWallJumpSpanned,
+                })
+            } else {
+                r == (Placement::Anchored {
+                    boottime_ns: f.boottime_ns,
+                    half_width_ns: f.half_width_ns,
+                    kind: AnchorKind::LogcatHeaderWall,
+                })
+            },
+        },
+{
+}
+
+/// C-9: the nearest sample's tie-break, exact uncertainty and fit, on any segment.
+pub proof fn lemma_nearest_segment_fix(s: Seq<Triple>, header: i64, lo: int, hi: int)
+    requires
+        0 <= lo < hi <= s.len(),
+    ensures
+        ({
+            let k = nearest_wall_index(s, header, lo, hi);
+            let dist = vstd::math::abs(s[k].realtime_ns - header);
+            let off = s[k].realtime_ns - s[k].boottime_ns;
+            let left = if lo < k {
+                vstd::math::abs(s[k - 1].realtime_ns - s[k - 1].boottime_ns - off) as int
+            } else {
+                0
+            };
+            let right = if k + 1 < hi {
+                vstd::math::abs(s[k + 1].realtime_ns - s[k + 1].boottime_ns - off) as int
+            } else {
+                0
+            };
+            let width = vstd::math::min(u64::MAX as int, vstd::math::max(left, right));
+            &&& lo <= k < hi
+            &&& forall|i: int|
+                lo <= i < hi ==> dist <= vstd::math::abs((#[trigger] s[i]).realtime_ns - header)
+            &&& forall|i: int|
+                lo <= i < k ==> dist < vstd::math::abs((#[trigger] s[i]).realtime_ns - header)
+            &&& nearest_fix(s, header, lo, hi) == (if i64::MIN <= header - off <= i64::MAX {
+                Some(
+                    WallFix {
+                        boottime_ns: (header - off) as i64,
+                        half_width_ns: width as u64,
+                        distance_ns: dist as i128,
+                    },
+                )
+            } else {
+                None
+            })
+        }),
+{
+    lemma_nearest_wall_index(s, header, lo, hi);
+}
+
+/// C-10: segment boundaries, both range limits, and the read ceiling determine
+/// candidacy. Requiring membership in the range alone would allow dropping valid fixes.
+pub proof fn lemma_segment_candidate_cases(
+    s: Seq<Triple>,
+    j: Seq<usize>,
+    cfg: ClockCfg,
+    header: i64,
+    read: Option<i64>,
+    k: int,
+)
+    requires
+        0 <= k <= j.len(),
+    ensures
+        ({
+            let lo = if k == 0 {
+                0
+            } else {
+                j[k - 1] + 1
+            };
+            let hi = if k == j.len() {
+                s.len() as int
+            } else {
+                j[k] + 1
+            };
+            segment_candidate(s, j, cfg, header, read, k) == match segment_fix(s, header, lo, hi) {
+                Some(f) if s[lo].boottime_ns - cfg.max_anchor_age_ns <= f.boottime_ns <= s[hi
+                    - 1].boottime_ns + cfg.max_anchor_age_ns && (read is None || f.boottime_ns
+                    <= read.unwrap() + cfg.wall_jump_threshold_ns) => Some(
+                    Candidate { boottime_ns: f.boottime_ns, half_width_ns: f.half_width_ns },
+                ),
+                _ => None,
+            }
+        }),
+{
+}
+
+/// C-8/C-10: on a jump-bearing epoch, a lone candidate anchors if and only if no
+/// jump contains the read or lies between the candidate and the read.
+pub proof fn lemma_lone_logcat_candidate(
+    triples: &[Triple],
+    jumps: &[usize],
+    cfg: ClockCfg,
+    header: i64,
+    read: Option<i64>,
+    r: Placement,
+)
+    requires
+        jumps_ok(jumps@, triples@.len() as int),
+        jumps@.len() > 0,
+        map_logcat_wall.ensures((triples, jumps, cfg, header, read), r),
+        candidates_upto(triples@, jumps@, cfg, header, read, jumps@.len() as int + 1).len() == 1,
+    ensures
+        ({
+            let c = candidates_upto(
+                triples@,
+                jumps@,
+                cfg,
+                header,
+                read,
+                jumps@.len() as int + 1,
+            )[0];
+            let blocked = read matches Some(t) && exists|k: int|
+                {
+                    let j = #[trigger] jumps@[k];
+                    let start = triples@[j as int].boottime_ns;
+                    let end = triples@[j + 1].boottime_ns;
+                    &&& 0 <= k < jumps@.len()
+                    &&& start <= t
+                    &&& t <= end || (c.boottime_ns <= start && c.boottime_ns <= end)
+                };
+            r == if blocked {
+                Placement::Bounded {
+                    min_boottime_ns: i64::MIN,
+                    max_boottime_ns: read.unwrap(),
+                    reason: Reason::DeviceWallJumpSpanned,
+                }
+            } else {
+                Placement::Anchored {
+                    boottime_ns: c.boottime_ns,
+                    half_width_ns: c.half_width_ns,
+                    kind: AnchorKind::LogcatHeaderWall,
+                }
+            }
+        }),
+{
+    assert(jumps@[0] + 1 < triples@.len());
+}
+
+/// C-10: when zero or multiple segments remain and the read was outside every
+/// jump, use the ambiguous placement for exactly those candidates.
+pub proof fn lemma_ambiguous_logcat_cases(
+    triples: &[Triple],
+    jumps: &[usize],
+    cfg: ClockCfg,
+    header: i64,
+    read: Option<i64>,
+    r: Placement,
+)
+    requires
+        jumps_ok(jumps@, triples@.len() as int),
+        jumps@.len() > 0,
+        map_logcat_wall.ensures((triples, jumps, cfg, header, read), r),
+        candidates_upto(triples@, jumps@, cfg, header, read, jumps@.len() as int + 1).len() != 1,
+        read matches Some(t) ==> forall|k: int|
+            {
+                let j = #[trigger] jumps@[k];
+                0 <= k < jumps@.len() ==> !(triples@[j as int].boottime_ns <= t <= triples@[j
+                    + 1].boottime_ns)
+            },
+    ensures
+        r == degraded_placement(
+            candidates_upto(triples@, jumps@, cfg, header, read, jumps@.len() as int + 1),
+            read,
+        ),
+{
+    assert(jumps@[0] + 1 < triples@.len());
 }
 
 /// C-10: the segment a candidate came from.

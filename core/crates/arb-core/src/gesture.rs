@@ -341,10 +341,13 @@ mod tests {
             let (x1, x2) = (x_fractions.0.min(x_fractions.1) * dw, x_fractions.0.max(x_fractions.1) * dw);
             let (y1, y2) = (y_fractions.0.min(y_fractions.1) * dh, y_fractions.0.max(y_fractions.1) * dh);
             let map = |x, y| super::map_touch_to_frame(x, y, Some(display_w), Some(display_h), frame_w, frame_h);
-            let first = map(x1, y1);
-            let second = map(x2, y2);
-            proptest::prop_assert!(first.is_some() && second.is_some(), "in-range touches map");
-            let ((fx1, fy1), (fx2, fy2)) = (first.unwrap_or_default(), second.unwrap_or_default());
+            let (Some((fx1, fy1)), Some((fx2, fy_at_y1)), Some((fx_at_x1, fy2))) =
+                (map(x1, y1), map(x2, y1), map(x1, y2))
+            else {
+                return Err(proptest::test_runner::TestCaseError::fail("in-range touches must map"));
+            };
+            proptest::prop_assert_eq!(fy_at_y1.to_bits(), fy1.to_bits(), "moving on X preserves Y");
+            proptest::prop_assert_eq!(fx_at_x1.to_bits(), fx1.to_bits(), "moving on Y preserves X");
             proptest::prop_assert!(fx1 <= fx2, "x order: {x1} -> {fx1}, {x2} -> {fx2}");
             proptest::prop_assert!(fy1 <= fy2, "y order: {y1} -> {fy1}, {y2} -> {fy2}");
             proptest::prop_assert!(0.0 <= fx1 && fx2 <= f64::from(frame_w - 1), "x inside the frame");

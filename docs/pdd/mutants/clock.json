@@ -1065,6 +1065,102 @@
       "replace": "                0 <= q < jumps.len() ==> rebased.contains(",
       "why": "C-1 の過大主張。捨てた triple から始まる jump も残ると言い直す。そのような jump は忘れる。",
       "witness": "drain_oldest_contract"
+    },
+    {
+      "id": "clock-a01-c4-width",
+      "file": "clock.rs",
+      "find": "saturated(magnitude(delta))",
+      "replace": "saturated(if delta > 1000 { delta + 1 } else { magnitude(delta) })",
+      "why": "C-4。正方向の変化が 1000 ns を超えたときに誤差幅を 1 ns 広げる。",
+      "witness": "lemma_selected_mono_pair"
+    },
+    {
+      "id": "clock-a02-c6-overflow-reason",
+      "file": "clock.rs",
+      "find": "} else if fits_i64(m + sleep_offset(first)) && sleep_offset(first) >= 0 {",
+      "replace": "} else if !fits_i64(m + sleep_offset(first)) { Placement::Unanchored { reason: Reason::NoClockAnchor } } else if fits_i64(m + sleep_offset(first)) && sleep_offset(first) >= 0 {",
+      "why": "C-6。先頭より前の外挿が表現不能なときに NoClockAnchor と誤分類する。",
+      "witness": "lemma_outside_mono_epoch"
+    },
+    {
+      "id": "clock-a03-c9-fresh",
+      "file": "clock.rs",
+      "find": "Some(fix) => if fix.distance_ns > cfg.max_anchor_age_ns {",
+      "replace": "Some(fix) => if fix.distance_ns > cfg.max_anchor_age_ns || (fix.distance_ns > 1000 && fix.distance_ns == cfg.max_anchor_age_ns) {",
+      "why": "C-9。寿命ちょうどで stale と誤分類する。",
+      "witness": "lemma_stable_logcat_cases"
+    },
+    {
+      "id": "clock-a04-c8-jump",
+      "file": "clock.rs",
+      "find": "s[j as int].boottime_ns <= read_bt <= s[j + 1].boottime_ns",
+      "replace": "s[j as int].boottime_ns <= read_bt <= s[j + 1].boottime_ns && read_bt != i64::MIN",
+      "why": "C-8。読み取りが i64::MIN で始まるジャンプの端点を除外する。",
+      "witness": "lemma_wall_jump_tests"
+    },
+    {
+      "id": "clock-a05-c10-range",
+      "file": "clock.rs",
+      "find": "Some(fix) => if s[lo].boottime_ns - cfg.max_anchor_age_ns <= fix.boottime_ns",
+      "replace": "Some(fix) => if header != i64::MAX && s[lo].boottime_ns - cfg.max_anchor_age_ns <= fix.boottime_ns",
+      "why": "C-10。i64::MAX のヘッダが条件を満たしても区間候補を落とす。",
+      "witness": "lemma_segment_candidate_cases"
+    },
+    {
+      "id": "clock-a06-c10-spans",
+      "file": "clock.rs",
+      "find": "&&& candidate_bt <= s[j + 1].boottime_ns",
+      "replace": "&&& read_bt != i64::MAX\n    &&& candidate_bt <= s[j + 1].boottime_ns",
+      "why": "C-10。i64::MAX の読み取りでジャンプのまたぎを無視する。",
+      "witness": "lemma_wall_jump_tests"
+    },
+    {
+      "id": "clock-a07-cap-equality",
+      "file": "clock.rs",
+      "find": "if e.triples.len() > cap {",
+      "replace": "if e.triples.len() >= cap {",
+      "why": "C-1。上限ちょうどで履歴を削る。",
+      "witness": "bound_epoch_history"
+    },
+    {
+      "id": "clock-a08-cap-half-plus-one",
+      "file": "clock.rs",
+      "find": "drain_oldest(&mut triples, &mut jumps, cap / 2);",
+      "replace": "drain_oldest(&mut triples, &mut jumps, cap / 2 + 1);",
+      "why": "C-1。切り詰めで 1 件余分に捨てる。",
+      "witness": "bound_epoch_history"
+    },
+    {
+      "id": "clock-a09-cap-weakened-contract",
+      "file": "clock.rs",
+      "find": "if s.len() > cap {\n                &&& final(e).model().0",
+      "replace": "if s.len() > cap {\n                &&& true || final(e).model().0",
+      "why": "C-1。保持された triple 列との対応を新しい入口の事後条件から落とす。",
+      "witness": "live_history_contract"
+    },
+    {
+      "id": "clock-a10-candidate-suppress-single",
+      "file": "clock.rs",
+      "find": "} else if c.len() == 1 && !(read is Some && spans_any_jump",
+      "replace": "} else if header != i64::MAX && c.len() == 1 && !(read is Some && spans_any_jump",
+      "why": "C-10。ジャンプをまたがない有効な単独候補を落とす。",
+      "witness": "lemma_lone_logcat_candidate"
+    },
+    {
+      "id": "clock-a11-stable-width-nearest",
+      "file": "clock.rs",
+      "find": "if prev_drift >= next_drift {\n                        prev_drift",
+      "replace": "if prev_drift >= next_drift {\n                        prev_drift + 1",
+      "why": "C-9。最寄り標本の誤差幅を不当に広げる。",
+      "witness": "lemma_nearest_segment_fix"
+    },
+    {
+      "id": "clock-a12-prefix-loses-segment",
+      "file": "clock.rs",
+      "find": "Some(c) => head.push(c),",
+      "replace": "Some(c) => if segs > 20 { head } else { head.push(c) },",
+      "why": "C-10。21 区間目以降の候補を取りこぼす。",
+      "witness": "lemma_candidates_per_segment"
     }
   ]
 }

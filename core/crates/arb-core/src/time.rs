@@ -454,24 +454,18 @@ impl Default for ClockTimelineConfig {
     }
 }
 
-/// Anchors of one boot epoch.
-///
-/// `triples` and `wall_jump_indices` are written only by `clock::ingest_triple` and
-/// `clock::drain_oldest`. Those keep both device clocks ordered and every jump index on a stored
-/// pair (`docs/pdd/INTENT-007-clock-mapping.md`, C-1), which the logcat mapping requires.
+/// Anchors and host synchronization probes belonging to one boot.
 #[derive(Debug, Clone)]
 struct BootEpochState {
-    triples: Vec<clock::Triple>,
+    clock: clock::Epoch,
     valid_probes: Vec<PcSyncProbe>,
-    wall_jump_indices: Vec<usize>,
 }
 
 impl BootEpochState {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
-            triples: Vec::new(),
+            clock: clock::empty_epoch(),
             valid_probes: Vec::new(),
-            wall_jump_indices: Vec::new(),
         }
     }
 }
@@ -510,9 +504,7 @@ impl ClockTimeline {
         self.epochs
             .retain(|id, _| Some(id) == self.current_boot_id.as_ref());
         for epoch in self.epochs.values_mut() {
-            if epoch.triples.len() > CAP {
-                clock::drain_oldest(&mut epoch.triples, &mut epoch.wall_jump_indices, CAP / 2);
-            }
+            clock::bound_epoch_history(&mut epoch.clock, CAP);
             if epoch.valid_probes.len() > CAP {
                 epoch.valid_probes.drain(..CAP / 2);
             }
@@ -591,13 +583,10 @@ impl ClockTimeline {
             .entry(triple.boot_id.clone())
             .or_insert_with(BootEpochState::new);
 
-        let start_boottime_ns = epoch.triples.last().map(|prev| prev.boottime_ns);
-        let decision = clock::ingest_triple(
-            &mut epoch.triples,
-            &mut epoch.wall_jump_indices,
-            triple.readings(),
-            self.config.kernel(),
-        );
+        let (triples, _) = clock::epoch_slices(&epoch.clock);
+        let start_boottime_ns = triples.last().map(|prev| prev.boottime_ns);
+        let decision =
+            clock::ingest_epoch(&mut epoch.clock, triple.readings(), self.config.kernel());
         if !decision.accept {
             return Vec::new();
         }
@@ -780,9 +769,10 @@ impl ClockTimeline {
                 reason: UncertaintyReason::NoClockAnchor,
             };
         };
+        let (triples, _) = clock::epoch_slices(&epoch.clock);
         Self::map_monotonic_in_epoch(
             &self.config,
-            &epoch.triples,
+            triples,
             boot_id,
             monotonic_ns,
             semantics,
@@ -834,10 +824,11 @@ impl ClockTimeline {
                 reason: UncertaintyReason::NoClockAnchor,
             };
         };
+        let (triples, jumps) = clock::epoch_slices(&epoch.clock);
         Self::map_logcat_wall_in_epoch(
             &self.config,
-            &epoch.triples,
-            &epoch.wall_jump_indices,
+            triples,
+            jumps,
             boot_id,
             header_epoch_ns,
             device_read_boottime_ns,
@@ -1402,11 +1393,8 @@ pub fn best_sync_probe_offset(
         let start = times
             .windows(2)
             .rposition(|pair| {
-                clock::wall_jump_between(
-                    pair[0].readings(),
-                    pair[1].readings(),
-                    DEFAULT_DISCONTINUITY_THRESHOLD_NS,
-                )
+                pair[0].wall_offset_ns().abs_diff(pair[1].wall_offset_ns())
+                    > u128::from(DEFAULT_DISCONTINUITY_THRESHOLD_NS)
             })
             .map_or(0, |i| i + 1);
         segments.insert(*boot, (&times[start..], start != 0));
