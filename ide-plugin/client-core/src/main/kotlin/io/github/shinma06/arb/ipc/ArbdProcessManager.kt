@@ -26,11 +26,15 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Parent-bound lifecycle ([parentBound] `= true`, always used by the IDE plugin): `arbd` is
  * launched with `--exit-on-stdin-eof` and this JVM keeps the write end of its stdin pipe for as
- * long as it lives, so the kernel stops `arbd` whenever the IDE exits, crashes or is killed. A
- * running daemon that is not parent-bound (an older plugin's, `arb-cli --auto-start`'s, or one a
- * user started by hand) is replaced by a parent-bound one; a daemon already bound to a live parent
- * (this IDE, or another running IDE) is used as is. [stopManagedDaemon] stops the daemon this JVM
- * launched.
+ * long as it lives, so the kernel stops the `arbd` this JVM launched whenever the IDE exits,
+ * crashes or is killed.
+ *
+ * A healthy running daemon is reused as it is, whoever started it: one bound to a live parent
+ * (this IDE, or another running IDE) and equally a standalone one (`arb-tray`, `arb-cli`, started
+ * by hand). The IDE never replaces a daemon that needs no upgrade, so a recorder a human started
+ * outside the IDE keeps running after the IDE exits (S1 "healthy same-version daemon is reused,
+ * never replaced"). Only a stale daemon (upgrade) or an explicit [restartDaemon] hands over.
+ * [stopManagedDaemon] stops the daemon this JVM launched and no other.
  */
 class ArbdProcessManager(
     val paths: ArbPaths = ArbPaths.resolve(),
@@ -253,6 +257,66 @@ class ArbdProcessManager(
     }
 
     /**
+     * The start decision of [connectOrSpawn], taken before anything is started or stopped. It is
+     * the IDE side of the S1 lifecycle model (`docs/specs/lifecycle-s1-traces.json`), replayed
+     * step by step by `PddS1LifecycleTraceReplayTest`.
+     */
+    internal sealed interface StartPlan {
+        /** A healthy daemon answers: use it as it is, bound to a parent or not (S1 reuse rule). */
+        data class Reuse(val connected: ConnectedDaemon) : StartPlan
+
+        /** A stale daemon answers: ask it to hand over, then start [binary]. */
+        data class Upgrade(
+            val connected: ConnectedDaemon,
+            val binary: Path,
+            val reason: String,
+            val identityUpgrade: Boolean,
+        ) : StartPlan
+
+        /** Nothing answers while the daemon this JVM launched is still starting: wait for it. */
+        data class Await(val process: Process) : StartPlan
+
+        /** Nothing answers: start [binary]. */
+        data class Spawn(val binary: Path) : StartPlan
+    }
+
+    /**
+     * Probes the endpoint and decides what [connectOrSpawn] does next. Starts and stops nothing;
+     * the caller owns the connection of a [StartPlan.Reuse] / [StartPlan.Upgrade].
+     */
+    @Throws(IOException::class)
+    internal fun planStart(): StartPlan {
+        val resolvedBinary = resolveDaemonBinary()
+        val bundledBinary = resolveBundledBinary(os.executableName("arbd"))
+
+        // Only auto-upgrade when the bundled binary is what a respawn would actually launch;
+        // otherwise a custom/env binary older than the bundled one would loop restart forever.
+        val upgradeTarget = bundledBinary?.takeIf { it == resolvedBinary }
+        return when (val probe = probeRunningDaemon(paths.ipcEndpoint(), upgradeTarget)) {
+            // Reuse rule (S1): a healthy daemon is never replaced, bound to a parent or not.
+            is ProbeResult.Healthy -> StartPlan.Reuse(probe.connected)
+            is ProbeResult.Stale -> {
+                if (resolvedBinary == null) {
+                    probe.connected.client.close()
+                    throw IOException(
+                        "Running arbd is incompatible (${probe.reason}) and no newer arbd binary was found.",
+                    )
+                }
+                StartPlan.Upgrade(probe.connected, resolvedBinary, probe.reason, probe.identityUpgrade)
+            }
+            // A live managed daemon that does not answer yet is still starting (slow disk,
+            // antivirus scan) or its pipe is momentarily busy: wait for it. Respawning would
+            // close its stdin and stop a healthy `arbd` (an IOException retries next tick).
+            ProbeResult.NotRunning -> managedDaemonProcess()?.let { StartPlan.Await(it) }
+                ?: StartPlan.Spawn(
+                    resolvedBinary ?: throw IOException(
+                        "Could not locate arbd binary. Set $ENV_ARB_DAEMON_PATH or build core/target/debug/${os.executableName("arbd")}.",
+                    ),
+                )
+        }
+    }
+
+    /**
      * Connects to an already-running `arbd`, auto-upgrading transparently if the running daemon is
      * stale (missing required `config.get` RPC or strictly older than the bundled plugin binary),
      * or lazily spawns `arbd` and waits until `system.hello` succeeds.
@@ -260,46 +324,40 @@ class ArbdProcessManager(
     @Throws(IOException::class)
     fun connectOrSpawn(startupTimeout: Duration = DEFAULT_STARTUP_TIMEOUT): ConnectedDaemon {
         val endpoint = paths.ipcEndpoint()
-        val resolvedBinary = resolveDaemonBinary()
-        val bundledBinary = resolveBundledBinary(os.executableName("arbd"))
-
-        // Only auto-upgrade when the bundled binary is what a respawn would actually launch;
-        // otherwise a custom/env binary older than the bundled one would loop restart forever.
-        val upgradeTarget = bundledBinary?.takeIf { it == resolvedBinary }
-        when (val probe = probeRunningDaemon(endpoint, upgradeTarget)) {
-            is ProbeResult.Healthy -> {
-                if (!parentBound || probe.connected.hello.parentBound || managedDaemonProcess()?.pid() == probe.connected.hello.pid ||
-                    resolvedBinary == null
-                ) {
-                    return probe.connected
-                }
-                val connected = probe.connected
-                return replaceConnectedDaemon(connected, resolvedBinary, startupTimeout, identityUpgrade = false)
-            }
-            is ProbeResult.Stale -> {
-                val upgradeBin = resolvedBinary
-                    ?: throw IOException(
-                        "Running arbd is incompatible (${probe.reason}) and no newer arbd binary was found.",
-                    )
-                val next = replaceConnectedDaemon(probe.connected, upgradeBin, startupTimeout, probe.identityUpgrade)
-                if (!probe.identityUpgrade && next === probe.connected) {
+        return when (val plan = planStart()) {
+            is StartPlan.Reuse -> plan.connected
+            is StartPlan.Upgrade -> {
+                val next = replaceConnectedDaemon(plan.connected, plan.binary, startupTimeout, plan.identityUpgrade)
+                if (!plan.identityUpgrade && next === plan.connected) {
                     next.client.close()
-                    throw IOException("Incompatible arbd cannot hand over safely: ${probe.reason}")
+                    throw IOException("Incompatible arbd cannot hand over safely: ${plan.reason}")
                 }
-                return next
+                next
             }
-            ProbeResult.NotRunning -> {
-                // A live managed daemon that does not answer yet is still starting (slow disk,
-                // antivirus scan) or its pipe is momentarily busy: wait for it. Respawning would
-                // close its stdin and stop a healthy `arbd` (an IOException retries next tick).
-                managedDaemonProcess()?.let { return waitForHello(endpoint, startupTimeout, it) }
-                val binary = resolvedBinary
-                    ?: throw IOException(
-                        "Could not locate arbd binary. Set $ENV_ARB_DAEMON_PATH or build core/target/debug/${os.executableName("arbd")}.",
-                    )
-                return spawnAndAwaitHello(binary, endpoint, startupTimeout)
-            }
+            is StartPlan.Await -> waitForHello(endpoint, startupTimeout, plan.process)
+            is StartPlan.Spawn -> spawnAndAwaitHello(plan.binary, endpoint, startupTimeout)
         }
+    }
+
+    /**
+     * Asks [connected] to exit for a replacement. `true`: it agreed, its connection is closed and
+     * an [identityUpgrade] is spent. `false`: the daemon and the connection stay as they are — a
+     * daemon bound to another live parent is never asked, and a daemon with running work (or one
+     * too old to reserve the handover) refuses.
+     */
+    internal fun requestHandover(connected: ConnectedDaemon, identityUpgrade: Boolean): Boolean {
+        val rpc = connected.client
+        try {
+            val owner = handoverOwner.takeIf { managedDaemonProcess()?.pid() == connected.hello.pid }
+            if (connected.hello.parentBound && owner == null) return false
+            if (!requestHandoverShutdown(rpc, owner)) return false
+        } catch (e: Exception) {
+            rpc.close()
+            throw e
+        }
+        rpc.close()
+        if (identityUpgrade) tryClaimIdentityUpgrade()
+        return true
     }
 
     private fun replaceConnectedDaemon(
@@ -308,18 +366,8 @@ class ArbdProcessManager(
         timeout: Duration,
         identityUpgrade: Boolean,
     ): ConnectedDaemon {
-        val rpc = connected.client
         val oldProcess = ProcessHandle.of(connected.hello.pid).orElse(null)
-        try {
-            val owner = handoverOwner.takeIf { managedDaemonProcess()?.pid() == connected.hello.pid }
-            if (connected.hello.parentBound && owner == null) return connected
-            if (!requestHandoverShutdown(rpc, owner)) return connected
-        } catch (e: Exception) {
-            rpc.close()
-            throw e
-        }
-        rpc.close()
-        if (identityUpgrade) tryClaimIdentityUpgrade()
+        if (!requestHandover(connected, identityUpgrade)) return connected
         if (oldProcess != null && oldProcess.isAlive) {
             try {
                 oldProcess.onExit().get(timeout.toMillis(), TimeUnit.MILLISECONDS)

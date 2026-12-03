@@ -16,12 +16,8 @@ data class ArbPaths(
     val os: HostOs = HostOs.detect(),
     val explicitEndpoint: String? = null,
 ) {
-    fun lockFile(): Path = runtimeDir.resolve("arbd.lock")
-
     /** `arb-tray`'s single-instance lock; holds the PID of its last owner (`arb-tray/instance.rs`). */
     fun trayLockFile(): Path = runtimeDir.resolve("arb-tray.lock")
-
-    fun shmDir(): Path = runtimeDir.resolve("shm")
 
     /**
      * Platform-appropriate local IPC endpoint:

@@ -1,24 +1,25 @@
 //! S3 capture intent, restart and delayed device attachment.
 
+use serde::{Deserialize, Serialize};
 use stateright::{Checker, Model, Property};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct AttachToken {
-    serial: u8,
-    generation: u8,
+pub(crate) struct AttachToken {
+    pub(crate) serial: u8,
+    pub(crate) generation: u8,
 }
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct AttachState {
-    selected: AttachToken,
-    persisted_serial: u8,
-    pending: Option<AttachToken>,
-    live: Option<AttachToken>,
-    pressure: bool,
-    armed: bool,
-    rearmed: bool,
+pub(crate) struct AttachState {
+    pub(crate) selected: AttachToken,
+    pub(crate) persisted_serial: u8,
+    pub(crate) pending: Option<AttachToken>,
+    pub(crate) live: Option<AttachToken>,
+    pub(crate) pressure: bool,
+    pub(crate) armed: bool,
+    pub(crate) rearmed: bool,
 }
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum AttachAction {
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub(crate) enum AttachAction {
     Begin,
     Finish,
     Select(u8),
@@ -27,7 +28,21 @@ enum AttachAction {
     Rearm(Option<u8>),
     Restart,
 }
-struct AttachModel;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum AttachMutation {
+    #[default]
+    None,
+    /// `Finish` attaches a stale pending token whose serial/generation no longer matches.
+    StaleFinishAttaches,
+    /// `Select` changes runtime target without persisting `persisted_serial`.
+    SelectForgetsPersist,
+    /// `Restart` resets `selected.serial` to 0 instead of `persisted_serial`.
+    RestartDropsSerial,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AttachModel {
+    pub(crate) mutation: AttachMutation,
+}
 impl Model for AttachModel {
     type State = AttachState;
     type Action = AttachAction;
@@ -69,12 +84,17 @@ impl Model for AttachModel {
             }
             Finish => {
                 let token = n.pending.take()?;
-                if s.armed && !s.pressure && token == s.selected {
+                if s.armed
+                    && !s.pressure
+                    && (token == s.selected || self.mutation == AttachMutation::StaleFinishAttaches)
+                {
                     n.live = Some(token);
                 }
             }
             Select(serial) if s.selected.generation < 2 => {
-                n.persisted_serial = serial;
+                if self.mutation != AttachMutation::SelectForgetsPersist {
+                    n.persisted_serial = serial;
+                }
                 n.selected = AttachToken {
                     serial,
                     generation: s.selected.generation + 1,
@@ -92,7 +112,11 @@ impl Model for AttachModel {
             Restart => {
                 n.live = None;
                 n.pending = None;
-                n.selected.serial = s.persisted_serial;
+                n.selected.serial = if self.mutation == AttachMutation::RestartDropsSerial {
+                    0
+                } else {
+                    s.persisted_serial
+                };
             }
             Rearm(serial) if !s.pressure && !s.armed => {
                 if let Some(serial) = serial {
@@ -138,7 +162,7 @@ impl Model for AttachModel {
 }
 #[test]
 fn s3_delayed_attach_model() {
-    let checker = AttachModel.checker().spawn_bfs().join();
+    let checker = AttachModel::default().checker().spawn_bfs().join();
     println!("S3 attach: {} unique states", checker.unique_state_count());
     checker.assert_properties();
 }
@@ -152,16 +176,16 @@ fn s3_delayed_attach_model() {
 // commits `(enabled=true, serial)` in one write. A start never takes over a held reservation.
 // ---------------------------------------------------------------------------------------------
 
-const TYPO: u8 = 2;
+pub(crate) const TYPO: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct Persisted {
-    enabled: bool,
-    serial: Option<u8>,
+pub(crate) struct Persisted {
+    pub(crate) enabled: bool,
+    pub(crate) serial: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Reservation {
+pub(crate) enum Reservation {
     /// Auto-attach discovery for the persisted preference.
     Auto,
     /// A `capture.start` attach; `Some` is an explicit, still tentative serial.
@@ -169,7 +193,7 @@ enum Reservation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Reply {
+pub(crate) enum Reply {
     Started,
     AlreadyActive,
     Waiting,
@@ -178,30 +202,30 @@ enum Reply {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct StartState {
-    online: [bool; 2],
-    persisted: Persisted,
-    live: Option<u8>,
-    reservation: Option<Reservation>,
+pub(crate) struct StartState {
+    pub(crate) online: [bool; 2],
+    pub(crate) persisted: Persisted,
+    pub(crate) live: Option<u8>,
+    pub(crate) reservation: Option<Reservation>,
     /// Snapshot taken when the pending start was admitted.
-    admitted: Option<(Persisted, Option<u8>)>,
-    reply: Option<Reply>,
+    pub(crate) admitted: Option<(Persisted, Option<u8>)>,
+    pub(crate) reply: Option<Reply>,
     /// Ghost: a failed start changed `persisted` or the live session.
-    failure_mutated: bool,
+    pub(crate) failure_mutated: bool,
     /// Ghost: an auto-attach reservation vanished without its own outcome, stop or restart.
-    auto_lost: bool,
+    pub(crate) auto_lost: bool,
     /// Ghost: serials that were observed `Selected` by an explicit start.
-    selected_seen: [bool; 3],
+    pub(crate) selected_seen: [bool; 3],
     /// Ghost: the explicit pin was confirmed, then unplugged, replugged and re-attached.
-    reattach: u8,
+    pub(crate) reattach: u8,
     /// A second start queued behind a held reservation; `true` once a stop overtook it.
-    queued: Option<(Option<u8>, bool)>,
+    pub(crate) queued: Option<(Option<u8>, bool)>,
     /// Ghost: a queued start was admitted although a stop arrived while it waited.
-    resumed_after_stop: bool,
+    pub(crate) resumed_after_stop: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum StartAction {
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub(crate) enum StartAction {
     Plug(u8),
     Unplug(u8),
     Start(Option<u8>),
@@ -212,6 +236,18 @@ enum StartAction {
     Ack,
     /// The queued start polls the reservation again (`StartAdmission::Busy` loop).
     Retry,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum StartMutation {
+    #[default]
+    None,
+    /// Failed explicit start persists the typo/offline serial into `config.json`.
+    PersistTypoOnNotFound,
+    /// Auto-attach ignores the persisted pin and switches to another online device (breaks DS-07).
+    AutoAttachSwitchesFromPin,
+    /// A queued start still admits after `Stop` incremented `stop_epoch`.
+    QueuedStartResumesAfterStop,
 }
 
 /// `admit_capture_start`: `false` means `Busy` (a reservation is held and nothing changed).
@@ -261,7 +297,10 @@ fn select(s: &StartState, preferred: Option<u8>) -> Option<u8> {
     }
 }
 
-struct StartModel;
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StartModel {
+    pub(crate) mutation: StartMutation,
+}
 impl Model for StartModel {
     type State = StartState;
     type Action = StartAction;
@@ -343,8 +382,13 @@ impl Model for StartModel {
             AttachDone => match s.reservation? {
                 Reservation::Auto => {
                     n.reservation = None;
+                    let preferred = if self.mutation == StartMutation::AutoAttachSwitchesFromPin {
+                        None
+                    } else {
+                        s.persisted.serial
+                    };
                     if s.persisted.enabled
-                        && let Some(serial) = select(s, s.persisted.serial)
+                        && let Some(serial) = select(s, preferred)
                     {
                         n.live = Some(serial);
                     }
@@ -366,7 +410,10 @@ impl Model for StartModel {
                                 n.reattach = 1;
                             }
                         }
-                        (Some(_), None) => {
+                        (Some(serial), None) => {
+                            if self.mutation == StartMutation::PersistTypoOnNotFound {
+                                n.persisted.serial = Some(serial);
+                            }
                             n.reply = Some(Reply::NotFound);
                             let (persisted, _) = s.admitted?;
                             n.failure_mutated |= n.persisted != persisted
@@ -394,7 +441,7 @@ impl Model for StartModel {
             }
             Retry if s.admitted.is_none() && s.reply.is_none() => {
                 let (arg, stale) = s.queued?;
-                if stale {
+                if stale && self.mutation != StartMutation::QueuedStartResumesAfterStop {
                     // `stop_epoch` changed while queued: cancelled, nothing admitted.
                     n.queued = None;
                     n.reply = Some(Reply::Conflict);
@@ -485,7 +532,12 @@ impl Model for StartModel {
 
 #[test]
 fn s3b_two_phase_explicit_start_model() {
-    let checker = StartModel.checker().spawn_bfs().join();
+    let checker = StartModel::default().checker().spawn_bfs().join();
     println!("S3b start: {} unique states", checker.unique_state_count());
     checker.assert_properties();
 }
+
+#[path = "pdd_replay/common.rs"]
+mod replay_common;
+#[path = "pdd_replay/s3_attach.rs"]
+mod s3_attach;

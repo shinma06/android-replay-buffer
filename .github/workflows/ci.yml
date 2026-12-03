@@ -64,7 +64,7 @@ jobs:
       - name: Prepare pinned Android SDK (android-37.2 + runner build-tools)
         shell: bash
         run: ./device-agent/scripts/setup-android-sdk.sh
-      - name: core/scripts/verify.sh (fmt / clippy / test / license / sara strict / REQ coverage)
+      - name: core/scripts/verify.sh (fmt / clippy / test / license / guards / sara strict / REQ coverage / MCP stdio schemas)
         run: ./core/scripts/verify.sh
       - name: cargo doc
         env:
@@ -211,6 +211,9 @@ jobs:
         run: |
           python3 core/scripts/check-architecture.py --self-test
           python3 core/scripts/check-architecture.py
+      - name: MCP stdio catalog and schemas (real arbd + arb-cli, 4 protocol versions)
+        # `cargo test` が作った debug の arbd / arb-cli を実 stdio で検査する。Linux は verify.sh が同じ検査を実行する。
+        run: ./core/scripts/check-mcp-schema.sh
       - name: Helper script self-tests
         run: |
           python3 core/scripts/devin_verify_player_matrix.py --self-test

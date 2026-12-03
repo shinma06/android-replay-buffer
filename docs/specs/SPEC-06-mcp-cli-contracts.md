@@ -32,6 +32,33 @@ ARB は受動的なフライトレコーダーで、端末を操作しない。�
 
 プロンプト `safe_cleanup_review` も撤去し、`prompts/get` は同じく `-32602` で残りのプロンプトを案内する。[非干渉境界](../../core/crates/arb-cli/src/mcp/boundary.rs)
 
+## デーモンの起動・停止と停止の記録 [実装済み]
+
+`arbd` を起動・停止するのは人間だけ。MCP は稼働中の `arbd` に接続するだけで、起動も停止も復活もしない。`arbd` が動いていないときの `tools/call` は 4 版とも次の同じ構造化エラーを返し、何も起動しない（`arb-cli --upgrade-if-needed mcp` も、稼働中の旧版を更新するだけで停止中のものは起動しない）。
+
+| 項目 | 値 |
+| --- | --- |
+| `isError` | `true` |
+| `error_code`／`rpc_code`／`kind`／`retryable` | `DAEMON_UNAVAILABLE`／`-32000`／`daemon_unavailable`／`false` |
+| `message` | `ARB daemon not running: …`（未起動か、人間が停止したかを続ける） |
+| `hint` | 人間に Android Studio・`arb-tray`・`arb-cli daemon start` での起動を依頼し、その後に再実行する |
+| `details` | `reason`（`daemon_not_running`／`stopped_by_user`）、`daemon_running: false`、`start_with`（起動手段の一覧） |
+
+MCP の整数引数は十進表記の値がスキーマの整数範囲に入る場合に受理する。指数や小数点を含む表記でも値を正確に保存し、端数は拒否する。
+
+人間が止めた `arbd` は、明示的に開始するまで自動起動されない。この「停止の記録」は `<runtime_dir>/arbd.stopped` に置く。
+
+| 操作 | 停止の記録 | 結果 |
+| --- | --- | --- |
+| `arb-cli daemon stop` | 終了を依頼する前に書く | 稼働中の `arbd` を終了する。`--auto-start` が付いていても停止のために起動しない。稼働していなければエラーを返すが記録は残す |
+| `arb-tray --auto-start` の定期確認、`arb-cli --auto-start <開始以外のコマンド>` | 読むだけ | 記録がある間は起動しない。トレイは終了せず「arbd 停止中（開始するまで自動起動しません）」と「録画デーモンを開始」を表示し、CLI は `arb-cli daemon start` を案内して失敗する |
+| `arb-cli daemon start`、`arb-cli --auto-start capture start`、トレイの「録画デーモンを開始」、`arb-tray --auto-start` の起動 | 消す | 明示的な開始として `arbd` を起動する |
+| `arbd` の起動（Android Studio による起動・再起動、端末からの直接起動を含む） | 消す | 明示的な開始で記録を解除する。定期確認から起動した子は待受けの公開後に停止記録を再確認し、競合した停止を尊重して終了する |
+
+Android Studio は開いている間、自分が親の `arbd` を所有する（[SPEC-01](SPEC-01-architecture.md)）。その `arbd` を `arb-cli daemon stop` で止めると、IDE の監視が再起動し、その起動で記録は消える。IDE が動いていなければ、常駐トレイは記録に従って停止のまま待つ。
+
+根拠は [MCP が起動しないことの実プロセス試験](../../core/crates/arb-cli/tests/mcp_never_starts_daemon.rs)、[常駐トレイ接続中の停止の実プロセス試験](../../core/crates/arb-tray/tests/daemon_stop_stays_stopped.rs)、S1 モデルの `CliDaemonStop`・`CliDaemonStart`・`AutoTrayTick` と[共有トレース](lifecycle-s1-traces.json)。
+
 ## バージョン交渉と結果 [実装済み]
 
 `arb-cli mcp` は stdin／stdout の改行区切り JSON-RPC 2.0 サーバー。`initialize` で指定された `2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` を返し、それ以外の文字列の版には `2025-11-25` を提示する。`initialize` は `params` オブジェクトの文字列 `protocolVersion` を必須とし、`params` の欠落・null・オブジェクト以外や `protocolVersion` の欠落・文字列以外・空白だけの文字列は `-32602`（`initialize requires params with protocolVersion`）。`initialize` が成功するまでは `initialize`・`ping`・通知（`notifications/cancelled` など）だけを受け付け、`tools/*`・`prompts/*`・`resources/*`・`completion/*`・`tasks/*`・`logging/*` は `-32002`（`Server not initialized; send initialize first.`）で拒否する（Round 8 E5）。`2025-06-18` 以降のバッチ要求は `-32600`。応答と通知は stdout 上で行を混ぜてはならない。`initialize` の `instructions` は英語の簡潔な手引き（1.2〜1.6 KB）で、目的と非干渉（端末を操作せず、録画・設定・削除は人間が管理）、3 つの最短手順（直近の不具合・クラッシュ、保存済みバンドルからの証跡クリップ、ライブ画面のスクリーンショット）、`crash_autosave.last_bundle_id` と `capture.buffer.can_save` の確認、停止後の保持バッファ末尾での保存、実測した画像コスト（`contact_sheet` は合成 JPEG 1 枚で約 70〜200 KB（5〜8 枚）、フレーム PNG は約 300〜850 KB、`arb_screenshot` のインライン PNG は約 300〜750 KB）と `detail: "summary"`、`arb_save`・`arb_save_and_inspect`・`arb_export_trim` は既定で同期（ローカルでは多くが 1〜2 秒）で、2025-11-25 の Task の 3 段階（`params.task: {}` → `tasks/get` → `tasks/result`）は長時間処理向けの任意機能であること、版ごとの結果形を案内する。

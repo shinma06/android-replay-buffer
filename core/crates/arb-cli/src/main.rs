@@ -25,10 +25,7 @@ use arb_os::paths::ArbPaths;
 use arb_os::shm::ShmFrameRingReader;
 use serde_json::{Value, json};
 
-use crate::rpc::{
-    AutoStartMode, RpcClient, RpcClientError, auto_start_timeout, spawn_daemon_process,
-    wait_for_daemon,
-};
+use crate::rpc::{AutoStartMode, RpcClient, RpcClientError};
 
 // Exit codes documented in `--help` (R3 S17).
 const EXIT_GENERAL_ERROR: u8 = 1;
@@ -1478,20 +1475,23 @@ fn execute(opts: &GlobalOptions, cmd: CommandSpec) -> Result<(), CliError> {
         return mcp::run_mcp_stdio(&paths);
     }
 
+    if matches!(cmd, CommandSpec::DaemonStop) {
+        return stop_daemon(&paths, opts.output);
+    }
+    // An explicit start ends a recorded human stop (SPEC-06 "停止の記録"): `daemon start` always,
+    // `capture start` when this invocation may start the daemon. Every other command leaves the
+    // record alone, so `--auto-start` never revives a daemon the human stopped.
+    if matches!(cmd, CommandSpec::DaemonStart)
+        || (opts.auto_start == AutoStartMode::Enabled
+            && matches!(cmd, CommandSpec::CaptureStart { .. }))
+    {
+        rpc::clear_user_stop(&paths)
+            .map_err(|e| CliError::general(format!("failed to clear the recorded stop: {e}")))?;
+    }
+
     if matches!(cmd, CommandSpec::DaemonStart) {
-        let endpoint = paths.ipc_endpoint();
-        let mut client = if let Ok(c) = RpcClient::connect_endpoint(&endpoint) {
-            c
-        } else {
-            let (mut child, log_path) = spawn_daemon_process(&paths).map_err(CliError::from_rpc)?;
-            wait_for_daemon(
-                &endpoint,
-                auto_start_timeout(),
-                Some(&mut child),
-                Some(&log_path),
-            )
-            .map_err(CliError::from_rpc)?
-        };
+        let mut client =
+            RpcClient::connect(&paths, AutoStartMode::Enabled).map_err(CliError::from_rpc)?;
         let hello = client.verify_hello().map_err(CliError::from_rpc)?;
         emit_value(opts.output, &hello, "arbd started");
         return Ok(());
@@ -1499,6 +1499,14 @@ fn execute(opts: &GlobalOptions, cmd: CommandSpec) -> Result<(), CliError> {
 
     let mut client = RpcClient::connect(&paths, opts.auto_start).map_err(CliError::from_rpc)?;
     dispatch_connected(&mut client, opts.output, cmd)
+}
+
+/// `daemon stop` is the human stop: recorded so that no auto-start client revives the daemon,
+/// and never starting a daemon just to stop it, whatever `--auto-start` says.
+fn stop_daemon(paths: &ArbPaths, output: OutputFormat) -> Result<(), CliError> {
+    let response = rpc::stop_daemon(paths).map_err(CliError::from_rpc)?;
+    emit_value(output, &response, "arbd shutdown requested");
+    Ok(())
 }
 
 fn dispatch_connected(

@@ -448,9 +448,6 @@ data class BundleCatalogState(
     val showTrashed: Boolean = true,
     val activeFilter: BundleFilter = BundleFilter.ALL,
 ) {
-    val visibleItems: List<BundleCatalogItem>
-        get() = if (showTrashed) items else items.filter { it.state == BundleLifecycleState.ACTIVE }
-
     val missingItems: List<BundleCatalogItem>
         get() = items.filter { it.isMissingOnDisk }
 
@@ -714,10 +711,6 @@ data class TimelineViewerState(
     /** Per-app extracted foreground log summaries (`app-logs/<package>.log`). */
     val appLogs: List<AppLogSummary>
         get() = summary.appLogs
-
-    /** `true` when this bundle was captured/saved in `logs_only` mode without a video track. */
-    val isLogsOnlyBundle: Boolean
-        get() = summary.bundleKind == BundleKind.LOGS_ONLY
 
     val unanchoredTruncatedCount: Long
         get() = summary.unanchoredSummary.truncatedCount

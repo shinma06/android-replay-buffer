@@ -44,6 +44,26 @@ impl Violation {
     fn count(field: &str, got: &Value, min: &Value, max: &Value) -> Self {
         Self::bounds(field, got, min, max, "item count", " items")
     }
+    fn beyond_64_bits(field: &str, got: &Value, min: &Value, max: &Value) -> Self {
+        let min = if min.is_null() {
+            json!(i64::MIN)
+        } else {
+            min.clone()
+        };
+        let max = if max.is_null() {
+            json!(u64::MAX)
+        } else {
+            max.clone()
+        };
+        let range = format!("{min}..={max}");
+        Self::new(
+            format!(
+                "{field} is an integer beyond the 64-bit range (received as {got}), outside {range}."
+            ),
+            json!({"field":field,"got":got,"min":min,"max":max}),
+            format!("Pass {field} within {range}."),
+        )
+    }
     fn bounds(field: &str, got: &Value, min: &Value, max: &Value, noun: &str, unit: &str) -> Self {
         let range = match (min.is_null(), max.is_null()) {
             (false, false) => format!("{min}..={max}{unit}"),
@@ -92,33 +112,6 @@ fn matches_type(kind: &str, v: &Value) -> bool {
         "number" => v.is_number(),
         "boolean" => v.is_boolean(),
         _ => false,
-    }
-}
-
-/// JSON Schema treats 1.0 and 1e0 as integers. Normalize those before serde's
-/// integer-only RPC decoder, without rounding a fractional argument.
-pub(super) fn normalize_integers(schema: &Value, v: &mut Value) {
-    if schema["type"] == "integer"
-        && v.is_f64()
-        && let Some(n) = v.as_f64()
-        && n.fract() == 0.0
-    {
-        let decimal = format!("{n:.0}");
-        if let Ok(n) = decimal.parse::<u64>() {
-            *v = n.into();
-        } else if let Ok(n) = decimal.parse::<i64>() {
-            *v = n.into();
-        }
-    } else if let Some(obj) = v.as_object_mut() {
-        for (k, value) in obj {
-            if let Some(field) = schema["properties"].get(k) {
-                normalize_integers(field, value);
-            }
-        }
-    } else if let Some(items) = v.as_array_mut() {
-        for item in items {
-            normalize_integers(&schema["items"], item);
-        }
     }
 }
 
@@ -244,6 +237,22 @@ fn validate_combinations(
 
 fn validate_value(schema: &Value, v: &Value, field: &str) -> Result<(), Violation> {
     let kind = &schema["type"];
+    let wants_integer = kind == "integer"
+        || kind
+            .as_array()
+            .is_some_and(|ks| ks.iter().any(|k| k == "integer"));
+    if wants_integer
+        && v.is_f64()
+        && v.as_f64()
+            .is_some_and(|n| n <= -9_223_372_036_854_775_808.0 || n >= 18_446_744_073_709_551_616.0)
+    {
+        return Err(Violation::beyond_64_bits(
+            field,
+            v,
+            &schema["minimum"],
+            &schema["maximum"],
+        ));
+    }
     let correct = if let Some(k) = kind.as_str() {
         matches_type(k, v)
     } else {

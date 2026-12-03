@@ -7,7 +7,7 @@ use semver::Version;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::{CliError, RpcClient, auto_start_timeout, rpc, wait_for_daemon};
+use crate::{CliError, RpcClient, rpc};
 
 fn is_retired_early(version: &Version) -> bool {
     let pre = version.pre.as_str();
@@ -86,14 +86,8 @@ pub(super) fn prepare(paths: &ArbPaths, start: rpc::AutoStartMode) -> Result<(),
     wait_for_daemon_locks(paths, Duration::from_secs(15))?;
 
     if start == rpc::AutoStartMode::Enabled {
-        let (mut child, log) = rpc::spawn_daemon_process(paths).map_err(CliError::from_rpc)?;
-        let mut new = wait_for_daemon(
-            &endpoint,
-            auto_start_timeout(),
-            Some(&mut child),
-            Some(&log),
-        )
-        .map_err(CliError::from_rpc)?;
+        // A stop recorded during handover takes priority over this client's automatic restart.
+        let mut new = RpcClient::connect(paths, start).map_err(CliError::from_rpc)?;
         let new_id = new.verify_hello().map_err(CliError::from_rpc)?;
         if !new_id["build_id"]
             .as_str()

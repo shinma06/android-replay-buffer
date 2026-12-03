@@ -1238,7 +1238,6 @@ fn registry(c: &mut Client) {
         if name == "arb_export_trim" {
             base["full_range"] = json!(true);
         }
-        validate::normalize_integers(input, &mut base);
         validate::validate(input, &base, name).unwrap_or_else(|e| panic!("{name}: {e}"));
         if base.get("bundle_id").is_some() {
             let mut absent = base.clone();

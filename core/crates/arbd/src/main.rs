@@ -22,7 +22,7 @@ use arbd::{DaemonConfig, DaemonServer};
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => status,
         Err(msg) => {
             eprintln!("arbd error: {msg}");
             ExitCode::FAILURE
@@ -30,7 +30,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
+fn path_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<PathBuf, String> {
+    args.next()
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{flag} requires a path value"))
+}
+
+fn run() -> Result<ExitCode, String> {
     let mut data_dir: Option<PathBuf> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut runtime_dir: Option<PathBuf> = None;
@@ -39,24 +45,9 @@ fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--data-dir" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "--data-dir requires a path value".to_owned())?;
-                data_dir = Some(PathBuf::from(val));
-            }
-            "--cache-dir" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "--cache-dir requires a path value".to_owned())?;
-                cache_dir = Some(PathBuf::from(val));
-            }
-            "--runtime-dir" => {
-                let val = args
-                    .next()
-                    .ok_or_else(|| "--runtime-dir requires a path value".to_owned())?;
-                runtime_dir = Some(PathBuf::from(val));
-            }
+            "--data-dir" => data_dir = Some(path_arg(&mut args, &arg)?),
+            "--cache-dir" => cache_dir = Some(path_arg(&mut args, &arg)?),
+            "--runtime-dir" => runtime_dir = Some(path_arg(&mut args, &arg)?),
             "--exit-on-stdin-eof" => exit_on_stdin_eof = true,
             "-h" | "--help" => {
                 println!(
@@ -67,11 +58,11 @@ OPTIONS:\n  \
                         exits, crashes or closes it. Off by default.",
                     env!("CARGO_PKG_VERSION")
                 );
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             "--version" => {
                 println!("arbd {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             other => {
                 return Err(format!("unknown argument `{other}`"));
@@ -95,7 +86,16 @@ OPTIONS:\n  \
     if exit_on_stdin_eof {
         config = config.bound_to_parent();
     }
-    let server = DaemonServer::start(config).map_err(|e| e.to_string())?;
+    if env::var_os(arb_os::rpc::PASSIVE_START_ENV).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        config = config.passive_start();
+    }
+    let server = match DaemonServer::start(config) {
+        Err(err @ arbd::error::DaemonError::Os(arb_os::OsError::LockContended { .. })) => {
+            eprintln!("arbd error: {err}");
+            return Ok(ExitCode::from(arb_os::rpc::LOCK_CONTENDED_EXIT));
+        }
+        result => result.map_err(|e| e.to_string())?,
+    };
     let shutdown_handle = server.shutdown_handle();
     let signal_watcher = thread::Builder::new()
         .name("arbd-signal-watch".to_owned())
@@ -133,5 +133,5 @@ OPTIONS:\n  \
     if let Some(handle) = signal_watcher {
         let _ = handle.join();
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

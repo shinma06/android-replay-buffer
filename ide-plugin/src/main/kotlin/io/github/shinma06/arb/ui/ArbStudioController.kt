@@ -597,11 +597,6 @@ class ArbStudioController(
         followPlayhead = enabled
     }
 
-    /** Flips [followPlayhead]. */
-    fun toggleFollowPlayhead() {
-        followPlayhead = !followPlayhead
-    }
-
     fun seekTime(timeNs: Long, settled: Boolean = true) {
         val s = viewerState ?: return
         if (s.frameCount == 0L) return
@@ -714,17 +709,6 @@ class ArbStudioController(
         val state = viewerState ?: return
         if (state.frameCount <= 0) return
         commitRange(TimelineViewerReducer.nudge(state, edge, direction, byTime))
-    }
-
-    fun scrubToFrame(frameIndex: Long) {
-        deferredStopNs = null
-        val s = viewerState ?: return
-        if (s.frameCount <= 0L) return
-        val clamped = frameIndex.coerceIn(0L, s.frameCount - 1L)
-        clockTimeNs = s.axis.start(clamped)
-        viewerState = s.copy(currentFrameIndex = clamped)
-        rebuildSyncedRows(viewerState!!)
-        onScrub(clamped)
     }
 
     fun seekExactFrame(frameIndex: Long) {
@@ -855,14 +839,8 @@ class ArbStudioController(
 
     fun jumpToSource(target: SourceJumpTarget) = onSourceJump(target)
 
-    fun jumpToScreenSpan(span: ScreenSpan) = onSourceJump(SourceJumpParser.fromScreenSpan(span))
-
     fun triggerSnapInAtRow(rowIndex: Int) {
         syncedRows.getOrNull(rowIndex)?.frameIndex?.let { applyInFrame(it, settled = true) }
-    }
-
-    fun triggerSnapOutAtRow(rowIndex: Int) {
-        syncedRows.getOrNull(rowIndex)?.frameIndex?.let { applyOutFrame(it, settled = true) }
     }
 
     fun triggerSourceJumpAtRow(rowIndex: Int) {

@@ -63,11 +63,6 @@ class ArbLocalSettingsState : PersistentStateComponent<ArbLocalSettingsState.Sta
             runCatching { Path.of(raw) }.getOrNull()
         }
 
-    fun customScreenshotDirOrNull(): Path? =
-        internalState.customScreenshotDir.trim().takeIf { it.isNotEmpty() }?.let { raw ->
-            runCatching { Path.of(raw) }.getOrNull()
-        }
-
     override fun getState(): State = internalState
 
     override fun loadState(state: State) {

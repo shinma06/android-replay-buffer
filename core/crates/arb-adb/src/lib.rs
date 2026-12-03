@@ -17,8 +17,8 @@
 //!   and cleanup (never invoking `adb kill-server`), exponential-backoff reconnect
 //!   policy, `SessionSupervisor` state machine, and live [`adb::AdbSessionSource`].
 //! - [`mock`]: Unified [`mock::CaptureEvent`] stream, [`mock::DeviceEventSource`]
-//!   trait, and deterministic [`mock::MockDeviceSource`] / [`mock::FaultScenario`]
-//!   harness exercising all ARB edge cases without physical Android hardware.
+//!   trait, and deterministic `mock::MockDeviceSource` / `mock::FaultScenario`
+//!   harness (`test-support` feature) exercising all ARB edge cases without physical Android hardware.
 
 pub mod adb;
 pub mod mock;

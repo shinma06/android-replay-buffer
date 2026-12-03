@@ -1,0 +1,29 @@
+[
+  {"name": "delayed-attach-stale-on-device-switch", "init": 0, "steps": [
+    {"action":"Begin","expect":{"persistedSerial":"A","armed":true,"live":null}},
+    {"action":{"Select":1},"expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Begin","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"B","armed":true,"live":"B"}}
+  ]},
+  {"name": "device-switch-stops-old-and-survives-restart", "init": 0, "steps": [
+    {"action":"Begin","expect":{"persistedSerial":"A","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"A","armed":true,"live":"A"}},
+    {"action":{"Select":1},"expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Begin","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"B","armed":true,"live":"B"}},
+    {"action":"Restart","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Begin","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"B","armed":true,"live":"B"}}
+  ]},
+  {"name": "switch-back-drops-second-stale-attach-and-restarts", "init": 0, "steps": [
+    {"action":"Begin","expect":{"persistedSerial":"A","armed":true,"live":null}},
+    {"action":{"Select":1},"expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":"Begin","expect":{"persistedSerial":"B","armed":true,"live":null}},
+    {"action":{"Select":0},"expect":{"persistedSerial":"A","armed":true,"live":null}},
+    {"action":"Restart","expect":{"persistedSerial":"A","armed":true,"live":null}},
+    {"action":"Begin","expect":{"persistedSerial":"A","armed":true,"live":null}},
+    {"action":"Finish","expect":{"persistedSerial":"A","armed":true,"live":"A"}}
+  ]}
+]

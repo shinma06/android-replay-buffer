@@ -2,11 +2,13 @@
 //! cache, latest-wins scrub controller, and audio-driven presentation clock with monotonic fallback.
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(any(test, feature = "test-support"))]
 use std::fmt::Debug;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(test, feature = "test-support"))]
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -1040,11 +1042,6 @@ impl ScrubController {
         &self.gop_cache
     }
 
-    /// Returns a mutable reference to the underlying [`GopLruCache`].
-    pub const fn gop_cache_mut(&mut self) -> &mut GopLruCache {
-        &mut self.gop_cache
-    }
-
     /// Handles an interactive scrub move to `target_frame_index` with latest-wins semantics.
     ///
     /// Returns immediately without invoking the decoder:
@@ -1197,6 +1194,7 @@ impl From<AvOffsetStatus> for arb_core::bundle::AvOffsetStatus {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Active clock source driving [`PresentationClock`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1207,18 +1205,21 @@ pub enum ClockDriveMode {
     MonotonicFallback,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Monotonic time source abstraction for deterministic testing and real host playback.
 pub trait MonotonicTimeSource: Debug + Send + Sync {
     /// Returns monotonically non-decreasing elapsed nanoseconds from an arbitrary origin.
     fn now_ns(&self) -> i64;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Production monotonic time source backed by [`std::time::Instant`].
 #[derive(Debug)]
 pub struct SystemMonotonicClock {
     origin: Instant,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl SystemMonotonicClock {
     /// Creates a new [`SystemMonotonicClock`] anchored at `Instant::now()`.
     pub fn new() -> Self {
@@ -1228,18 +1229,21 @@ impl SystemMonotonicClock {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for SystemMonotonicClock {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MonotonicTimeSource for SystemMonotonicClock {
     fn now_ns(&self) -> i64 {
         i64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(i64::MAX)
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// External audio playback clock queried by [`PresentationClock`].
 pub trait AudioClockSource: Debug + Send + Sync {
     /// Returns the current audio playback position in media nanoseconds, or `None` when no audio
@@ -1247,6 +1251,7 @@ pub trait AudioClockSource: Debug + Send + Sync {
     fn position_ns(&self) -> Option<i64>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Snapshot returned by [`PresentationClock::sample_position`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockReading {
@@ -1260,6 +1265,7 @@ pub struct ClockReading {
     pub av_offset_status: AvOffsetStatus,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Media presentation clock driven by an external audio clock when available, with seamless
 /// fallback to monotonic elapsed time when audio output is absent, muted, or unavailable.
 ///
@@ -1280,17 +1286,20 @@ pub struct PresentationClock {
     audio_resync_target_ns: Option<i64>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// After a `seek`/`play`, an audio clock reading is trusted again only once it lands within
 /// `[target, fallback_position + AUDIO_RESYNC_TOLERANCE_NS]`; stale pre-seek positions (ahead or
 /// behind) are ignored until then.
 pub const AUDIO_RESYNC_TOLERANCE_NS: i64 = 500_000_000;
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for PresentationClock {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl PresentationClock {
     /// Creates a paused [`PresentationClock`] using [`SystemMonotonicClock`], `av_offset_ms = 0`,
     /// and [`AvOffsetStatus::Uncalibrated`].
@@ -1350,11 +1359,6 @@ impl PresentationClock {
     pub const fn set_av_offset(&mut self, av_offset_ms: i64, status: AvOffsetStatus) {
         self.av_offset_ms = av_offset_ms;
         self.av_offset_status = status;
-    }
-
-    /// Returns `true` if the presentation clock is currently advancing.
-    pub const fn is_playing(&self) -> bool {
-        self.playing
     }
 
     /// Sets playback speed in permille (`1000` = 1.0x, `500` = 0.5x, `2000` = 2.0x).

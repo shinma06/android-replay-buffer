@@ -1,7 +1,7 @@
 //! Live capture ingestion pipeline, Zone-1 ring chunk persistence, and two-phase save engine.
 //!
 //! Bridges [`arb_adb::mock::DeviceEventSource`] (both live ADB sessions and deterministic
-//! [`arb_adb::mock::MockDeviceSource`]) into [`ClockTimeline`], [`RingStore`],
+//! `arb_adb::mock::MockDeviceSource`) into [`ClockTimeline`], [`RingStore`],
 //! [`arb_core::selection::select_records`], [`arb_media::mp4::mux_raw_h264_to_mp4_with_last_duration`],
 //! and [`V2BundleWriter`].
 //!
@@ -26,7 +26,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use arb_adb::mock::{CaptureEvent, NormalizedTouchEvent, TouchAction};
@@ -722,7 +721,6 @@ pub struct CapturePipeline {
     coverage: CoverageLedger,
     screenshot: RecordingGop,
     screenshot_beacon: Option<i64>,
-    crash_notifier: Option<Sender<CrashAutoSaveNotice>>,
     crash_windows: Vec<CrashWindow>,
     pub(super) crash_daemon: std::sync::Weak<super::DaemonState>,
 }
@@ -820,7 +818,6 @@ impl CapturePipeline {
             screenshot: RecordingGop::default(),
             screenshot_beacon: None,
             coverage: CoverageLedger::new(arb_adb::adb::DEFAULT_BEACON_TIMEOUT_NS),
-            crash_notifier: None,
             crash_windows: Vec::new(),
             crash_daemon: std::sync::Weak::new(),
         };
@@ -900,11 +897,6 @@ impl CapturePipeline {
     /// Installs the shared [`FaultInjection`] switches (tests only; defaults to all-off).
     pub fn set_fault_injection(&mut self, faults: Arc<FaultInjection>) {
         self.faults = faults;
-    }
-
-    /// Installs or clears the channel receiving live fatal `am_crash` notifications.
-    pub fn set_crash_notifier(&mut self, notifier: Option<Sender<CrashAutoSaveNotice>>) {
-        self.crash_notifier = notifier;
     }
 
     /// Updates the Zone-1 ring budget and free-disk safety floor policy live.
@@ -1365,7 +1357,7 @@ impl CapturePipeline {
         self.ingest_event(event)
     }
 
-    /// Ingests a single [`CaptureEvent`] from either live ADB or [`arb_adb::mock::MockDeviceSource`].
+    /// Ingests a single [`CaptureEvent`] from either live ADB or `arb_adb::mock::MockDeviceSource`.
     ///
     /// If host disk free space drops below `min_free_disk_bytes`, records
     /// [`DiscontinuityKind::StoragePressureStop`], halts capture writes, and leaves all
@@ -1837,9 +1829,6 @@ impl CapturePipeline {
             return;
         };
         notice.storage_pressure_stopped = self.storage_pressure_stopped;
-        if let Some(tx) = &self.crash_notifier {
-            let _ = tx.send(notice.clone());
-        }
         if let Some(state) = self.crash_daemon.upgrade() {
             super::pin_crash_notice(&state, self, &notice);
         }

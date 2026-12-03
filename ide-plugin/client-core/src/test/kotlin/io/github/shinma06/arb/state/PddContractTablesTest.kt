@@ -228,6 +228,96 @@ class PddContractTablesTest {
     }
 
     @Test
+    fun serialValidationParityCorpusMatchesKotlinValidator() {
+        val doc = table("serial-validation-parity-corpus.json")
+        val cases = doc.getAsJsonArray("cases").map { it.asJsonObject }
+        assertTrue(cases.size >= 200, "expected >= 200 parity corpus cases, got ${cases.size}")
+        val categories = mutableSetOf<String>()
+        var saw254 = false
+        var saw255 = false
+        var saw256 = false
+        var sawWs = false
+        for (row in cases) {
+            val serial = row["serial"].asString
+            val expected = row["expected_valid"].asBoolean
+            val category = row["category"].asString
+            val note = row.str("note").orEmpty()
+            categories.add(category)
+            when (serial.length) {
+                254 -> saw254 = true
+                255 -> saw255 = true
+                256 -> saw256 = true
+            }
+            if (serial.any { it == ' ' || it == '\t' || it == '\n' || it == '\r' }) {
+                sawWs = true
+            }
+            assertEquals(
+                expected,
+                DeviceSelectionPolicy.isValidAdbSerial(serial),
+                "parity corpus mismatch ($category/$note) len=${serial.length} serial=${serial.take(48)}",
+            )
+        }
+        assertTrue(categories.containsAll(listOf("usb", "mdns", "ipv4", "ipv6")))
+        assertTrue(saw254 && saw255 && saw256 && sawWs, "corpus must cover 254/255/256 and whitespace")
+    }
+
+    @Test
+    fun serialValidationGrammarProperties() {
+        val rng = kotlin.random.Random(20261203L)
+        val alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val hex = "0123456789abcdef"
+        fun randFrom(alphabet: String, len: Int): String =
+            buildString(len) { repeat(len) { append(alphabet[rng.nextInt(alphabet.length)]) } }
+
+        val whitespaces = listOf(" ", "\t", "\n", "\r")
+        repeat(250) { i ->
+            // USB grammar + exact lengths 254 / 255 / 256 + whitespace rejection
+            val usbLen = when (i % 5) {
+                0 -> 254
+                1 -> 255
+                2 -> 256
+                else -> 1 + rng.nextInt(64)
+            }
+            val usb = "U" + randFrom(alnum, usbLen - 1)
+            assertEquals(usbLen <= 255, DeviceSelectionPolicy.isValidAdbSerial(usb), "USB len=$usbLen")
+            val ws = whitespaces[i % whitespaces.size]
+            assertEquals(false, DeviceSelectionPolicy.isValidAdbSerial(ws + usb), "leading ws rejected")
+            assertEquals(false, DeviceSelectionPolicy.isValidAdbSerial(usb + ws), "trailing ws rejected")
+            if (usb.length >= 2) {
+                val mid = usb.substring(0, 1) + ws + usb.substring(1)
+                assertEquals(false, DeviceSelectionPolicy.isValidAdbSerial(mid), "embedded ws rejected")
+            }
+
+            // mDNS TLS grammar + exact lengths 254 / 255 / 256
+            val suffix = if (i % 2 == 0) "._adb-tls-connect._tcp" else "._adb-tls-pairing._tcp"
+            val mdnsLen = when (i % 4) {
+                0 -> 254
+                1 -> 255
+                2 -> 256
+                else -> 40 + rng.nextInt(60)
+            }
+            val mdns = "adb-" + randFrom(alnum, mdnsLen - 4 - suffix.length) + suffix
+            assertEquals(mdnsLen, mdns.length)
+            assertEquals(mdnsLen <= 255, DeviceSelectionPolicy.isValidAdbSerial(mdns), "mDNS len=$mdnsLen")
+
+            // IPv6 (+ optional %zone, optional :port) + exact lengths 254 / 255 / 256
+            val groups = (0 until (2 + rng.nextInt(7))).joinToString(":") { randFrom(hex, 1 + rng.nextInt(4)) }
+            val zone = if (rng.nextBoolean()) "%wlan${rng.nextInt(10)}" else ""
+            val port = if (rng.nextBoolean()) ":${1 + rng.nextInt(65535)}" else ""
+            val v6 = "[$groups$zone]$port"
+            assertEquals(true, DeviceSelectionPolicy.isValidAdbSerial(v6), "valid IPv6 accepted: $v6")
+            assertEquals(false, DeviceSelectionPolicy.isValidAdbSerial("[$groups$ws$zone]$port"), "IPv6 ws rejected")
+
+            val targetV6Len = 254 + (i % 3)
+            val prefix = "[fe80::1%"
+            val tail = "]:5555"
+            val v6Boundary = prefix + "z".repeat(targetV6Len - prefix.length - tail.length) + tail
+            assertEquals(targetV6Len, v6Boundary.length)
+            assertEquals(targetV6Len <= 255, DeviceSelectionPolicy.isValidAdbSerial(v6Boundary), "IPv6 len=$targetV6Len")
+        }
+    }
+
+    @Test
     fun saveRowsDecideSuccessExactlyLikeCliAndMcp() {
         for (row in table("ui-feedback-contract-table.json").rows("save_rows", 7)) {
             val id = row["id"].asString

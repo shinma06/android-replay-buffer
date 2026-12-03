@@ -70,8 +70,9 @@ interface ArbDaemonStateListener {
  * - [ensureParentBoundLifecycleStarted] (called off-EDT by [ArbStartupActivity] when the first
  *   project opens, and by a light supervisor afterwards) starts `arbd --exit-on-stdin-eof` without
  *   waiting for the Tool Window, so `capture_enabled` recording resumes right after Studio starts.
- *   An unbound `arbd` left by an older plugin / `arb-cli` is replaced; one bound to a live parent
- *   is reused (see [ArbdProcessManager]).
+ *   A healthy `arbd` that is already running (bound to another live IDE, or a standalone one
+ *   started by `arb-tray` / `arb-cli`) is reused and is not stopped when Studio exits; only a
+ *   stale one is replaced (see [ArbdProcessManager]).
  * - The opt-in `arb-tray` ([ArbLocalSettingsState.trayEnabled]) is launched as
  *   `arb-tray --exit-on-stdin-eof` with its stdin pipe held open; turning the setting off stops
  *   only `arb-tray`.

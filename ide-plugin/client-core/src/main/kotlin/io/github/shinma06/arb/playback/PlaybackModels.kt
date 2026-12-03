@@ -135,11 +135,6 @@ interface FrameSeeker {
      * nearest cached keyframe with `isApproximate == true`.
      */
     fun scrubApprox(frameIndex: Long): FrameSeekResult
-
-    companion object {
-        fun forViewport(client: ArbdRpcClient, viewportId: String): FrameSeeker =
-            ArbdFrameSeeker(client, viewportId)
-    }
 }
 
 /**
