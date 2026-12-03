@@ -14,18 +14,24 @@
 
 ## 手元のコマンド
 
+`core/scripts/pdd-check.py` と `core/scripts/pdd-install-verus.sh` は `pdd-kit v1.0.0`（`216c2d4`）と同等です。
+
 ```bash
 # 検証器を固定版で入れる（SHA-256 検証つき。出力の最終行が verus のパス）。
-export ARB_VERUS_BIN="$(core/scripts/pdd-install-verus.sh)"   # 既にあるなら ARB_VERUS_BIN を直接指定してもよい
+export PDD_VERUS_BIN="$(core/scripts/pdd-install-verus.sh)"   # 既にあるなら PDD_VERUS_BIN / ARB_VERUS_BIN を直接指定してもよい
 
-python3 core/scripts/pdd-check.py --self-test                 # 反則封鎖の自己試験（Verus 不要）
+python3 core/scripts/pdd-check.py --self-test                 # 反則封鎖と判定規則の自己試験（67 件・Verus 不要）
 python3 core/scripts/pdd-check.py --static-only               # 版の一致 + 反則封鎖（Verus 不要。verify.sh が毎回実行）
-python3 core/scripts/pdd-check.py --verify                    # + Verus で全検証（数秒）
+python3 core/scripts/pdd-check.py --verify                    # + Verus で全検証（--no-cheating）
+python3 core/scripts/pdd-check.py --seeds 1..10 --rlimit 2    # Z3 シード安定性（指定シード範囲を資源上限付きで全検証）
 python3 core/scripts/pdd-check.py --verify --mutations --receipt pdd-receipt.md   # + ミューテーション非空虚 + レシート
+python3 core/scripts/pdd-check.py --verify --mutations --lane 1 --lanes 4 --receipt pdd-receipt-lane-1.md   # 4 レーン分割実行（--mutation-shard 1/4 と同義）
+python3 core/scripts/pdd-check.py --verify --mutations --verify-mode full          # 毎回新規ツリーで独立検証（既定は fast）
+python3 core/scripts/pdd-check.py --sweep --module smoke      # 演算子ミューテーション探索（spec/exec 領域）
 cargo test -p arb-verified --locked                           # Verus なしの通常ビルドとテスト
 ```
 
-`pdd-install-verus.sh` は既定の rustup ツールチェーンを変えません。固定した `1.100.0-<target>` を最小プロファイルで追加するだけです。
+`pdd-install-verus.sh` は既定の rustup ツールチェーンを変えません。固定した `1.100.0-<target>` を最小プロファイルで追加するだけです。`--seeds` は Z3 の乱数シードを振って証明の揺らぎを検査し、`--sweep` は既存ミュータント一覧にない演算子変異を自動探索します。`--lane INDEX --lanes TOTAL`（`--mutation-shard INDEX/TOTAL`）は検証済みミュータント一覧を互いに素なレーンへ均等分割します（CI の `.github/workflows/pdd-verus.yml` は 4 レーン並列実行後に `verus (arb-verified)` で全レーンの網羅と重複 0・欠落 0 を検証します）。
 
 ## 版の固定
 
@@ -62,18 +68,19 @@ cargo test -p arb-verified --locked                           # Verus なしの�
 - ソルバーが資源上限（rlimit）に達しただけのものは error で失敗です。証明が壊れたのか、探索が終わらなかったのかを区別できないためです。
 - 全ミュータントを並列に実行します。必要な kill 率は 100% です。
 
-### 判定する範囲
+### 判定する範囲と実行モード
 
-ミュータント 1 体ごとに crate 全体を検証し直すと、カーネルが増えるたびに全ミュータントが遅くなります。そこで、まず狭い範囲だけを検証します。どの範囲でも、検証エラーが出れば killed です。
+`pdd-kit v1.0.0` では、ベースライン・全シード・全ミュータントのすべてで crate 全体に対して `--no-cheating` を維持し、検証エラーが出たミュータントは固定版 `rustc` による消去後コードのコンパイル確認も通します。
 
-| `witness` | 最初に検証する範囲 | 検証が通った場合 |
+| `witness` | 判定の仕組み | 検証が通った場合 |
 | --- | --- | --- |
-| あり（推奨） | その関数だけ（`--verify-only-module <モジュール> --verify-function <witness>`） | survived。「この関数が落ちる」という記録が外れたことになるので、witness を直すか、仕様を強めます |
-| なし | `file` のモジュール（`--verify-module`） | crate 全体を `--no-cheating` で検証し直し、その結果で判定します |
+| あり（推奨） | crate 全体を `--no-cheating --time-expanded` で検証し、関数別の検証結果から `witness` の失敗を厳密に帰属させる | survived。「この関数が落ちる」という記録が外れたことになるので、witness を直すか、仕様を強めます |
+| なし | crate 全体を `--no-cheating` で検証し、crate 内のいずれかの検証エラーで killed とする | survived |
 
 - `witness` は `file` の中でちょうど 1 回定義された関数名です。名前を変えると静的検査（`--self-test`）が失敗します。
 - 仕様・契約を弱めるミュータントでは、呼び出し側から見た定理（`lemma_*_result`、`example_*` など）を `witness` にします。どの定理が意図を固定しているかが、ミュータントの一覧から読めます。
-- Verus は `--verify-*` と `--no-cheating` を同時に受け付けません。範囲を絞った実行は「落ちた」ことだけを報告します。元の crate の検証と、witness のないミュータントの survived は、常に crate 全体の `--no-cheating` 実行が決めます。
+- 資源上限（rlimit）が曖昧なミュータントは `-V spinoff-all`（関数ごとに独立したソルバコンテキスト）で 1 回だけ再試行します。それでも rlimit のみなら error として失敗します。
+- `--verify-mode fast`（既定）はワーカーごとに独立した一時ツリーを再利用して復元し、`--verify-mode full` はミュータントごとに新規ツリーを作り直します（どちらも `--no-cheating` の全 crate 検証を維持します）。
 
 ## 他のプロジェクトへ持ち出す
 
