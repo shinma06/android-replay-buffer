@@ -164,9 +164,9 @@ mod tests {
         })]
         #[test]
         fn historical_upgrade_semver_and_digest(
-            versions in proptest::array::uniform2((0..4u8,0..2u8,0..5u8,0..12u8,0..10u8)), digest in 0..4u8,
+            versions in proptest::array::uniform2((0..4u8,0..4u8,0..2u8,0..5u8,0..12u8,0..10u8)), digest in 0..4u8,
         ) {
-            let describe = |(major, patch, stage, pre, build)| {
+            let describe = |(major, minor, patch, stage, pre, build)| {
                 let suffix = match stage {
                     0 => "-alpha".into(),
                     1 => format!("-dev.{pre}"),
@@ -176,14 +176,15 @@ mod tests {
                 };
                 let precedence = (
                     major,
+                    minor,
                     patch,
                     stage,
                     if matches!(stage, 1 | 3) { pre } else { 0 },
                 );
                 (
-                    format!("{major}.0.{patch}{suffix}+{build}"),
+                    format!("{major}.{minor}.{patch}{suffix}+{build}"),
                     precedence,
-                    (major, patch, stage) == (2, 0, 1),
+                    (major, minor, patch, stage) == (2, 0, 0, 1),
                 )
             };
             let (old, a, retired_old) = describe(versions[0]);
@@ -233,6 +234,10 @@ mod tests {
             ("1.0.0", "1.1.0", true),
             ("1.1.0-dev", "1.1.0", true),
             ("1.1.0", "1.2.0-dev", true),
+            ("1.1.0", "1.2.0", true),
+            ("1.2.0", "1.1.0", false),
+            ("1.2.0-dev", "1.2.0", true),
+            ("1.2.0", "1.3.0-dev", true),
             ("1.0.0", "1.0.0-rc.1", false),
             ("2.0.0-rc.2", "2.0.0-rc.10+build", true),
             ("2.0.0-rc.10", "2.0.0-rc.2", false),
