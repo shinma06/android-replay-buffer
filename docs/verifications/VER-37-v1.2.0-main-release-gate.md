@@ -29,7 +29,7 @@ verifies:
 | --- | --- |
 | 候補コミット | `develop` の `f9080679dc9be3d3f911cff4b34cc2912c86d4e3`（以下「候補」）。リリース準備 PR [#636](https://github.com/shinma06/android-replay-buffer/pull/636)（Trail `#209`）のマージコミット。`origin/main` は注釈付きタグ `v1.1.0`（`63c532ad079e2dfe5f5a6a0756e5c246f0a0b8f6`）で、`v1.1.0` 以降は 35 コミット。うち 31 コミットが準備 PR 前（`480cf326`）まで、残る 4 コミットが準備 PR #636（最終 HEAD `41fa67b2`）とそのマージ |
 | リリース準備の内容 | 版を `1.2.0` へ（`core/Cargo.toml` と `Cargo.lock` の 9 クレート）。`docs/releases/v1.2.0.md` の追加、`plugin.xml` の `<change-notes>` と `build.gradle.kts` の既定版。`upgrade.rs` の SemVer 表に minor の 4 行（`1.1.0→1.2.0`、`1.2.0→1.1.0`、`1.2.0-dev→1.2.0`、`1.2.0→1.3.0-dev`）。準備 PR の独立監査は low の指摘 3 件（半 tick の上限を PTS が連続増加する区間に限定、IDE 管理中の停止後の再起動と同じビルドの再利用の更新条件、pin 圧迫の正の保持上限と CLI の `status` フィールド）で、いずれも文書の明記で解決済み。未解決のレビュースレッドは 0 |
-| 本記録の位置づけ | **`VER-37` は候補 `f9080679` の後に積む docs-only のコミット**。`core/`・`ide-plugin/`・`.github/` のツリー差分は `f9080679` に対して 0（追加は本ファイルのみ）。したがって、以下の `f9080679` に対する実測は、本記録を含むコミットにもそのまま当てはまる |
+| 本記録の位置づけ | **`VER-37` は候補 `f9080679` の後に積む docs-only のコミット**。`core/`・`ide-plugin/`・`.github/` のツリー差分は `f9080679` に対して 0（文書の変更は本記録とリリースノートの A-1 の説明）。したがって、以下の `f9080679` に対する実測は、本記録を含むコミットにもそのまま当てはまる |
 | 候補での CI | `ci.yml` [run 47249531035](https://github.com/shinma06/android-replay-buffer/actions/runs/47249531035)（push、試行 1）: `test`・`os-parity (macos-latest)`・`os-parity (windows-latest)`・`early` が成功（4/4、`release-gate` は push のためスキップ）。`early` は `Android Replay Buffer Early (1.2.0-dev.f908067)`（5 点）に更新された。`pdd-verus.yml` [run 47249531046](https://github.com/shinma06/android-replay-buffer/actions/runs/47249531046)（9/9）と `pdd-kani.yml` [run 47249546974](https://github.com/shinma06/android-replay-buffer/actions/runs/47249546974)（6/6）も同一コミットで成功（§8） |
 
 3 OS の配布ゲートは [`release-gate.yml` run 47249541577](https://github.com/shinma06/android-replay-buffer/actions/runs/47249541577)（`workflow_dispatch`、`ref=f9080679…`、`version_label=1.2.0`、`previous_release_tag=v1.1.0`、`allow_missing_previous=false`、試行 1、**10/10 ジョブ成功**、スキップ 0）。以下「GHA」はこの run を指す。`ci.yml` 経由の `release_gate` は U5 の旧版が `early` に固定されるため使わず、`release-gate.yml` を直接起動して、**実際に公開済みの `v1.1.0`** を旧版にした。プレビュータイトルは `Android Replay Buffer v1.2.0`。
@@ -47,7 +47,7 @@ GHA の 10 ジョブ: `prepare (version label)`、`build`（ubuntu / windows / m
 | G-M5 Linux 実環境の IDE（素の Ubuntu 22.04） | 条件付き合格（読込・親付きライフサイクル・L-1〜L-3・CLI / MCP・U5 は合格。ツールウィンドウの対話的なクリック操作と動画は未実施） | §6 |
 | G-M6 macOS の IDE とエミュレータ | 条件付き合格（L-1〜L-3・実デスクトップの U5・隔離 IDE の読込とライフサイクル・API 37 エミュレータの E2E・A-2・4.3=A は合格。IDE の GUI 操作は未実施。A-1 は丸めの原点によって結果が分かれる、§7） | §7 |
 | G-M7 Windows 実 GUI | 合格 | §5 |
-| G-M8 異種クロス監査・オーナー GO | **進行中**（オーナーの GO は取得済みだが、全ゲートの合格が条件。codex の監査と `main` 昇格 PR のチェックが残る） | §9 |
+| G-M8 異種クロス監査・オーナー GO | **例外承認済み**（G-M5・G-M6 の条件付き判定と §7 の実測をオーナーが受容。昇格 PR のチェックはマージ前に確認） | §9 |
 | G-M9 実旧版からのアップグレード・親付きライフサイクル | 合格（3 OS で実 `v1.1.0` → `1.2.0`、`same_core=false`） | §5〜§7 |
 | Verus-First QA（6 層 × 4 シーム） | 合格 | §8 |
 
@@ -224,8 +224,8 @@ Mac（Apple M5、macOS 27.3、arm64、`codex / gpt-6.2-astra / xhigh` による�
 
 ## 9. 保留と未確認の境界
 
-- **G-M8**: オーナーの GO は 2026-12-04 に取得済みだが、**G-M1〜G-M7・G-M9 の全ゲートが同一コミットで合格することを条件とする**。この記録の作成時点で残るのは、実装とは別のエージェント（`codex / gpt-6.2-astra / xhigh`）による本 PR の監査、`entire trail finding` の処理、`main` 昇格 PR の必須チェックの確認、`v1.2.0` の注釈付きタグと公開。GitHub のルールセットは、本記録の作成時点で `develop-pr-required` と `main-pr-required` がどちらも必須チェックに `test`・`os-parity (macos-latest)`・`os-parity (windows-latest)` を要求している（VER-36 では `main-pr-required` は `test` だけだったが、今回は解消されている）。ゲートの定義にある `Entire Gates` はルールセットの必須チェックではなく、昇格 PR で個別に緑を確認する。
-- **A-1 の原点（G-M6）**: 保存された 25 秒 MP4 の保存窓の先頭表示時刻を原点にした評価では、142 境界中 6 件（最大 6,147.778 ns、0.5533 tick）が半 tick を超える。preroll の IDR を原点にした 142/142 と、全捕捉の 200/200 は半 tick 以内。`docs/releases/v1.2.0.md` の「区間の先頭から各フレームまで…半 tick 以内」は、PTS が連続して増える区間の丸めの原点（preroll・全捕捉の先頭 IDR）に対する記述で、保存後の MP4 の先頭を原点とした保証ではない点に留意する。
+- **G-M8**: 2026-12-04 16:27 JST、オーナーは Gate 4 の結果を確認し、「はい、このまま v1.2.0 公開と 1.3.0-dev 同期まで進める」と例外承認した（Orca Item #35、イベント `e851`）。対象は、物理 USB、Linux・macOS の IDE 対話操作と動画、macOS の QuickTime・Chrome での目視再生の未実施、および §7 の A-1 の保存窓先頭基準での最大 0.5533 tick と焼き込み版の `iTunSMPB` 通知。G-M5・G-M6 の実測範囲は §6・§7 に記した。昇格 PR の必須チェックはマージ前に確認する。GitHub のルールセットは、本記録の作成時点で `develop-pr-required` と `main-pr-required` がどちらも必須チェックに `test`・`os-parity (macos-latest)`・`os-parity (windows-latest)` を要求している（VER-36 では `main-pr-required` は `test` だけだったが、今回は解消されている）。ゲートの定義にある `Entire Gates` はルールセットの必須チェックではなく、昇格 PR で個別に緑を確認する。
+- **A-1 の原点（G-M6）**: 保存された 25 秒 MP4 の保存窓の先頭表示時刻を原点にした評価では、142 境界中 6 件（最大 6,147.778 ns、0.5533 tick）が半 tick を超える。preroll の IDR を原点にした 142/142 と、全捕捉の 200/200 は半 tick 以内。リリースノートにも、半 tick の上限が適用される丸めの原点と、保存窓の先頭から測った実測値を併記した。
 - **G-M5 / G-M6 の IDE の GUI 操作**（ARB ツールウィンドウでの対話操作、Running Devices のアクション、GUI でのバンドルの閲覧・トリム・共有 MP4 出力）と**動画証跡**。Linux ではスクリーンショットで Studio の画面が非空白なことを確認しただけ、macOS では GUI 操作を行っていない。本記録の IDE の確認はプラグインの読込、親付きライフサイクル、L-3 までで、対話的なクリックの証跡は含まない。
 - **物理 USB 端末**（Android 9 / 13 以上の実機パネル・音声、Running Devices の物理ミラーリング）。録画・音声はエミュレータ（API 37）での確認にとどまる。任意の手順は `docs/testing/work-device-smoke-checklist.md`。
 - **人の目による再生**: QuickTime / Chrome での macOS の目視再生と、可聴音の人による評価。
