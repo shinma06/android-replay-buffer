@@ -5,6 +5,8 @@
 //! brought the daemon back on the next poll after a human stop. The test stops an armed daemon
 //! and watches the endpoint for thirty polls: nothing may listen, the tray must stay alive, and
 //! only an explicit start (`arb-cli daemon start`, or launching the tray) brings the daemon back.
+//! Launching `arb-tray --auto-start` again while a tray is resident is that start too: the
+//! second launch exits, and the daemon is back before it does.
 //!
 //! `arbd` and `arb-cli` are sibling workspace binaries: `cargo test --workspace` (verify.sh, CI)
 //! builds every binary into one directory before any test runs.
@@ -20,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use arb_os::fs::SingleInstanceLock;
 use arb_os::paths::ArbPaths;
-use arb_os::rpc::RpcClient;
+use arb_os::rpc::{AutoStartMode, RpcClient};
+use arb_tray::controller::TrayAlert;
+use arb_tray::instance::{TrayInstance, acquire_tray_instance};
 use serde_json::{Value, json};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -68,16 +72,29 @@ struct Tray(Child);
 
 impl Tray {
     fn spawn(paths: &ArbPaths) -> Self {
-        let child = command(Path::new(env!("CARGO_BIN_EXE_arb-tray")), paths)
-            .arg("--headless")
-            .arg("--auto-start")
+        Self::resident(paths, AutoStartMode::Enabled).0
+    }
+
+    /// A resident headless tray polling every [`POLL`]. Its stderr, where it reports
+    /// transitions such as "arbd に再接続しました", goes to the returned file.
+    fn resident(paths: &ArbPaths, auto_start: AutoStartMode) -> (Self, PathBuf) {
+        fs::create_dir_all(&paths.cache_dir).expect("create cache_dir for tray capture");
+        let log = paths.cache_dir.join("tray-1.err");
+        let mut cmd = command(Path::new(env!("CARGO_BIN_EXE_arb-tray")), paths);
+        cmd.arg("--headless");
+        if auto_start == AutoStartMode::Enabled {
+            cmd.arg("--auto-start");
+        }
+        let child = cmd
             .arg("--poll-interval-ms")
             .arg(POLL.as_millis().to_string())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                File::create(&log).expect("create tray stderr file"),
+            ))
             .spawn()
             .expect("spawn arb-tray");
-        Self(child)
+        (Self(child), log)
     }
 
     fn is_alive(&mut self) -> bool {
@@ -133,6 +150,67 @@ fn cli(paths: &ArbPaths, args: &[&str]) -> Output {
         stdout: fs::read(&out_path).expect("read captured CLI stdout"),
         stderr: fs::read(&err_path).expect("read captured CLI stderr"),
     }
+}
+
+/// Launches `arb-tray` again while one is resident and waits for it to exit: one that stays up
+/// is a duplicate tray. Output goes to files, as in [`cli`]: with `--auto-start` it may spawn a
+/// detached `arbd`. `--headless` only keeps a broken lock from opening a second icon; the
+/// already-running path runs before the icon mode matters.
+fn relaunch_tray(paths: &ArbPaths, auto_start: AutoStartMode) -> Output {
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    fs::create_dir_all(&paths.cache_dir).expect("create cache_dir for tray capture");
+    let out_path = paths.cache_dir.join(format!("tray-2-{seq}.out"));
+    let err_path = paths.cache_dir.join(format!("tray-2-{seq}.err"));
+    let mut cmd = command(Path::new(env!("CARGO_BIN_EXE_arb-tray")), paths);
+    cmd.arg("--headless");
+    if auto_start == AutoStartMode::Enabled {
+        cmd.arg("--auto-start");
+    }
+    let mut second = Tray(
+        cmd.stdout(Stdio::from(
+            File::create(&out_path).expect("create tray stdout"),
+        ))
+        .stderr(Stdio::from(
+            File::create(&err_path).expect("create tray stderr"),
+        ))
+        .spawn()
+        .expect("spawn the second arb-tray"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(90), || !second.is_alive()),
+        "the second arb-tray stayed resident next to the first"
+    );
+    let status = second.0.wait().expect("second arb-tray status");
+    Output {
+        status,
+        stdout: fs::read(&out_path).expect("read captured tray stdout"),
+        stderr: fs::read(&err_path).expect("read captured tray stderr"),
+    }
+}
+
+/// The resident tray still owns the single-instance lock: no duplicate replaced it.
+fn assert_resident_tray(paths: &ArbPaths, tray: &mut Tray, context: &str) {
+    assert!(tray.is_alive(), "{context}: the resident tray exited");
+    assert!(
+        matches!(
+            acquire_tray_instance(paths),
+            Ok(TrayInstance::AlreadyRunning)
+        ),
+        "{context}: the resident tray no longer holds the tray lock"
+    );
+}
+
+/// The resident tray noticed the daemon come back ([`TrayAlert::DaemonOnline`]).
+fn assert_tray_reconnected(log: &Path, context: &str) {
+    let online = TrayAlert::DaemonOnline.message();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            fs::read_to_string(log).is_ok_and(|text| text.contains(&online))
+        }),
+        "{context}: the resident tray did not reconnect: {}",
+        fs::read_to_string(log).unwrap_or_default()
+    );
 }
 
 fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -271,4 +349,95 @@ fn already_launched_passive_child_honors_stop_before_listen() {
     );
     assert!(arb_os::rpc::user_stopped(&paths));
     assert!(hello(&paths).is_none());
+}
+
+/// `SPEC-06`: launching `arb-tray --auto-start` is an explicit start even while a tray is
+/// resident. The second launch ends the recorded stop, brings `arbd` back before it exits, and
+/// leaves the resident tray as the only one.
+#[test]
+fn relaunching_the_tray_starts_the_daemon_the_human_stopped() {
+    let tmp = tempfile::Builder::new().prefix("am2").tempdir().unwrap();
+    let paths = hermetic_paths(tmp.path());
+    let _cleanup = StopDaemonOnDrop(&paths);
+    let (mut tray, tray_log) = Tray::resident(&paths, AutoStartMode::Enabled);
+    let first = await_daemon(&paths, "tray launch");
+
+    let stop = cli(&paths, &["daemon", "stop"]);
+    assert!(stop.status.success(), "daemon stop: {stop:?}");
+    assert_stays_stopped(&paths, &mut tray, "stop");
+
+    let relaunch = relaunch_tray(&paths, AutoStartMode::Enabled);
+    assert!(relaunch.status.success(), "relaunch: {relaunch:?}");
+    assert!(!arb_os::rpc::user_stopped(&paths), "{relaunch:?}");
+    let second = hello(&paths)
+        .and_then(|h| h["pid"].as_u64())
+        .unwrap_or_else(|| panic!("arbd is not running once the relaunch exits: {relaunch:?}"));
+    assert_ne!(first, second, "a new daemon process serves the endpoint");
+    assert_resident_tray(&paths, &mut tray, "relaunch");
+    assert_tray_reconnected(&tray_log, "relaunch");
+}
+
+/// A resident tray without `--auto-start` never starts `arbd` itself, so the relaunch must.
+#[test]
+fn relaunching_the_tray_starts_the_daemon_next_to_a_tray_without_auto_start() {
+    let tmp = tempfile::Builder::new().prefix("am2").tempdir().unwrap();
+    let paths = hermetic_paths(tmp.path());
+    let _cleanup = StopDaemonOnDrop(&paths);
+    let start = cli(&paths, &["daemon", "start"]);
+    assert!(start.status.success(), "daemon start: {start:?}");
+    let first = await_daemon(&paths, "daemon start");
+    let (mut tray, tray_log) = Tray::resident(&paths, AutoStartMode::Disabled);
+
+    let stop = cli(&paths, &["daemon", "stop"]);
+    assert!(stop.status.success(), "daemon stop: {stop:?}");
+    assert_stays_stopped(&paths, &mut tray, "stop");
+
+    let relaunch = relaunch_tray(&paths, AutoStartMode::Enabled);
+    assert!(relaunch.status.success(), "relaunch: {relaunch:?}");
+    assert!(!arb_os::rpc::user_stopped(&paths), "{relaunch:?}");
+    let second = hello(&paths)
+        .and_then(|h| h["pid"].as_u64())
+        .unwrap_or_else(|| panic!("arbd is not running once the relaunch exits: {relaunch:?}"));
+    assert_ne!(first, second, "a new daemon process serves the endpoint");
+    assert_resident_tray(&paths, &mut tray, "relaunch");
+    assert_tray_reconnected(&tray_log, "relaunch");
+}
+
+/// Launching `arb-tray` without `--auto-start` is not a start: the stop stays on record.
+#[test]
+fn relaunching_the_tray_without_auto_start_keeps_the_stop() {
+    let tmp = tempfile::Builder::new().prefix("am2").tempdir().unwrap();
+    let paths = hermetic_paths(tmp.path());
+    let _cleanup = StopDaemonOnDrop(&paths);
+    let (mut tray, _tray_log) = Tray::resident(&paths, AutoStartMode::Enabled);
+    await_daemon(&paths, "tray launch");
+
+    let stop = cli(&paths, &["daemon", "stop"]);
+    assert!(stop.status.success(), "daemon stop: {stop:?}");
+    assert_stays_stopped(&paths, &mut tray, "stop");
+
+    let relaunch = relaunch_tray(&paths, AutoStartMode::Disabled);
+    assert!(relaunch.status.success(), "relaunch: {relaunch:?}");
+    assert_stays_stopped(&paths, &mut tray, "relaunch without --auto-start");
+    assert_resident_tray(&paths, &mut tray, "relaunch without --auto-start");
+}
+
+/// A relaunch next to a running daemon leaves that daemon alone.
+#[test]
+fn relaunching_the_tray_keeps_a_running_daemon() {
+    let tmp = tempfile::Builder::new().prefix("am2").tempdir().unwrap();
+    let paths = hermetic_paths(tmp.path());
+    let _cleanup = StopDaemonOnDrop(&paths);
+    let (mut tray, _tray_log) = Tray::resident(&paths, AutoStartMode::Enabled);
+    let first = await_daemon(&paths, "tray launch");
+
+    let relaunch = relaunch_tray(&paths, AutoStartMode::Enabled);
+    assert!(relaunch.status.success(), "relaunch: {relaunch:?}");
+    assert_eq!(
+        hello(&paths).and_then(|h| h["pid"].as_u64()),
+        Some(first),
+        "the running arbd was replaced: {relaunch:?}"
+    );
+    assert!(!arb_os::rpc::user_stopped(&paths));
+    assert_resident_tray(&paths, &mut tray, "relaunch");
 }
