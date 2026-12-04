@@ -23,13 +23,82 @@ verifies:
 
 記録日: 2026-12-04。ゲートの定義と合格基準は `docs/testing/main-release-gate.md`、前回の記録は [VER-36](VER-36-v1.1.0-main-release-gate.md)。この記録は `v1.2.0` 候補の一次証跡の集約で、**`main` へのマージとタグ作成は含まない**。録画、生ログ、端末診断情報も含めない。
 
-## 1. 対象
+## 1. 最終候補と再検証
+
+最終候補は `develop` の [`9f295fb70d0719a9a37be2ef78c17ea700b4ec7b`](https://github.com/shinma06/android-replay-buffer/commit/9f295fb70d0719a9a37be2ef78c17ea700b4ec7b)。昇格監査で、常駐トレイがあると明示的な再起動が終了コード 0 を返しても `arbd` が停止したままになる L-1 の不具合が見つかった。[PR #639](https://github.com/shinma06/android-replay-buffer/pull/639)（[Trail #212](https://entire.com/gh/shinma06/-/trails/212)、修正 `885454af3855273cd3b1333226b8584a9727cc9f`）で、2 個目のトレイが明示起動を受けたときに停止記録を消し、デーモンの応答を待つよう修正した。
+
+初回候補 `f9080679` 以降の製品コード・テストの変更は `core/crates/arb-tray/src/main.rs` と `core/crates/arb-tray/tests/daemon_stop_stays_stopped.rs` の 2 ファイル。文書の差分は [PR #637](https://github.com/shinma06/android-replay-buffer/pull/637) のリリースノートと本記録で、全体では 4 ファイル。[候補間の差分](https://github.com/shinma06/android-replay-buffer/compare/f9080679dc9be3d3f911cff4b34cc2912c86d4e3...9f295fb70d0719a9a37be2ef78c17ea700b4ec7b)
+
+### 同一コミットのクラウドゲート
+
+| Workflow | 起動契機 | 成功ジョブ | 観測結果 | 実行記録 |
+| --- | --- | ---: | --- | --- |
+| `release-gate.yml` | workflow_dispatch | 10/10 | 3 OS の配布版と実旧版 U5 | [試行 2](https://github.com/shinma06/android-replay-buffer/actions/runs/47302224971) |
+| `pdd-kani.yml` | workflow_dispatch | 6/6 | Kani 166 本、Miri 127 件成功 | [試行 1](https://github.com/shinma06/android-replay-buffer/actions/runs/47302224931) |
+| `pdd-verus.yml` | workflow_dispatch | 9/9 | 8 レーンで 544 件を証明、ミュータント 470/470 件を検出 | [試行 1](https://github.com/shinma06/android-replay-buffer/actions/runs/47302224721) |
+| `ci.yml` | push | 4/4 | test、macOS / Windows、early | [試行 1](https://github.com/shinma06/android-replay-buffer/actions/runs/47302216779) |
+
+成功は計 **29/29**。配布ゲートは `ref=9f295fb70d0719a9a37be2ef78c17ea700b4ec7b`、`version_label=1.2.0`、`previous_release_tag=v1.1.0`、`allow_missing_previous=false` で直接起動した。push CI の任意ジョブ `release-gate` は定義どおりスキップされ、上表の対象は CI の実行対象 4 件。
+
+配布ゲートの[試行 1 の Windows GUI](https://github.com/shinma06/android-replay-buffer/actions/runs/47302224971/job/144941621436) は 16/17。VLC 起動後の `share-taps.mp4` の画面と待機画面の差が表示値 0.0（必要値 4.0）で、ゲートは 8/10 となった。同じ動画は Edge と Media Foundation（1920×1080、再生位置 1.05 秒）で再生できた。待機画面が写った理由としてコールドランナーでの VLC 起動・前面化のタイミングが考えられる［仮説］。同じコミット・同じ配布 ZIP で失敗した Windows ジョブと集約ジョブだけを 1 回再実行し、[試行 2](https://github.com/shinma06/android-replay-buffer/actions/runs/47302224971/attempts/2) では VLC と待機画面の差が 88.8 となり、Windows GUI 17/17、配布ゲート全体 10/10 を確認した。
+
+### 3 OS のコールド ZIP と U5
+
+| OS | 配布検査 | U5 upgrade セクション | 実旧版から置換した arbd の PID |
+| --- | ---: | ---: | --- |
+| Linux | 269/269 | 52/52 | `4693 → 4767` |
+| macOS | 270/270 | 52/52 | `2791 → 2841` |
+| Windows | 265/265 | 52/52 | `6636 → 1252` |
+
+合計 **804/804**。各 OS で公開済み `v1.1.0` の ZIP を展開してアップグレードした。`same_core=false` で、すべての旧新バイナリの SHA-256 が異なる。Windows の Gradle は 402 件、skip 0、GUI は **17/17**。Plugin Verifier の結果は `Plugin io.github.shinma06.android-replay-buffer:1.2.0-SNAPSHOT against AI-262.10968.63.2622.16730706: Compatible. 2 usages of experimental API`。配布プラグインの版は `1.2.0`。
+
+[配布成果物 release-gate-dist](https://github.com/shinma06/android-replay-buffer/actions/runs/47302224971/artifacts/15824564169) は 5 ファイル。ダウンロード後、`SHA256SUMS.txt` の 4/4 と macOS arm64 ZIP 内の 13/13 が一致した。
+
+| 配布ファイル | SHA-256 |
+| --- | --- |
+| `arb-ide-plugin-1.2.0.zip` | `0a4fd58349a38103684aebf195a2fa970ea2eec21414711af2bd1902e96e63d4` |
+| `arb-linux-x86_64-1.2.0.zip` | `8adeddcd8da528b28ffced7df58dd9bd3c80bb42483983441538d2062de08fba` |
+| `arb-macos-arm64-1.2.0.zip` | `e615e56e55190f702dee0a54d2c11a056de5d9984794d96f29744eaa54c2b3c8` |
+| `arb-windows-x86_64-1.2.0.zip` | `14b546d1ea784bdfc6837954b493769a88524147787ae0ea7a46f679ef769a82` |
+
+### FHD30 の実測値
+
+展開した CLI で `[47..=647]` の GOP 途中トリムを各条件 1 回測定した。単位はすべて ms。5 s GOP の seek は Linux 432 ms、macOS 613 ms、Windows 865 ms。macOS と Windows は目安の上限 500 ms を超えた。G-M4 の定義に従い、性能上の指摘として記録する（初回値は §5）。
+
+| OS | GOP | open | filmstrip | scrub | seek | trim | trim+burn |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linux | 1s | 7.4 | 69.47 | 0.333 | 24.124 | 214.2 | 5728.0 |
+| Linux | 5s | 7.6 | 19.398 | 0.348 | 431.898 | 1016.2 | 6828.7 |
+| macOS | 1s | 6.9 | 51.2 | 0.223 | 19.969 | 190.0 | 3150.4 |
+| macOS | 5s | 7.4 | 19.247 | 0.207 | 613.162 | 815.0 | 3645.4 |
+| Windows | 1s | 12.3 | 71.887 | 0.575 | 28.731 | 255.4 | 7813.0 |
+| Windows | 5s | 13.3 | 27.06 | 0.706 | 864.608 | 1429.5 | 9136.4 |
+
+### macOS の配布 ZIP で再現した L-1
+
+同梱バイナリだけを使い、隔離した runtime で `arb-tray --headless --auto-start --poll-interval-ms 100` を常駐させた。最初の `system.hello` は `1.2.0`、デーモン PID は `98273`。各操作の直前に `arb-cli daemon stop` を実行し、2 秒間、停止記録が残り `arbd` が応答しないことを繰り返し確認した。
+
+| 2 回目の起動 | 終了コード | 起動後の停止記録 | 起動後の system.hello |
+| --- | ---: | --- | --- |
+| `arb-tray --auto-start` | 0 | 解除 | `1.2.0`、PID `98279` |
+| `start-arb.sh tray` | 0 | 解除 | `1.2.0`、PID `98292` |
+| `arb-tray` | 0 | 維持 | さらに 2 秒観測しても停止を維持 |
+
+各操作後のトレイはすべて元の PID `98272` の 1 個。終了後の配布バイナリに対する `pgrep` では `arb-tray`・`arbd` とも残留 0 件。
+
+### IDE・エミュレータの証跡と承認範囲
+
+Ubuntu Android Studio（§6）と macOS Android Studio / API 37 エミュレータ（§7）は初回候補の実測を引き継ぐ。最終候補では変更された L-1 を上記の macOS 配布 ZIP と 3 OS の配布ゲートで再検証した。Item #35 `e851`（2026-12-04 16:27 JST）は、物理 USB、Linux・macOS IDE の手動 GUI 操作と動画、macOS QuickTime / Chrome の手動再生を未実施とする範囲、および A-1 の保存窓先頭原点で最大 0.5533 tick と焼き込み版の `iTunSMPB` 通知を承認した。`e858`（同日 17:09 JST）で、L-1 の修正と再検証を条件に `v1.2.0` 公開と次期 `1.3.0-dev` への同期を承認した。
+
+### 初回候補の記録
+
+以下の初回候補の表と §3〜§9 の数値・成果物 ID は `f9080679` の検証時点のもの。最終候補のジョブ、SHA-256、性能値、常駐トレイの再起動結果は上の表に記録した。
 
 | 区分 | 内容 |
 | --- | --- |
-| 候補コミット | `develop` の `f9080679dc9be3d3f911cff4b34cc2912c86d4e3`（以下「候補」）。リリース準備 PR [#636](https://github.com/shinma06/android-replay-buffer/pull/636)（Trail `#209`）のマージコミット。`origin/main` は注釈付きタグ `v1.1.0`（`63c532ad079e2dfe5f5a6a0756e5c246f0a0b8f6`）で、`v1.1.0` 以降は 35 コミット。うち 31 コミットが準備 PR 前（`480cf326`）まで、残る 4 コミットが準備 PR #636（最終 HEAD `41fa67b2`）とそのマージ |
+| 候補コミット | `develop` の `f9080679dc9be3d3f911cff4b34cc2912c86d4e3`（以下、初回検証の「候補」）。リリース準備 PR [#636](https://github.com/shinma06/android-replay-buffer/pull/636)（Trail `#209`）のマージコミット。`origin/main` は注釈付きタグ `v1.1.0`（`63c532ad079e2dfe5f5a6a0756e5c246f0a0b8f6`）で、`v1.1.0` 以降は 35 コミット。うち 31 コミットが準備 PR 前（`480cf326`）まで、残る 4 コミットが準備 PR #636（最終 HEAD `41fa67b2`）とそのマージ |
 | リリース準備の内容 | 版を `1.2.0` へ（`core/Cargo.toml` と `Cargo.lock` の 9 クレート）。`docs/releases/v1.2.0.md` の追加、`plugin.xml` の `<change-notes>` と `build.gradle.kts` の既定版。`upgrade.rs` の SemVer 表に minor の 4 行（`1.1.0→1.2.0`、`1.2.0→1.1.0`、`1.2.0-dev→1.2.0`、`1.2.0→1.3.0-dev`）。準備 PR の独立監査は low の指摘 3 件（半 tick の上限を PTS が連続増加する区間に限定、IDE 管理中の停止後の再起動と同じビルドの再利用の更新条件、pin 圧迫の正の保持上限と CLI の `status` フィールド）で、いずれも文書の明記で解決済み。未解決のレビュースレッドは 0 |
-| 本記録の位置づけ | **`VER-37` は候補 `f9080679` の後に積む docs-only のコミット**。`core/`・`ide-plugin/`・`.github/` のツリー差分は `f9080679` に対して 0（文書の変更は本記録とリリースノートの A-1 の説明）。したがって、以下の `f9080679` に対する実測は、本記録を含むコミットにもそのまま当てはまる |
+| 本記録の位置づけ | **初回の `VER-37`（PR #637）は `f9080679` の後の docs-only の変更**。`core/`・`ide-plugin/`・`.github/` のツリー差分は `f9080679` に対して 0（文書の変更は本記録とリリースノートの A-1 の説明）。したがって、以下の `f9080679` に対する実測は、PR #637 のマージ時点にも当てはまる |
 | 候補での CI | `ci.yml` [run 47249531035](https://github.com/shinma06/android-replay-buffer/actions/runs/47249531035)（push、試行 1）: `test`・`os-parity (macos-latest)`・`os-parity (windows-latest)`・`early` が成功（4/4、`release-gate` は push のためスキップ）。`early` は `Android Replay Buffer Early (1.2.0-dev.f908067)`（5 点）に更新された。`pdd-verus.yml` [run 47249531046](https://github.com/shinma06/android-replay-buffer/actions/runs/47249531046)（9/9）と `pdd-kani.yml` [run 47249546974](https://github.com/shinma06/android-replay-buffer/actions/runs/47249546974)（6/6）も同一コミットで成功（§8） |
 
 3 OS の配布ゲートは [`release-gate.yml` run 47249541577](https://github.com/shinma06/android-replay-buffer/actions/runs/47249541577)（`workflow_dispatch`、`ref=f9080679…`、`version_label=1.2.0`、`previous_release_tag=v1.1.0`、`allow_missing_previous=false`、試行 1、**10/10 ジョブ成功**、スキップ 0）。以下「GHA」はこの run を指す。`ci.yml` 経由の `release_gate` は U5 の旧版が `early` に固定されるため使わず、`release-gate.yml` を直接起動して、**実際に公開済みの `v1.1.0`** を旧版にした。プレビュータイトルは `Android Replay Buffer v1.2.0`。
@@ -37,6 +106,8 @@ verifies:
 GHA の 10 ジョブ: `prepare (version label)`、`build`（ubuntu / windows / macos）、`plugin-verifier (Android Studio 2026.2.2.8)`、`build-and-assemble (release.yml path)`、`gate-linux`、`gate-macos`、`gate-windows (G-M7 real GUI)`、`gate-summary`。
 
 ## 2. ゲート判定（G-M1〜G-M9）
+
+最終候補で更新したクラウドゲートと L-1 の実測は §1。G-M5・G-M6 は下記の条件付き判定を引き継ぐ。
 
 | ゲート | 判定 | 要点 |
 | --- | --- | --- |
