@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "GPL-free media engine for Android Replay Buffer (ARB) (pure-Rust ISO-BMFF avc1 mux/demux, VideoCodecBackend, frame-accurate zero-elst trim, GOP-LRU playback)."
 
+[features]
+test-support = []
+
 [dependencies]
 arb-os.workspace = true
 arb-core.workspace = true
@@ -18,6 +21,7 @@ sha2 = "0.10"
 thiserror = "2"
 
 [dev-dependencies]
+arb-media = { path = ".", features = ["test-support"] }
 jpeg-decoder = { version = "0.3", default-features = false }
 proptest = "1"
 tempfile = "3"

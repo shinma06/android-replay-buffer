@@ -9,13 +9,23 @@
 //! exit is `DaemonServer::shutdown` (locks released on return).
 //!
 //! IDE-side steps (supervisor decisions, project windows, tray, process death) are the Kotlin
-//! supervisor's and the OS's; they change no daemon state here and are checked by the
-//! real-process `parent_bound_lifecycle_e2e` and `ArbdParentBoundLifecycleTest`. Outside this
+//! supervisor's and the OS's; they change no daemon state here. The same traces are replayed on
+//! the real `ArbdProcessManager` and real `arbd` processes by the Kotlin
+//! `PddS1LifecycleTraceReplayTest`, which runs those steps (the start decision, the version
+//! gate of a handover, dispose, a parent killed). Outside this
 //! projection: an EOF while work is running (production drains the post-roll early and recovers
 //! it on the next start instead of staying in `Listening`), handovers authorised only because the
 //! owner died (production requires the owner token and lets the EOF stop the daemon), and an IDE
 //! replacing a standalone CLI daemon while the CLI is alive (production accepts any idle unbound
 //! daemon; the model also requires the CLI to have exited).
+//!
+//! The human stop (L-1) runs on production entry points too: `CliDaemonStop` is
+//! `arb_os::rpc::stop_daemon` (what `arb-cli daemon stop` calls), the recorded stop is read with
+//! `arb_os::rpc::user_stopped`, a passive child rechecks it inside `DaemonServer::start`, and
+//! the resident auto-start client's refusal is `RpcClient::connect(.., AutoStartMode::Enabled)`
+//! itself, which must answer `StoppedByUser` without spawning. Where the model lets the client
+//! start a daemon, the replay starts the in-process `DaemonServer` instead of the `arbd` binary;
+//! the real-process path is `arb-tray/tests/daemon_stop_stays_stopped.rs`.
 
 use std::io::BufReader;
 use std::path::Path;
@@ -29,6 +39,7 @@ use arb_core::config::CaptureMode;
 use arb_os::fs::SingleInstanceLock;
 use arb_os::ipc::{DEFAULT_MAX_IPC_LINE_BYTES, LocalIpcStream, read_frame_line, write_frame_line};
 use arb_os::paths::ArbPaths;
+use arb_os::rpc::{AutoStartMode, RpcClient, RpcClientError};
 use arbd::{DaemonConfig, DaemonServer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,6 +64,8 @@ pub(crate) struct DaemonObs {
 pub(crate) struct Obs {
     daemons: Vec<Option<DaemonObs>>,
     lock: Option<usize>,
+    /// A human stop is on record (`<runtime_dir>/arbd.stopped`).
+    stop_recorded: bool,
 }
 
 fn owner_name(owner: Owner) -> String {
@@ -82,6 +95,7 @@ fn project(s: &S1State) -> Obs {
             })
             .collect(),
         lock: s.lock,
+        stop_recorded: s.stop_recorded,
     }
 }
 
@@ -97,6 +111,8 @@ pub(crate) enum Drift {
     UnauthorizedHandover,
     /// The parent-EOF callback is not installed.
     EofIgnored,
+    /// The resident auto-start client starts a daemon although a human stop is on record.
+    StopRecordIgnored,
 }
 
 struct VecSource(std::vec::IntoIter<CaptureEvent>);
@@ -183,24 +199,36 @@ fn crash_events(n: i64) -> Vec<CaptureEvent> {
     int(&mut raw, 42);
     int(&mut raw, 0);
     let wall = 1_700_000_000 * SEC + t;
-    vec![CaptureEvent::LogRecord {
-        pc_cont_ns: t,
-        boot_id: "boot-s1".into(),
-        flags: FrameFlags::NONE,
-        payload: LogRecordPayload {
-            device_read_boottime_ns: t,
-            log_sec: u32::try_from(wall / SEC).expect("sec"),
-            log_nsec: u32::try_from(wall % SEC).expect("nsec"),
-            pid: 1000,
-            tid: 1000,
-            lid: 2,
-            uid: 1000,
-            hdr_size: 28,
-            priority: 0,
-            record_flags: 0x01,
-            payload: raw,
+    vec![
+        CaptureEvent::Heartbeat {
+            pc_cont_ns: t - 1,
+            boot_id: "boot-s1".into(),
+            payload: arb_adb::wire::HeartbeatPayload {
+                boottime_ns: t - 1,
+                monotonic_ns: t - 1,
+                realtime_ns: wall - 1,
+                streams: Vec::new(),
+            },
         },
-    }]
+        CaptureEvent::LogRecord {
+            pc_cont_ns: t,
+            boot_id: "boot-s1".into(),
+            flags: FrameFlags::NONE,
+            payload: LogRecordPayload {
+                device_read_boottime_ns: t,
+                log_sec: u32::try_from(wall / SEC).expect("sec"),
+                log_nsec: u32::try_from(wall % SEC).expect("nsec"),
+                pid: 1000,
+                tid: 1000,
+                lid: 2,
+                uid: 1000,
+                hdr_size: 28,
+                priority: 0,
+                record_flags: 0x01,
+                payload: raw,
+            },
+        },
+    ]
 }
 
 struct Slot {
@@ -218,6 +246,8 @@ pub(crate) struct Prod {
     slots: [Option<Slot>; 2],
     crashes: i64,
     drift: Drift,
+    /// Init 2: a resident `arb-tray --auto-start` is attached.
+    auto_tray: bool,
 }
 
 fn token(i: usize) -> String {
@@ -238,6 +268,7 @@ impl Prod {
             slots: [None, None],
             crashes: 0,
             drift,
+            auto_tray: init == 2,
         };
         if init == 1 {
             // A standalone daemon the CLI started before any IDE.
@@ -273,6 +304,9 @@ impl Prod {
         }
         let slot = self.slots[d].as_ref().ok_or("no spawn")?;
         let mut config = DaemonConfig::new(paths);
+        if slot.owner == Owner::Cli {
+            config = config.passive_start();
+        }
         if slot.bound {
             config = config.bound_to_parent();
             if let Owner::Ide(i) = slot.owner {
@@ -290,7 +324,15 @@ impl Prod {
                 slot.server = Some(server);
                 slot.rpc = Some(rpc);
             }
-            Err(e) if e.to_string().to_lowercase().contains("lock") => self.slot(d)?.refused = true,
+            Err(arbd::error::DaemonError::Os(arb_os::OsError::LockContended { .. })) => {
+                self.slot(d)?.refused = true;
+            }
+            Err(arbd::error::DaemonError::Io(e))
+                if e.kind() == std::io::ErrorKind::Interrupted
+                    && arb_os::rpc::user_stopped(&self.paths) =>
+            {
+                self.slot(d)?.refused = true;
+            }
             Err(e) => return Err(format!("start: {e}")),
         }
         Ok(())
@@ -303,6 +345,52 @@ impl Prod {
                 .and_then(|s| s.server.as_ref())
                 .is_some_and(|s| !s.is_shutting_down())
         })
+    }
+
+    /// A daemon is listening or about to start (the model's `live_daemon`).
+    fn live(&self) -> bool {
+        self.listening().is_some()
+            || self
+                .slots
+                .iter()
+                .flatten()
+                .any(|s| s.server.is_none() && !s.refused)
+    }
+
+    fn spawn_standalone(&mut self) -> Result<(), String> {
+        let d = self.free_slot()?;
+        self.slots[d] = Some(Slot {
+            owner: Owner::Cli,
+            bound: false,
+            server: None,
+            rpc: None,
+            refused: false,
+        });
+        Ok(())
+    }
+
+    /// Production's single auto-start gate, asked while a human stop is on record: it must
+    /// spawn nothing. `spawn_daemon_process` creates `arbd.log` before it spawns, so the missing
+    /// log proves the gate held, also when a daemon that is shutting down still accepted the
+    /// connection (a transport error instead of `StoppedByUser`). Only called with the record
+    /// present, so a working gate never reaches `spawn_daemon_process`.
+    fn auto_start_refused(&self) -> Result<bool, String> {
+        let outcome = RpcClient::connect(&self.paths, AutoStartMode::Enabled);
+        if self.paths.runtime_dir.join("arbd.log").exists() {
+            return Err("auto-start went past the recorded stop and spawned arbd".into());
+        }
+        if !self.live_or_stopping() && !matches!(outcome, Err(RpcClientError::StoppedByUser)) {
+            return Err(format!(
+                "with nothing listening the gate must answer StoppedByUser, got {:?}",
+                outcome.err().map(|e| e.to_string())
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Some daemon process of this replay still exists (serving, starting or shutting down).
+    fn live_or_stopping(&self) -> bool {
+        self.slots.iter().flatten().any(|s| !s.refused)
     }
 
     fn rpc(&mut self, d: usize) -> Result<&mut Rpc, String> {
@@ -395,15 +483,54 @@ impl Production<S1Action, Obs> for Prod {
                         return Err("CLI handover refused".into());
                     }
                 } else {
-                    let d = self.free_slot()?;
-                    self.slots[d] = Some(Slot {
-                        owner: Owner::Cli,
-                        bound: false,
-                        server: None,
-                        rpc: None,
-                        refused: false,
-                    });
+                    if arb_os::rpc::user_stopped(&self.paths) {
+                        return Err("stopped by the user: the launcher does not auto-start".into());
+                    }
+                    self.spawn_standalone()?;
                 }
+            }
+            S1Action::CliDaemonStop => {
+                let serving = self.listening();
+                let stopped = arb_os::rpc::stop_daemon(&self.paths);
+                match (serving, stopped) {
+                    (Some(d), Ok(_)) => {
+                        // `system.shutdown` is answered first and takes effect right after.
+                        let deadline = Instant::now() + Duration::from_secs(10);
+                        while !self
+                            .slot(d)?
+                            .server
+                            .as_ref()
+                            .ok_or("server")?
+                            .is_shutting_down()
+                        {
+                            if Instant::now() > deadline {
+                                return Err("system.shutdown did not take effect".into());
+                            }
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    (Some(_), Err(e)) => return Err(format!("daemon stop: {e}")),
+                    (None, Ok(_)) => {
+                        return Err("daemon stop reached a daemon nobody serves".into());
+                    }
+                    // Nothing listens: the stop is recorded and the command reports the miss.
+                    (None, Err(_)) => {}
+                }
+            }
+            S1Action::CliDaemonStart => {
+                arb_os::rpc::clear_user_stop(&self.paths).map_err(|e| e.to_string())?;
+                if !self.live() {
+                    self.spawn_standalone()?;
+                }
+            }
+            S1Action::AutoTrayTick => {
+                if !self.auto_tray || self.live() {
+                    return Err("no auto-start: no resident tray, or a daemon is live".into());
+                }
+                if arb_os::rpc::user_stopped(&self.paths) && self.auto_start_refused()? {
+                    return Err("stopped by the user: the tray does not auto-start".into());
+                }
+                self.spawn_standalone()?;
             }
             S1Action::ObserveEof(d) => {
                 if self.drift != Drift::EofIgnored {
@@ -465,17 +592,38 @@ impl Production<S1Action, Obs> for Prod {
             (Some(d), false) => Some(*d),
             (None, false) => return Err("the daemon lock is held by no running daemon".into()),
         };
-        Ok(Obs { daemons, lock })
+        Ok(Obs {
+            daemons,
+            lock,
+            stop_recorded: arb_os::rpc::user_stopped(&self.paths),
+        })
     }
 
     fn probes(&self) -> Vec<S1Action> {
-        vec![S1Action::HandoverRequest(0), S1Action::HandoverRequest(1)]
+        vec![
+            S1Action::HandoverRequest(0),
+            S1Action::HandoverRequest(1),
+            S1Action::AutoTrayTick,
+        ]
     }
 
     /// While a daemon runs a crash save, or when the requester does not own a bound daemon,
     /// the model refuses every handover and so must production. Other refusals are the IDE's
     /// version gate (`shouldRestartForIdentity`), which this daemon-side replay does not run.
     fn refuses(&mut self, action: &S1Action) -> Result<bool, String> {
+        if *action == S1Action::AutoTrayTick {
+            // The model disables a poll's auto-start when no resident tray exists, a daemon is
+            // live or no slot is free (nothing to refuse), or while a human stop is on record:
+            // then production's gate itself must refuse.
+            if !self.auto_tray || self.live() || !arb_os::rpc::user_stopped(&self.paths) {
+                return Ok(true);
+            }
+            if self.drift == Drift::StopRecordIgnored {
+                self.spawn_standalone()?;
+                return Ok(false);
+            }
+            return self.auto_start_refused();
+        }
         let S1Action::HandoverRequest(i) = *action else {
             return Ok(true);
         };
@@ -543,6 +691,11 @@ fn s1_mutations_are_caught() {
             "S1 parents dead ⇒ drain stops bound children",
             Drift::EofIgnored,
         ),
+        (
+            S1Mutation::StopRecordIgnored,
+            "S1 human stop is not auto-revived",
+            Drift::StopRecordIgnored,
+        ),
     ] {
         let path = replay_common::counterexample(S1Model { mutation }, property);
         println!("{mutation:?}: {path:?}");
@@ -552,12 +705,19 @@ fn s1_mutations_are_caught() {
             make(Drift::None),
             make(drift),
         );
-        if drift == Drift::ForcedHandover {
-            assert!(
-                failure.contains("FinishCrash"),
-                "ForcedHandover must trigger while crash work is running, got: {failure}"
-            );
-        }
+        let expected = match drift {
+            Drift::SecondDaemonIgnoresLock => "(AcquireLock(1)): expected Obs",
+            Drift::ForcedHandover => {
+                "(FinishCrash(0)): production accepted disabled HandoverRequest(0)"
+            }
+            Drift::EofIgnored => "(ObserveEof(0)): expected Obs",
+            Drift::StopRecordIgnored => "production accepted disabled AutoTrayTick",
+            _ => unreachable!("drift paired with a model mutation"),
+        };
+        assert!(
+            failure.contains(expected),
+            "{drift:?}: expected {expected}, got {failure}"
+        );
         println!("{drift:?}: {failure}");
     }
     let unauth = replay_common::assert_drift_rejected(
@@ -571,4 +731,13 @@ fn s1_mutations_are_caught() {
         "UnauthorizedHandover must be caught on non-owner probe, got: {unauth}"
     );
     println!("UnauthorizedHandover: {unauth}");
+    // L-3: the IDE's version gate lives in `ArbdProcessManager` (Kotlin), so the production
+    // drift is rejected by `PddS1LifecycleTraceReplayTest`; here the model must flag it.
+    let path = replay_common::counterexample(
+        S1Model {
+            mutation: S1Mutation::HandoverIgnoresVersion,
+        },
+        "S1 healthy same-version daemon is reused, never replaced",
+    );
+    println!("HandoverIgnoresVersion: {path:?}");
 }

@@ -107,6 +107,9 @@ pub(in crate::mcp) fn summarize_audio_reason(response: &mut Value) {
 const FAILED_JOBS_HINT: &str =
     "Recover failed save jobs in Android Studio or with arb-cli jobs (retry, retarget or discard).";
 
+/// Save pins that fill the ring time window evict recent unpinned history at every write.
+const RING_PIN_PRESSURE_HINT: &str = "Save pins fill the ring time window, limiting how much new history can be retained. Let active saves finish; retry or discard failed save jobs in Android Studio or with arb-cli jobs.";
+
 /// The `config.get` fields an agent needs to read the human's recording setup. Older daemons
 /// may omit a field; it is published as null.
 fn config_summary(config: &Value) -> Value {
@@ -152,6 +155,16 @@ fn compact_status(hello: &Value, status: &Value, input_capture: &Value, config: 
     if status["failed_save_jobs"].as_u64().is_some_and(|n| n > 0) {
         attention.push(json!({"kind":"failed_jobs","count":status["failed_save_jobs"],"hint":FAILED_JOBS_HINT}));
     }
+    // Older daemons omit the ring pin fields; they read as 0 / false.
+    let pinned_secs = status["ring_pinned_secs"].as_u64().unwrap_or(0);
+    let unpinned_secs = status["ring_unpinned_secs"].as_u64().unwrap_or(0);
+    let pin_pressure = status["ring_pin_pressure"] == true;
+    if pin_pressure {
+        attention.push(
+            json!({"kind":"ring_pin_pressure","ring_pinned_secs":pinned_secs,
+            "ring_unpinned_secs":unpinned_secs,"hint":RING_PIN_PRESSURE_HINT}),
+        );
+    }
     let state = cap["buffer_state"].as_str().unwrap_or_else(|| {
         if cap["active"] == true {
             "live"
@@ -178,7 +191,8 @@ fn compact_status(hello: &Value, status: &Value, input_capture: &Value, config: 
         "device_clock_offset":status.get("device_clock_offset").or_else(|| cap.get("device_clock_offset")),
         "save": {
             "active_jobs":status["active_save_jobs"], "failed_jobs":status["failed_save_jobs"].as_u64().unwrap_or(0),
-            "oldest_failed_job_id":status["oldest_failed_job_id"], "ring_pinned_chunk_count":status["ring_pinned_chunk_count"]
+            "oldest_failed_job_id":status["oldest_failed_job_id"], "ring_pinned_chunk_count":status["ring_pinned_chunk_count"],
+            "ring_pinned_secs":pinned_secs, "ring_unpinned_secs":unpinned_secs, "ring_pin_pressure":pin_pressure
         },
         "crash_autosave": {
             "enabled":autosave["enabled"], "in_flight":autosave["in_flight"],
@@ -258,6 +272,73 @@ mod tests {
             body["crash_autosave"]["post_roll_until_utc"],
             status["crash_autosave"]["post_roll_until_utc"]
         );
+    }
+
+    /// Pins that fill the ring time window raise `ring_pin_pressure` with the seconds and a
+    /// recovery hint; without pressure, or from an older arbd that omits the fields, nothing
+    /// is raised. Every protocol revision's `outputSchema` accepts all three bodies.
+    #[test]
+    fn attention_reports_ring_pin_pressure_on_every_version() {
+        let base = json!({"capture_enabled":true,"buffered_secs":1,"ring_pinned_chunk_count":2,
+            "active_save_jobs":0,"failed_save_jobs":1,
+            "capture":{"active":true,"connected":true,"buffer_state":"live"},"crash_autosave":{}});
+        let mut pressured = base.clone();
+        pressured["ring_pinned_secs"] = json!(12);
+        pressured["ring_unpinned_secs"] = json!(1);
+        pressured["ring_pin_pressure"] = json!(true);
+        let mut quiet = pressured.clone();
+        quiet["ring_pinned_secs"] = json!(4);
+        quiet["ring_unpinned_secs"] = json!(6);
+        quiet["ring_pin_pressure"] = json!(false);
+        let input = json!(arb_core::input_capture::InputCapture::default());
+        let body = |status: &Value| compact_status(&Value::Null, status, &input, &Value::Null);
+        let pins = |b: &Value| {
+            b["attention"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|a| a["kind"] == "ring_pin_pressure")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let hot = body(&pressured);
+        assert_eq!(
+            pins(&hot),
+            vec![json!({"kind":"ring_pin_pressure","ring_pinned_secs":12,
+                "ring_unpinned_secs":1,"hint":super::RING_PIN_PRESSURE_HINT})]
+        );
+        assert_eq!(
+            (
+                &hot["save"]["ring_pinned_secs"],
+                &hot["save"]["ring_unpinned_secs"]
+            ),
+            (&json!(12), &json!(1))
+        );
+        assert_eq!(hot["save"]["ring_pin_pressure"], true);
+        assert!(super::RING_PIN_PRESSURE_HINT.contains("arb-cli jobs"));
+        assert!(!super::RING_PIN_PRESSURE_HINT.contains("arb_jobs"));
+
+        let calm = body(&quiet);
+        assert!(pins(&calm).is_empty(), "no pressure, no attention");
+        assert_eq!(calm["save"]["ring_pin_pressure"], false);
+        let older = body(&base);
+        assert!(pins(&older).is_empty(), "older arbd omits the fields");
+        assert_eq!(
+            (
+                &older["save"]["ring_pinned_secs"],
+                &older["save"]["ring_pin_pressure"]
+            ),
+            (&json!(0), &json!(false))
+        );
+
+        for version in crate::mcp::version::ProtocolVersion::ALL {
+            let schema = crate::mcp::catalog::tool_output_schema(version, "arb_status").unwrap();
+            for b in [&hot, &calm, &older] {
+                crate::mcp::validate::validate(&schema, b, "arb_status")
+                    .unwrap_or_else(|e| panic!("{}: {e:?}: {b}", version.as_str()));
+            }
+        }
     }
 
     #[test]

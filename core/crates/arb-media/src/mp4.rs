@@ -19,9 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::MediaError;
 use crate::output::{Publish, write_atomically};
 
-/// Nanoseconds per second used for tick-to-nanosecond conversion.
-pub(crate) const NANOS_PER_SEC: i128 = 1_000_000_000;
-
 /// Fixed byte length of the `VisualSampleEntry` header inside `avc1`/`avc3`.
 const VISUAL_SAMPLE_ENTRY_HEADER_LEN: usize = 78;
 
@@ -1058,31 +1055,6 @@ pub(crate) fn split_avcc_nals(sample: &[u8], nal_length_size: usize) -> Vec<&[u8
     nals
 }
 
-/// Extracts optional in-band SPS/PPS parameter sets and strips them from an AVCC sample,
-/// returning `(inband_sps, inband_pps, stripped_avcc_sample)`.
-pub(crate) fn extract_inband_param_sets_and_strip(
-    sample: &[u8],
-    nal_length_size: usize,
-) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<u8>) {
-    let mut sps = Vec::new();
-    let mut pps = Vec::new();
-    let mut stripped = Vec::with_capacity(sample.len());
-    for nal in split_avcc_nals(sample, nal_length_size) {
-        let nal_type = nal[0] & 0x1F;
-        match nal_type {
-            7 => sps.push(nal.to_vec()),
-            8 => pps.push(nal.to_vec()),
-            _ => {
-                if let Ok(len_u32) = u32::try_from(nal.len()) {
-                    stripped.extend_from_slice(&len_u32.to_be_bytes());
-                    stripped.extend_from_slice(nal);
-                }
-            }
-        }
-    }
-    (sps, pps, stripped)
-}
-
 /// Converts a length-prefixed AVCC sample into Annex B (`00 00 00 01`), optionally prepending
 /// `avcC` SPS/PPS parameter sets according to `mode`.
 pub fn avcc_sample_to_annexb(
@@ -1188,39 +1160,6 @@ pub fn annexb_to_avcc_sample(
         }
     }
     Ok(avcc)
-}
-
-/// Prepends 4-byte length-prefixed SPS and PPS NAL units (from `avcc_payload`) in front of
-/// an AVCC sample's VCL/non-parameter-set NAL units.
-///
-/// Existing in-band SPS/PPS units inside `sample` are replaced cleanly so boundaries never
-/// accumulate duplicate or stale parameter sets.
-///
-/// # Errors
-///
-/// Returns [`MediaError::InvalidContainer`] if `avcc_payload` is invalid or any NAL length
-/// exceeds `u32::MAX`.
-pub fn prepend_avcc_sps_pps_inband(
-    avcc_payload: &[u8],
-    sample: &[u8],
-) -> Result<Vec<u8>, MediaError> {
-    let cfg = parse_avcc(avcc_payload)?;
-    let (_, _, stripped) = extract_inband_param_sets_and_strip(sample, cfg.nal_length_size);
-    let mut out = Vec::with_capacity(stripped.len() + 128);
-    for s in &cfg.sps {
-        let len_u32 = u32::try_from(s.len())
-            .map_err(|_| MediaError::InvalidContainer("SPS length exceeds u32::MAX".to_owned()))?;
-        out.extend_from_slice(&len_u32.to_be_bytes());
-        out.extend_from_slice(s);
-    }
-    for p in &cfg.pps {
-        let len_u32 = u32::try_from(p.len())
-            .map_err(|_| MediaError::InvalidContainer("PPS length exceeds u32::MAX".to_owned()))?;
-        out.extend_from_slice(&len_u32.to_be_bytes());
-        out.extend_from_slice(p);
-    }
-    out.extend_from_slice(&stripped);
-    Ok(out)
 }
 
 /// One AVCC-encoded video sample to mux into an MP4 track.
@@ -1439,8 +1378,9 @@ pub(crate) fn avcc_with_4byte_lengths(avcc: &[u8]) -> Vec<u8> {
     out
 }
 
-/// [`prepend_avcc_sps_pps_inband`] with an already parsed `avcC`, writing directly into `out`
-/// (output uses 4-byte NAL lengths; reuses `out`'s allocation).
+/// Writes the SPS and PPS of an already parsed `avcC`, then `sample` without its own in-band
+/// parameter sets, directly into `out` (4-byte NAL lengths; reuses `out`'s allocation), so a
+/// boundary never accumulates duplicate or stale parameter sets.
 pub(crate) fn prepend_param_sets_4byte_into(
     cfg: &AvccConfig,
     sample: &[u8],
@@ -1504,7 +1444,7 @@ pub(crate) fn prepended_param_sets_4byte_len(
     Ok(total)
 }
 
-/// [`prepend_avcc_sps_pps_inband`] with an already parsed `avcC` (output is 4-byte lengths).
+/// [`prepend_param_sets_4byte_into`] into a new buffer.
 pub(crate) fn prepend_param_sets_4byte(
     cfg: &AvccConfig,
     sample: &[u8],
@@ -1721,7 +1661,8 @@ pub struct MuxReport {
 ///
 /// # Errors
 ///
-/// Returns [`MediaError::InvalidArgument`] if `packets` is empty or `timescale == 0`,
+/// Returns [`MediaError::InvalidArgument`] for an empty track, a zero timescale or default
+/// duration, or a sample duration exceeding the signed 32-bit player limit,
 /// [`MediaError::InvalidContainer`] if no SPS/PPS parameter sets appear in the stream, or
 /// [`MediaError::Io`] on write failure.
 pub fn mux_raw_h264_to_mp4(
@@ -1745,10 +1686,11 @@ pub fn mux_raw_h264_to_mp4(
 
 /// [`mux_raw_h264_to_mp4`] with an explicit display length for the **last** sample.
 ///
-/// `last_sample_ticks` (`Some`, non-zero) becomes the final `stts` delta, so a static screen
+/// `last_sample_ticks` (`Some`, non-zero) sets the hold in source-clock ticks, so a static screen
 /// held until the end of the saved coverage plays for its real duration (#564). `None` keeps
-/// the default frame duration. Every other sample still uses its PTS delta; the output keeps a
-/// single `avc1` entry and no `edts` / `elst`.
+/// the default frame duration. Increasing PTS use cumulative rounded boundaries. Duplicates and
+/// backwards steps use the default duration. The clock may increase to preserve short gaps.
+/// The track keeps a single `avc1` entry and has no `edts` / `elst`.
 ///
 /// # Errors
 ///
@@ -1779,13 +1721,22 @@ pub fn mux_raw_h264_to_mp4_with_last_duration(
         ));
     }
 
+    let pts: Vec<_> = packets.iter().map(|p| p.pts_ns).collect();
+    let (timescale, durations) = arb_verified::timeline::quantize_save_pts(
+        &pts,
+        timescale,
+        default_frame_duration_ticks,
+        last_sample_ticks,
+    )
+    .map_err(|why| MediaError::InvalidArgument(why.into()))?;
+
     let mut sps: Option<Vec<u8>> = None;
     let mut pps: Option<Vec<u8>> = None;
     let mut segments: Vec<MuxSegment> = Vec::new();
     let mut leading = Vec::new();
     let mut keyframe_count = 0u64;
 
-    for (idx, pkt) in packets.iter().enumerate() {
+    for (idx, (pkt, duration_ticks)) in packets.iter().zip(durations).enumerate() {
         let has_idr_nal = split_annexb_nals(&pkt.annex_b)
             .iter()
             .any(|nal| !nal.is_empty() && (nal[0] & 0x1F) == 5);
@@ -1826,23 +1777,6 @@ pub fn mux_raw_h264_to_mp4_with_last_duration(
                 "packet {idx} contained no VCL/slice NAL units"
             )));
         }
-
-        let duration_ticks = packets
-            .get(idx + 1)
-            .and_then(|next| {
-                let delta_ns = next.pts_ns.checked_sub(pkt.pts_ns)?;
-                if delta_ns <= 0 {
-                    return None;
-                }
-                let ticks = (i128::from(delta_ns) * i128::from(timescale) + NANOS_PER_SEC / 2)
-                    / NANOS_PER_SEC;
-                u32::try_from(ticks).ok().filter(|&t| t > 0)
-            })
-            .unwrap_or(default_frame_duration_ticks);
-        let duration_ticks = match last_sample_ticks {
-            Some(ticks) if idx + 1 == packets.len() => ticks,
-            _ => duration_ticks,
-        };
 
         segments
             .last_mut()

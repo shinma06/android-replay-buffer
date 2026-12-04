@@ -22,8 +22,11 @@ import kotlin.test.assertTrue
  *
  * - Closing only the held stdin pipe (no `system.shutdown`, no `destroy()` — exactly what the
  *   kernel does when the IDE is `kill -9`ed) stops `arbd` cleanly and frees the next start.
- * - An unbound `arbd` (older plugin, `arb-cli --auto-start`, started by hand) is replaced by a
- *   parent-bound one, which [ArbdProcessManager.stopManagedDaemon] then stops.
+ * - A healthy standalone `arbd` (`arb-tray`, `arb-cli`, started by hand) is reused as it is and
+ *   outlives the IDE: the IDE never replaces or stops a recorder it did not start (L-3, S1
+ *   "healthy same-version daemon is reused, never replaced").
+ * - The daemon the IDE launched is reused while healthy and stopped by
+ *   [ArbdProcessManager.stopManagedDaemon].
  * - A daemon already bound to a live parent is reused, never restarted or stopped by a
  *   non-owner.
  */
@@ -162,9 +165,9 @@ class ArbdParentBoundLifecycleTest {
     }
 
     @Test
-    fun unboundArbdIsReplacedByAParentBoundOneThatStopManagedDaemonStops(@TempDir tmp: Path) {
+    fun healthyStandaloneArbdIsReusedAndOutlivesTheIde(@TempDir tmp: Path) {
         val paths = hermeticPaths(tmp)
-        // A standalone (unbound) arbd, as an older plugin or `arb-cli --auto-start` leaves behind.
+        // A standalone (unbound) arbd: the recorder a human started with `arb-tray` or `arb-cli`.
         val standaloneManager = manager(paths, parentBound = false)
         val standalone = standaloneManager.connectOrSpawn(STARTUP_TIMEOUT)
         standalone.client.close()
@@ -173,19 +176,49 @@ class ArbdParentBoundLifecycleTest {
             assertFalse(standalone.hello.parentBound, "a standalone daemon reports parent_bound = false")
             assertNull(standaloneManager.managedDaemonProcess(), "an unbound launch is not managed")
 
+            // Android Studio starts: same build on both sides, so there is nothing to upgrade.
             val ide = manager(paths, parentBound = true)
-            val taken = ide.connectOrSpawn(STARTUP_TIMEOUT)
-            taken.client.close()
-            assertTrue(standaloneProc.waitFor(EXIT_WAIT_SECONDS, TimeUnit.SECONDS), "the unbound daemon must be stopped")
-            assertTrue(taken.hello.parentBound, "the IDE must hand over to a parent-bound daemon")
-            assertNotEquals(standalone.hello.pid, taken.hello.pid)
-            val managed = assertNotNull(ide.managedDaemonProcess())
-            assertEquals(managed.pid(), taken.hello.pid)
+            repeat(2) { attempt ->
+                val reused = ide.connectOrSpawn(STARTUP_TIMEOUT)
+                reused.client.close()
+                assertEquals(
+                    standalone.hello.pid, reused.hello.pid,
+                    "connect #$attempt: a healthy same-build standalone daemon must be reused, not replaced",
+                )
+                assertFalse(reused.hello.parentBound, "connect #$attempt: the reused daemon stays standalone")
+            }
+            assertNull(ide.managedDaemonProcess(), "the IDE does not own a daemon it merely connected to")
+
+            // Android Studio exits: nothing it does on the way out may stop the human's recorder.
+            assertFalse(ide.stopManagedDaemon(), "the IDE has no daemon of its own to stop")
+            ide.closeLifecycle()
+            assertFalse(
+                standaloneProc.waitFor(1, TimeUnit.SECONDS),
+                "the standalone recorder must outlive the IDE",
+            )
+            val after = ArbdRpcClient.connect(paths.ipcEndpoint(), paths.os).use { it.systemHello(false) }
+            assertEquals(standalone.hello.pid, after.pid, "the same recorder still serves the endpoint")
+        } finally {
+            runCatching { ArbdRpcClient.connect(paths.ipcEndpoint(), paths.os).use { it.systemShutdown() } }
+            if (!standaloneProc.waitFor(EXIT_WAIT_SECONDS, TimeUnit.SECONDS)) standaloneProc.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun ownedParentBoundArbdIsReusedAndStoppedByStopManagedDaemon(@TempDir tmp: Path) {
+        val paths = hermeticPaths(tmp)
+        val ide = manager(paths, parentBound = true)
+        val first = ide.connectOrSpawn(STARTUP_TIMEOUT)
+        first.client.close()
+        val managed = assertNotNull(ide.managedDaemonProcess())
+        try {
+            assertTrue(first.hello.parentBound, "the IDE launches a parent-bound daemon")
+            assertEquals(managed.pid(), first.hello.pid)
 
             // A healthy daemon the IDE already owns is never restarted.
             val reused = ide.connectOrSpawn(STARTUP_TIMEOUT)
             reused.client.close()
-            assertEquals(taken.hello.pid, reused.hello.pid, "an owned parent-bound daemon must be reused as is")
+            assertEquals(first.hello.pid, reused.hello.pid, "an owned parent-bound daemon must be reused as is")
 
             assertTrue(ide.stopManagedDaemon(), "stopManagedDaemon must report the managed daemon")
             assertFalse(managed.isAlive, "the managed daemon must be gone after stopManagedDaemon")
@@ -194,7 +227,7 @@ class ArbdParentBoundLifecycleTest {
             assertFalse(endpointAnswers(paths))
             assertFalse(ide.stopManagedDaemon(), "a second stop finds nothing to stop")
         } finally {
-            if (standaloneProc.isAlive) standaloneProc.destroyForcibly()
+            if (managed.isAlive) managed.destroyForcibly()
         }
     }
 

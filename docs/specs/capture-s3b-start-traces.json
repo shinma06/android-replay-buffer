@@ -1,0 +1,71 @@
+[
+  {"name": "typo-rejected-then-auto-start-conflict-and-idempotent", "init": 0, "steps": [
+    {"action":{"Start":2},"expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":"not_found"}},
+    {"action":"Ack","expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":{"Start":null},"expect":{"persistedEnabled":true,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":null,"live":"A","reply":"started"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":null,"live":"A","reply":null}},
+    {"action":{"Start":1},"expect":{"persistedEnabled":true,"persistedSerial":null,"live":"A","reply":"conflict"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":null,"live":"A","reply":null}},
+    {"action":{"Start":0},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"already_active"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}}
+  ]},
+  {"name": "device-switch-after-stop-and-restart-auto-attach", "init": 1, "steps": [
+    {"action":{"Start":0},"expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"started"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}},
+    {"action":{"Start":1},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"conflict"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}},
+    {"action":"Stop","expect":{"persistedEnabled":false,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":{"Start":1},"expect":{"persistedEnabled":false,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"B","live":"B","reply":"started"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"B","live":"B","reply":null}},
+    {"action":"Restart","expect":{"persistedEnabled":true,"persistedSerial":"B","live":null,"reply":null}},
+    {"action":"AutoBegin","expect":{"persistedEnabled":true,"persistedSerial":"B","live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"B","live":"B","reply":null}}
+  ]},
+  {"name": "confirmed-pin-ds07-never-switches-on-unplug-replug", "init": 0, "steps": [
+    {"action":{"Start":0},"expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"started"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}},
+    {"action":"Restart","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":{"Unplug":0},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":{"Plug":1},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AutoBegin","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":{"Plug":0},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AutoBegin","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}}
+  ]},
+  {"name": "explicit-start-queues-behind-auto-attach-reservation", "init": 0, "steps": [
+    {"action":{"Start":0},"expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"started"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}},
+    {"action":"Restart","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AutoBegin","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":{"Start":0},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}},
+    {"action":"Retry","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"already_active"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}}
+  ]},
+  {"name": "stop-cancels-queued-start-behind-auto-attach-reservation", "init": 1, "steps": [
+    {"action":{"Start":0},"expect":{"persistedEnabled":false,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":"started"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":"A","live":"A","reply":null}},
+    {"action":"Restart","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"AutoBegin","expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":{"Start":1},"expect":{"persistedEnabled":true,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"Stop","expect":{"persistedEnabled":false,"persistedSerial":"A","live":null,"reply":null}},
+    {"action":"Retry","expect":{"persistedEnabled":false,"persistedSerial":"A","live":null,"reply":"conflict"}},
+    {"action":"Ack","expect":{"persistedEnabled":false,"persistedSerial":"A","live":null,"reply":null}}
+  ]},
+  {"name": "multi-device-argless-start-waits-then-auto-attaches-sole-device", "init": 1, "steps": [
+    {"action":{"Start":null},"expect":{"persistedEnabled":true,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":null,"live":null,"reply":"waiting"}},
+    {"action":"Ack","expect":{"persistedEnabled":true,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":{"Unplug":1},"expect":{"persistedEnabled":true,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AutoBegin","expect":{"persistedEnabled":true,"persistedSerial":null,"live":null,"reply":null}},
+    {"action":"AttachDone","expect":{"persistedEnabled":true,"persistedSerial":null,"live":"A","reply":null}}
+  ]}
+]

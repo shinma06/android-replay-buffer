@@ -223,9 +223,6 @@ class AudioSyncPlayer(
     val isAvailable: Boolean
         get() = sinkReady
 
-    val isMuted: Boolean
-        get() = lock.withLock { userMuted }
-
     val avOffsetMs: Long
         get() = lock.withLock { avOffsetMsValue }
 

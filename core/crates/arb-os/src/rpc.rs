@@ -25,8 +25,10 @@ const DEFAULT_LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Budget for heavy re-encode exports (`export.trim`, `export.share_mp4`) and full-window audio
 /// PCM decoding (`media.decode_audio_pcm`), which can legitimately exceed 120 s on a 300 s clip.
 const DEFAULT_EXPORT_CALL_TIMEOUT: Duration = Duration::from_mins(10);
-/// Minimum budget for the last-chance hello after the spawned daemon lost the lock race.
-const FINAL_HELLO_MIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// A resident auto-start client sets this only on the child it spawns.
+pub const PASSIVE_START_ENV: &str = "ARB_PASSIVE_START";
+/// Process exit status when a different daemon owns a single-instance lock.
+pub const LOCK_CONTENDED_EXIT: u8 = 75;
 
 /// Cheap control-plane methods that only touch in-memory state or small catalog rows. Every other
 /// method (saves, capture control, `adb`, GC, bundle opening, timeline/media decoding, export)
@@ -59,7 +61,7 @@ fn is_export_method(method: &str) -> bool {
     )
 }
 const AUTO_START_POLL: Duration = Duration::from_millis(50);
-const LOG_TAIL_MAX_BYTES: usize = 2_048;
+const LOG_TAIL_MAX_BYTES: u64 = 2_048;
 
 /// Controls whether connecting to `arbd` should auto-spawn the sibling `arbd` binary.
 #[non_exhaustive]
@@ -69,6 +71,72 @@ pub enum AutoStartMode {
     Disabled,
     /// Spawn sibling `arbd` if the IPC endpoint is unavailable and wait for `system.hello`.
     Enabled,
+}
+
+/// Records that a human stopped the daemon ([`stop_daemon`]). Until an explicit start
+/// clears it, [`RpcClient::connect`] never auto-starts `arbd`, so a resident auto-start client
+/// (`arb-tray --auto-start`, `arb-cli --auto-start`) cannot revive what the human stopped.
+///
+/// # Errors
+///
+/// Returns the I/O error if the runtime directory or the marker cannot be written.
+pub fn record_user_stop(paths: &ArbPaths) -> std::io::Result<()> {
+    fs::create_dir_all(&paths.runtime_dir)?;
+    fs::write(paths.user_stop_file(), b"stopped\n")
+}
+
+/// Forgets a recorded human stop. Every explicit start does this (`arb-cli daemon start`,
+/// `arb-cli --auto-start capture start`, launching `arb-tray --auto-start` or its Start action),
+/// and so does an explicitly launched `arbd`. A passive child preserves the record.
+///
+/// # Errors
+///
+/// Returns the I/O error if the marker exists and cannot be removed.
+pub fn clear_user_stop(paths: &ArbPaths) -> std::io::Result<()> {
+    match fs::remove_file(paths.user_stop_file()) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// The human stop (`arb-cli daemon stop`): records the stop, then asks the running daemon to
+/// shut down. It never starts a daemon, and it leaves no record behind when the daemon is
+/// known to keep running.
+///
+/// The stop is recorded before the daemon goes away, so a poller (`arb-tray --auto-start`,
+/// about once a second) never sees "gone, nothing recorded". A daemon that was still starting
+/// clears the record when it comes up, so it is recorded again once the daemon answers.
+///
+/// # Errors
+///
+/// Returns [`RpcClientError`] if the stop cannot be recorded, no daemon is listening (the stop
+/// stays recorded), or `system.shutdown` fails.
+pub fn stop_daemon(paths: &ArbPaths) -> Result<Value, RpcClientError> {
+    record_user_stop(paths)?;
+    let mut client = match RpcClient::connect(paths, AutoStartMode::Disabled) {
+        Ok(client) => client,
+        Err(err) => {
+            // Nothing listens: the stop stays recorded. A daemon that listens but cannot be
+            // asked (protocol mismatch) is still running, so it is not recorded as stopped.
+            if matches!(err, RpcClientError::ProtocolVersionMismatch { .. }) {
+                clear_user_stop(paths)?;
+            }
+            return Err(err);
+        }
+    };
+    record_user_stop(paths)?;
+    let response = client.call("system.shutdown", json!({}));
+    if response.as_ref().is_err_and(|err| !err.is_transport()) {
+        // A business error leaves the serving daemon running.
+        clear_user_stop(paths)?;
+    }
+    response
+}
+
+/// `true` while a human stop is on record and no daemon has started since.
+#[must_use]
+pub fn user_stopped(paths: &ArbPaths) -> bool {
+    paths.user_stop_file().try_exists().unwrap_or(false)
 }
 
 /// Default application code for a tool or RPC failure without a more specific cause.
@@ -410,6 +478,13 @@ pub enum RpcClientError {
         /// Endpoint path that never became reachable.
         endpoint: PathBuf,
     },
+    /// A human stopped the daemon ([`record_user_stop`]); it is not auto-started until an
+    /// explicit start.
+    #[error(
+        "arbd was stopped by the user and is not auto-started; run `arb-cli daemon start`, or \
+         start ARB from the tray or Android Studio"
+    )]
+    StoppedByUser,
 }
 
 impl RpcClientError {
@@ -590,6 +665,10 @@ impl RpcClient {
     /// Connects to `arbd` at `paths.ipc_endpoint()`, optionally auto-starting the sibling `arbd`
     /// binary when `auto_start == AutoStartMode::Enabled`, and verifies `protocol_version`.
     ///
+    /// Auto-start never overrides a human stop: while [`user_stopped`] holds, nothing is spawned
+    /// and the call fails with [`RpcClientError::StoppedByUser`]. An explicit start calls
+    /// [`clear_user_stop`] first.
+    ///
     /// # Errors
     ///
     /// Returns [`RpcClientError`] if connecting, auto-starting, or `system.hello` verification
@@ -605,7 +684,10 @@ impl RpcClient {
                 if auto_start == AutoStartMode::Disabled {
                     return Err(first_err);
                 }
-                let (mut child, log_path) = spawn_daemon_process(paths)?;
+                if paths.user_stop_file().try_exists()? {
+                    return Err(RpcClientError::StoppedByUser);
+                }
+                let (mut child, log_path) = spawn_daemon(paths, AutoStartMode::Enabled)?;
                 wait_for_daemon(
                     &endpoint,
                     auto_start_timeout(),
@@ -875,6 +957,10 @@ impl RpcClient {
 ///
 /// Returns [`RpcClientError::Io`] if creating the log file or spawning `arbd` fails.
 pub fn spawn_daemon_process(paths: &ArbPaths) -> Result<(Child, PathBuf), RpcClientError> {
+    spawn_daemon(paths, AutoStartMode::Disabled)
+}
+
+fn spawn_daemon(paths: &ArbPaths, auto: AutoStartMode) -> Result<(Child, PathBuf), RpcClientError> {
     fs::create_dir_all(&paths.runtime_dir)?;
     let log_path = paths.runtime_dir.join("arbd.log");
     let log_file = OpenOptions::new()
@@ -893,6 +979,10 @@ pub fn spawn_daemon_process(paths: &ArbPaths) -> Result<(Child, PathBuf), RpcCli
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log_file));
+    cmd.env_remove(PASSIVE_START_ENV);
+    if auto == AutoStartMode::Enabled {
+        cmd.env(PASSIVE_START_ENV, "1");
+    }
     configure_detached_daemon(&mut cmd);
     let child = cmd.spawn()?;
     Ok((child, log_path))
@@ -921,20 +1011,13 @@ pub fn wait_for_daemon(
             }
         }
         if let Some(ch) = child.as_deref_mut()
-            && let Ok(Some(status)) = ch.try_wait()
+            && let Some(status) = ch.try_wait()?
         {
-            // A concurrent CLI auto-start race can cause our child to lose the lock and exit
-            // while the winner is now serving; try connecting one final time before failing.
-            if let Ok(mut client) = RpcClient::connect_endpoint(endpoint)
-                && client
-                    .verify_hello_with_timeout(
-                        timeout
-                            .saturating_sub(started.elapsed())
-                            .max(FINAL_HELLO_MIN_TIMEOUT),
-                    )
-                    .is_ok()
-            {
-                return Ok(client);
+            // Only our child's status identifies the losing starter. Multiple processes append
+            // to the same diagnostic log while the winner is preparing its endpoint.
+            if status.code() == Some(i32::from(LOCK_CONTENDED_EXIT)) {
+                child = None;
+                continue;
             }
             let log_file = log_path.map_or_else(|| PathBuf::from("<unknown>"), Path::to_path_buf);
             let log_tail = log_path.map_or_default(read_log_tail);
@@ -954,11 +1037,18 @@ pub fn wait_for_daemon(
 }
 
 fn read_log_tail(path: &Path) -> String {
-    let Ok(bytes) = fs::read(path) else {
+    use std::io::{Seek, SeekFrom};
+    let tail = || -> io::Result<String> {
+        let mut file = fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        file.seek(SeekFrom::Start(size.saturating_sub(LOG_TAIL_MAX_BYTES)))?;
+        let mut bytes = Vec::new();
+        file.take(LOG_TAIL_MAX_BYTES).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    };
+    let Ok(text) = tail() else {
         return "<log unavailable>".to_owned();
     };
-    let start = bytes.len().saturating_sub(LOG_TAIL_MAX_BYTES);
-    let text = String::from_utf8_lossy(&bytes[start..]).trim().to_owned();
     if text.is_empty() {
         "<empty>".to_owned()
     } else {
@@ -1046,6 +1136,41 @@ mod tests {
                 false,
             ),
         ]
+    }
+
+    /// L-1: a recorded human stop turns auto-start off without spawning anything (no `arbd.log`
+    /// is created, which `spawn_daemon_process` does before it spawns), an unrelated connect
+    /// failure stays what it was, and clearing the record is idempotent.
+    #[test]
+    fn recorded_user_stop_refuses_auto_start_without_spawning() {
+        let dir = TestDir::new("stop");
+        let paths = ArbPaths {
+            data_dir: dir.0.join("d"),
+            cache_dir: dir.0.join("c"),
+            runtime_dir: dir.0.join("r"),
+        };
+        assert!(!super::user_stopped(&paths), "no record before any stop");
+        super::clear_user_stop(&paths).expect("clearing nothing succeeds");
+        super::record_user_stop(&paths).expect("record the stop");
+        assert!(super::user_stopped(&paths));
+        assert!(matches!(
+            RpcClient::connect(&paths, super::AutoStartMode::Enabled),
+            Err(RpcClientError::StoppedByUser)
+        ));
+        assert!(
+            !paths.runtime_dir.join("arbd.log").exists(),
+            "a refused auto-start must not reach spawn_daemon_process"
+        );
+        assert!(
+            !matches!(
+                RpcClient::connect(&paths, super::AutoStartMode::Disabled),
+                Err(RpcClientError::StoppedByUser)
+            ),
+            "without auto-start the plain connect failure is reported"
+        );
+        super::clear_user_stop(&paths).expect("explicit start clears the record");
+        super::clear_user_stop(&paths).expect("clearing twice succeeds");
+        assert!(!super::user_stopped(&paths));
     }
 
     #[test]
@@ -1660,7 +1785,7 @@ mod tests {
         let dir = TestDir::new("exit");
         let endpoint = dir.0.join("never-created.sock");
         let log_path = dir.0.join("arbd.log");
-        fs::write(&log_path, "arbd error: corrupt catalog\n").expect("write log");
+        fs::write(&log_path, "arbd error: corrupt catalog\narbd error: single-instance lock is already held at `other`\n").expect("write log");
 
         // Run a child that exits immediately (using the current test binary with --help).
         let exe = std::env::current_exe().expect("current exe");
@@ -1674,7 +1799,7 @@ mod tests {
 
         let err = wait_for_daemon(
             &endpoint,
-            Duration::from_secs(5),
+            Duration::from_millis(400),
             Some(&mut child),
             Some(&log_path),
         )

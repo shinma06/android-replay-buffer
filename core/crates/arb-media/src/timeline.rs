@@ -23,6 +23,7 @@ pub(crate) fn normalized_timestamps(pts: impl ExactSizeIterator<Item = i64>) -> 
     kernel::normalized_timestamps(pts.collect())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn frame_at_time_by<T>(
     samples: &[T],
     time: i64,

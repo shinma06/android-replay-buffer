@@ -2177,3 +2177,88 @@ fn realtime_events_after_device_sleep_follow_the_video_clock() {
     }
     server.shutdown();
 }
+
+#[test]
+fn full_range_bundle_keeps_confirmed_log_during_final_picture() {
+    let tmp = TempDir::new().unwrap();
+    let paths = isolated_paths(&tmp);
+    let server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    let mut rpc = RpcClient::connect(server.endpoint());
+    let mut draft = rich_draft(tmp.path(), "tail", false);
+    draft.epochs[0].end_boottime_ns = BASE_BT_NS + SEC_NS;
+    let time = BASE_BT_NS + 990_000_000;
+    let mut row = draft.logs[1].clone();
+    row.seq = 4;
+    row.message = "late-confirmed".into();
+    row.pc_ingest_cont_ns = time;
+    row.device_read_boottime_ns = Some(time);
+    row.alignment = TimeAlignment::Anchored {
+        boot_id: "boot-t2b".into(),
+        boottime_ns: time,
+        half_width_ns: 0,
+        semantics: TimestampSemantics::LogcatDeviceReadBoottime,
+    };
+    draft.logs.push(row);
+    let source = paths.data_dir.join("bundles/tail");
+    V2BundleWriter::write(&source, "job", &draft).unwrap();
+    // Device frame starts and container PTS differ by 9 ns at the last frame.
+    let clock_difference = 966_666_666 - 29 * FRAME_STEP_NS;
+    for (mode, mut bounds, count) in [
+        ("frame", json!({"in_frame_index":0,"out_frame_index":29}), 3),
+        (
+            "out",
+            json!({"in_time_ns":0,"out_time_ns":990_000_000 + clock_difference}),
+            3,
+        ),
+        (
+            "past",
+            json!({"in_time_ns":0,"out_time_ns":990_000_001 + clock_difference}),
+            4,
+        ),
+        ("default", json!({}), 4),
+    ] {
+        bounds["bundle_id_or_path"] = json!(source);
+        bounds["dest_dir"] = json!(tmp.path().join(mode));
+        let result = rpc.call("export.trim", &bounds);
+        assert_eq!(result["trim_report"]["output_frame_count"], 30);
+        assert_eq!(result["unanchored_log_count"], 0);
+        assert_eq!(result["main_log_count"], count, "{mode}");
+        let page = rpc.call(
+            "bundle.query_logs",
+            &json!({"bundle_id":result["bundle_id"],"keyword":"late-confirmed"}),
+        );
+        assert_eq!(
+            page["logs"]
+                .as_array()
+                .expect("exported rows")
+                .iter()
+                .any(|r| r["message"] == "late-confirmed"),
+            count == 4,
+            "{mode}"
+        );
+    }
+    let share = rpc.call(
+        "export.share_mp4",
+        &json!({
+            "bundle_id": source,
+            "dest_dir": tmp.path().join("share-keep"),
+            "output_path": tmp.path().join("share-keep.mp4"),
+            "keep_bundle": true,
+        }),
+    );
+    let kept_id = share["trimmed_bundle_id"].as_str().expect("kept bundle id");
+    let kept_logs = rpc.call("bundle.query_logs", &json!({"bundle_id": kept_id}));
+    assert_eq!(
+        kept_logs["total_matched"], 4,
+        "share keep_bundle default full range keeps late-confirmed log: {kept_logs}"
+    );
+    assert!(
+        kept_logs["logs"]
+            .as_array()
+            .expect("kept logs")
+            .iter()
+            .any(|r| r["message"] == "late-confirmed"),
+        "share keep_bundle must retain final-picture confirmed log"
+    );
+    server.shutdown();
+}

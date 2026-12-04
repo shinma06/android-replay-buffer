@@ -20,20 +20,6 @@ pub const DEFAULT_MAX_HALF_WIDTH_NS: u64 = 50_000_000;
 /// Default maximum age (10 s) of a clock anchor before sync is flagged stale.
 pub const DEFAULT_MAX_ANCHOR_AGE_NS: u64 = 10_000_000_000;
 
-/// Identifies a logical device connection epoch.
-///
-/// `boot_id` comes from `/proc/sys/kernel/random/boot_id` and always changes
-/// across device reboots, forming a hard time-axis boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DeviceSessionId {
-    /// ADB device serial identifier.
-    pub serial: String,
-    /// Kernel boot UUID that changes on every device reboot.
-    pub boot_id: String,
-    /// Per-connection session UUID assigned by the host daemon.
-    pub session_id: String,
-}
-
 /// Physical or logical clock source of a raw timestamp observation.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,11 +87,6 @@ pub struct DeviceClockTriple {
 }
 
 impl DeviceClockTriple {
-    /// Cumulative deep-sleep offset `boottime_ns - monotonic_ns` using widening arithmetic.
-    pub fn sleep_offset_ns(&self) -> i128 {
-        i128::from(self.boottime_ns) - i128::from(self.monotonic_ns)
-    }
-
     /// Wall-clock offset `realtime_ns - boottime_ns` using widening arithmetic.
     pub fn wall_offset_ns(&self) -> i128 {
         i128::from(self.realtime_ns) - i128::from(self.boottime_ns)
@@ -320,15 +301,6 @@ pub enum RawTimestampObservation {
 }
 
 impl RawTimestampObservation {
-    /// Returns the clock kind of the primary raw timestamp.
-    pub const fn primary_clock_kind(&self) -> ClockKind {
-        match self {
-            Self::DeviceMonotonic { .. } => ClockKind::DeviceMonotonic,
-            Self::LogcatWall { .. } => ClockKind::DeviceWallEpoch,
-            Self::PcIngestOnly { .. } => ClockKind::PcContinuousMono,
-        }
-    }
-
     /// Returns the immutable host PC continuous ingestion timestamp in nanoseconds.
     pub const fn pc_ingest_cont_ns(&self) -> i64 {
         match self {
@@ -872,58 +844,6 @@ impl ClockTimeline {
             reason: UncertaintyReason::PcIngestOnly,
         }
     }
-
-    /// Maps a host PC continuous timestamp onto `target_boot_id`'s `DeviceBoottime`
-    /// using the nearest fresh [`PcSyncProbe`] strictly inside `target_boot_id`.
-    pub fn map_pc_cont_to_boottime(&self, pc_cont_ns: i64, target_boot_id: &str) -> TimeAlignment {
-        let Some(epoch) = self.epochs.get(target_boot_id) else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        };
-
-        let nearest = epoch.valid_probes.iter().min_by_key(|probe| {
-            (i128::from(probe.pc_midpoint_cont_ns()) - i128::from(pc_cont_ns)).unsigned_abs()
-        });
-
-        let Some(probe) = nearest else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            };
-        };
-
-        let age = (i128::from(probe.pc_midpoint_cont_ns()) - i128::from(pc_cont_ns)).unsigned_abs();
-        if age > u128::from(self.config.max_anchor_age_ns) {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::ClockSyncStale,
-            };
-        }
-
-        let (Some(offset_ns), Some(half_width_ns)) = (probe.offset_ns(), probe.half_width_ns())
-        else {
-            return TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::ClockSyncStale,
-            };
-        };
-
-        let mapped = i128::from(pc_cont_ns) + i128::from(offset_ns);
-        match i64::try_from(mapped) {
-            Ok(boottime_ns) => TimeAlignment::Anchored {
-                boot_id: target_boot_id.to_owned(),
-                boottime_ns,
-                half_width_ns,
-                semantics: TimestampSemantics::PcIngestOnly,
-            },
-            Err(_) => TimeAlignment::Unanchored {
-                pc_ingest_cont_ns: pc_cont_ns,
-                reason: UncertaintyReason::NoClockAnchor,
-            },
-        }
-    }
 }
 
 impl Default for ClockTimeline {
@@ -1399,19 +1319,22 @@ pub fn best_sync_probe_offset(
             .map_or(0, |i| i + 1);
         segments.insert(*boot, (&times[start..], start != 0));
     }
+    let key = |e: DeviceClockOffsetEstimate| (e.uncertainty_ms, e.sampled_at_unix_ms, e.offset_ms);
     let mut best: Option<DeviceClockOffsetEstimate> = None;
     for probe in probes
         .iter()
         .filter(|p| p.half_width_ns().is_some_and(|hw| hw <= max_half_width_ns))
     {
         let Some(&(times, after_jump)) = segments.get(probe.boot_id.as_str()) else {
-            if !triples.is_empty() {
+            if reason == ClockOffsetUnavailable::NoSyncProbe {
                 reason = ClockOffsetUnavailable::BootMismatch;
             }
             continue;
         };
         if after_jump && probe.dev_boottime_ns < times[0].boottime_ns {
-            reason = ClockOffsetUnavailable::WallClockJump;
+            if reason != ClockOffsetUnavailable::OutOfRange {
+                reason = ClockOffsetUnavailable::WallClockJump;
+            }
             continue;
         }
         let after = times.partition_point(|t| t.boottime_ns < probe.dev_boottime_ns);
@@ -1425,7 +1348,7 @@ pub fn best_sync_probe_offset(
             next
         };
         match compute_device_clock_offset(triple, probe, host) {
-            Some(e) if best.is_none_or(|b| e.uncertainty_ms <= b.uncertainty_ms) => {
+            Some(e) if best.is_none_or(|b| arb_verified::clock::prefer_probe(key(e), key(b))) => {
                 best = Some(e);
             }
             Some(_) => {}
@@ -1512,6 +1435,65 @@ mod clock_offset_tests {
             compute_device_clock_offset(&triple, &probe, &extremes),
             None
         );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            failure_persistence: None, cases: 32,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(22),
+            ..Default::default()
+        })]
+        #[test]
+        fn probe_order_preserves_best_estimate(samples in proptest::collection::vec((0..5i64, 0..3i64, 0..4i64, 0..255u8), 2..12)) {
+            let (triple, _, host) = scene(0);
+            let mut other = triple.clone();
+            other.boot_id = "c".into();
+            other.realtime_ns += 5_000_000;
+            let triples = [triple, other];
+            let mut probes: Vec<_> = samples
+                .into_iter()
+                .flat_map(|(t, width, offset, rank)| {
+                    let t = 10_000_000_000 + t * 1_000_000;
+                    triples.each_ref().map(|triple| (
+                        rank,
+                        probe(
+                            &triple.boot_id,
+                            t - width * 1_000_000,
+                            t + width * 1_000_000,
+                            triple.boottime_ns + offset * 1_000_000,
+                        ),
+                    ))
+                })
+                .collect();
+            let estimates: Vec<_> = probes
+                .iter()
+                .map(|(_, p)| compute_device_clock_offset(triples.iter().find(|t| t.boot_id == p.boot_id).unwrap(), p, &host).unwrap())
+                .collect();
+            let uncertainty = estimates.iter().map(|e| e.uncertainty_ms).min().unwrap();
+            let latest = estimates
+                .iter()
+                .filter(|e| e.uncertainty_ms == uncertainty)
+                .map(|e| e.sampled_at_unix_ms)
+                .max()
+                .unwrap();
+            let expected = estimates
+                .iter()
+                .filter(|e| e.uncertainty_ms == uncertainty && e.sampled_at_unix_ms == latest)
+                .min_by_key(|e| e.offset_ms)
+                .unwrap();
+            probes.sort_by_key(|(rank, _)| *rank);
+            let mut ordered: Vec<_> = probes.into_iter().map(|(_, p)| p).collect();
+            for _ in 0..2 {
+                let actual = best_sync_probe_offset(
+                    &triples,
+                    &ordered,
+                    &host,
+                    50_000_000,
+                );
+                proptest::prop_assert_eq!(actual, Ok(*expected));
+                ordered.reverse();
+            }
+        }
     }
 
     #[test]

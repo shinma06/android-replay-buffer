@@ -1,10 +1,11 @@
 name: PDD Verus
 
 # Verus kernel gate for `core/crates/arb-verified`: anti-cheat self-test, full verification with
-# `--no-cheating`, mutation non-vacuity (100% kill) and the PDD receipt. The required `ci.yml`
-# checks already run the Verus-free half (`pdd-check.py --self-test` / `--static-only` through
-# `core/scripts/verify.sh`); this workflow adds the verifier itself and is path-filtered, so it
-# never replaces them. The toolchain pin lives only in `core/scripts/verus-toolchain.json`.
+# `--no-cheating`, 8-lane sharded whole-crate mutation non-vacuity (100% kill, 0 overlaps, 0 drops)
+# and per-lane PDD receipts aggregated by the `verus (arb-verified)` gate job. The required
+# `ci.yml` checks already run the Verus-free half (`pdd-check.py --self-test` / `--static-only`
+# through `core/scripts/verify.sh`); this workflow adds the verifier itself and is path-filtered,
+# so it never replaces them. The toolchain pin lives only in `core/scripts/verus-toolchain.json`.
 on:
   workflow_dispatch:
   pull_request:
@@ -40,15 +41,20 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
-  verus:
-    name: verus (arb-verified)
+  verus-lanes:
+    name: verus-lane-${{ matrix.lane }} (arb-verified)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2.7.8
+        if: matrix.lane == 1
         with:
           workspaces: core
       - uses: actions/cache@v4.2.3
@@ -60,13 +66,136 @@ jobs:
           rustc_version="$(python3 -I -c 'import json; print(json.load(open("core/scripts/verus-toolchain.json"))["rustc_version"])')"
           rustup toolchain install "${rustc_version}" --profile minimal --no-self-update
       - name: Install the pinned Verus release (SHA-256 verified)
-        run: echo "ARB_VERUS_BIN=$(core/scripts/pdd-install-verus.sh)" >> "$GITHUB_ENV"
+        run: echo "PDD_VERUS_BIN=$(core/scripts/pdd-install-verus.sh)" >> "$GITHUB_ENV"
       - name: Anti-cheat self-test
+        if: matrix.lane == 1
         run: python3 core/scripts/pdd-check.py --self-test
-      - name: Verify, mutation non-vacuity and receipt
-        run: python3 core/scripts/pdd-check.py --verify --mutations --receipt pdd-receipt.md
-      - name: PDD receipt
-        if: always() && hashFiles('pdd-receipt.md') != ''
-        run: cat pdd-receipt.md >> "$GITHUB_STEP_SUMMARY"
+      - name: ShellCheck installer
+        if: matrix.lane == 1
+        run: shellcheck --severity=warning core/scripts/pdd-install-verus.sh
+      - name: Verify, mutation non-vacuity (lane ${{ matrix.lane }}/8) and receipt
+        run: >-
+          python3 core/scripts/pdd-check.py
+          --verify
+          --mutations
+          --lane "${{ matrix.lane }}"
+          --lanes 8
+          --receipt "pdd-receipt-lane-${{ matrix.lane }}.md"
+      - name: PDD lane receipt
+        if: always()
+        run: |
+          if [[ -f "pdd-receipt-lane-${{ matrix.lane }}.md" ]]; then
+            cat "pdd-receipt-lane-${{ matrix.lane }}.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload lane receipt artifact
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pdd-receipt-lane-${{ matrix.lane }}
+          path: pdd-receipt-lane-${{ matrix.lane }}.md
+          overwrite: true
+          if-no-files-found: ignore
       - name: Plain cargo test (no Verus involved)
+        if: matrix.lane == 1
         run: cargo test --manifest-path core/Cargo.toml -p arb-verified --locked
+
+  verus:
+    name: verus (arb-verified)
+    needs: [verus-lanes]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require all 8 mutation lanes to succeed
+        env:
+          LANES_RESULT: ${{ needs.verus-lanes.result }}
+        run: |
+          echo "verus-lanes result: ${LANES_RESULT}"
+          if [[ "${LANES_RESULT}" != "success" ]]; then
+            echo "::error::One or more verus-lanes jobs did not succeed (${LANES_RESULT})"
+            exit 1
+          fi
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download all 8 lane receipt artifacts
+        uses: actions/download-artifact@v8.0.1
+        with:
+          pattern: pdd-receipt-lane-*
+          path: lane-receipts
+      - name: Verify disjoint 8-lane mutant coverage (0 overlaps, 0 drops, 100% kill)
+        env:
+          LANES: '8'
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, sys
+
+          LANES = int(os.environ["LANES"])
+          expected = []
+          for path in sorted(pathlib.Path("docs/pdd/mutants").glob("*.json")):
+              doc = json.loads(path.read_text(encoding="utf-8"))
+              expected.extend(m["id"] for m in doc["mutants"])
+          expected_set = set(expected)
+          if len(expected) != len(expected_set):
+              sys.exit("duplicate mutant IDs in docs/pdd/mutants/*.json")
+
+          lane_counts = {}
+          seen = {}
+          non_killed = []
+          row_re = re.compile(r"^\|\s*`([^`]+)`\s*\|[^|]*\|[^|]*\|[^|]*\|\s*([a-z]+)\s*\|")
+          for lane in range(1, LANES + 1):
+              candidates = [
+                  pathlib.Path(f"lane-receipts/pdd-receipt-lane-{lane}/pdd-receipt-lane-{lane}.md"),
+                  pathlib.Path(f"lane-receipts/pdd-receipt-lane-{lane}.md"),
+              ]
+              receipt = next((p for p in candidates if p.is_file()), None)
+              if receipt is None:
+                  sys.exit(f"missing receipt for lane {lane}: checked {candidates}")
+              in_mutants = False
+              count = 0
+              for line in receipt.read_text(encoding="utf-8").splitlines():
+                  if line.strip() == "### Mutants":
+                      in_mutants = True
+                      continue
+                  if in_mutants and line.startswith("### "):
+                      break
+                  if not in_mutants:
+                      continue
+                  m = row_re.match(line)
+                  if not m:
+                      continue
+                  mid, verdict = m.group(1), m.group(2)
+                  count += 1
+                  if mid in seen:
+                      sys.exit(f"overlap: mutant {mid} appeared in lanes {seen[mid]} and {lane}")
+                  seen[mid] = lane
+                  if verdict != "killed":
+                      non_killed.append((lane, mid, verdict))
+              if count == 0:
+                  sys.exit(f"lane {lane} receipt contained 0 mutant rows")
+              lane_counts[lane] = count
+
+          if non_killed:
+              sys.exit(f"non-killed mutants found: {non_killed}")
+          missing = sorted(expected_set - set(seen))
+          extra = sorted(set(seen) - expected_set)
+          if missing or extra:
+              sys.exit(
+                  f"mutant set mismatch: missing={missing[:10]} ({len(missing)}), "
+                  f"extra={extra[:10]} ({len(extra)})"
+              )
+
+          breakdown = " + ".join(str(lane_counts[i]) for i in range(1, LANES + 1))
+          msg = (
+              f"Verified {LANES}-lane disjoint coverage: {breakdown} = "
+              f"{len(seen)}/{len(expected)} killed (0 overlaps, 0 drops)"
+          )
+          print(msg)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write("## PDD Verus 8-Lane Gate (`arb-verified`)\n\n")
+                  fh.write(f"- {msg}\n")
+                  for lane in range(1, LANES + 1):
+                      fh.write(f"- Lane {lane}/{LANES}: {lane_counts[lane]} mutants killed\n")
+          PY

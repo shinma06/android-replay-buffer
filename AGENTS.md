@@ -14,7 +14,7 @@ Records the last moments of an Android device's screen, logcat, taps and timing,
 ## Build and test
 
 ```bash
-./core/scripts/verify.sh                                   # fmt, clippy -D warnings, test, license (zero GPL/AGPL), RS-1..RS-7, pdd-check, sara --strict, REQ coverage
+./core/scripts/verify.sh                                   # fmt, clippy -D warnings, test, license (zero GPL/AGPL), RS-1..RS-7, pdd-check, sara --strict, REQ coverage, MCP stdio schemas (pinned Python venv)
 ./device-agent/build.sh --with-scrcpy-audio                # needs ANDROID_HOME with android-37.2 + build-tools
 cargo build --manifest-path core/Cargo.toml --release -p arbd -p arb-cli -p arb-tray
 (cd ide-plugin && ./gradlew test buildPlugin)              # needs JDK 27; bundles core/target/release + device-agent/build when present

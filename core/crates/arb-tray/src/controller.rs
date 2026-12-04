@@ -176,6 +176,10 @@ pub struct TrayViewState {
     pub static_hold_events: usize,
     /// `true` when capture stopped due to host storage pressure.
     pub storage_pressure_stopped: bool,
+    /// Pinned seconds while save pins fill the ring time window (`system.status`
+    /// `ring_pin_pressure`); `None` without pressure or from an older `arbd`.
+    #[serde(default)]
+    pub ring_pin_pressure_secs: Option<u64>,
     /// All tracked save jobs (non-terminal and terminal), most recent first.
     pub jobs: Vec<SaveJobSummary>,
     /// Catalog bundle entries returned by `bundle.list`.
@@ -192,6 +196,22 @@ pub struct TrayViewState {
     /// Transport-level failures never reach this list: they mark the daemon offline.
     #[serde(default)]
     pub section_errors: Vec<String>,
+    /// Whether the daemon is offline because a human stopped it (`arb-cli daemon stop`) and
+    /// this auto-start tray therefore does not revive it; the menu then offers an explicit start.
+    #[serde(default)]
+    pub daemon_stop: DaemonStop,
+}
+
+/// Whether a human stop keeps this tray from auto-starting the daemon.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonStop {
+    /// No human stop is honoured here: the daemon runs, or is simply unreachable.
+    #[default]
+    None,
+    /// A human stopped the daemon; the tray waits for an explicit start.
+    ByUser,
 }
 
 impl TrayViewState {
@@ -216,11 +236,22 @@ impl TrayViewState {
             discontinuities: 0,
             static_hold_events: 0,
             storage_pressure_stopped: false,
+            ring_pin_pressure_secs: None,
             jobs: Vec::new(),
             bundles: Vec::new(),
             capture_enabled: None,
             section_errors: Vec::new(),
+            daemon_stop: DaemonStop::None,
         }
+    }
+
+    /// The offline view of a daemon a human stopped: an auto-start tray stays alive and waits
+    /// for an explicit start instead of reviving it (SPEC-06 "停止の記録").
+    #[must_use]
+    pub const fn stopped() -> Self {
+        let mut state = Self::offline();
+        state.daemon_stop = DaemonStop::ByUser;
+        state
     }
 
     /// One-line label for the always-on background capture setting, or `None` when the daemon
@@ -252,10 +283,16 @@ impl TrayViewState {
     /// - `再接続中 Pixel 9 · 120s / 300s`
     /// - `待機中`
     /// - `arbd オフライン`
+    /// - `arbd 停止中（開始するまで自動起動しません）`
     #[must_use]
     pub fn status_line(&self) -> String {
         if !self.daemon_online {
-            return "arbd オフライン".to_owned();
+            return if self.daemon_stop == DaemonStop::ByUser {
+                "arbd 停止中（開始するまで自動起動しません）"
+            } else {
+                "arbd オフライン"
+            }
+            .to_owned();
         }
         let device = self
             .device_label
@@ -311,11 +348,28 @@ impl TrayViewState {
         if self.static_hold_events > 0 {
             let _ = write!(line, " · 静止 {} 回", self.static_hold_events);
         }
+        if let Some(secs) = self.ring_pin_pressure_secs {
+            let _ = write!(
+                line,
+                " · 保存のピン留めが保持時間を占有（{secs}s） · 保存の完了待ち、失敗時は再試行または破棄"
+            );
+        }
         for error in &self.section_errors {
             let _ = write!(line, " · {error}");
         }
         line
     }
+}
+
+/// Pinned seconds while `system.status` reports `ring_pin_pressure`; `None` otherwise or when an
+/// older `arbd` omits the field.
+fn ring_pin_pressure_secs(status: &Value) -> Option<u64> {
+    (status.get("ring_pin_pressure") == Some(&Value::Bool(true))).then(|| {
+        status
+            .get("ring_pinned_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    })
 }
 
 /// Derives [`TrayBadge`] from a successfully fetched [`TrayViewState`] (daemon known online).
@@ -581,6 +635,9 @@ pub enum TrayMenuEvent {
     QuitTray,
     /// Requests `system.shutdown` then exits the tray process.
     StopDaemonAndQuit,
+    /// Starts `arbd` again after a human stop: clears the recorded stop and auto-starts the
+    /// daemon (local, no RPC). Offered only by an auto-start tray while the stop is on record.
+    StartDaemon,
 }
 
 impl TrayMenuEvent {
@@ -617,7 +674,7 @@ impl TrayMenuEvent {
             }
             Self::ToggleCapture => Some(("capture.stop", json!({}))),
             Self::StopDaemonAndQuit => Some(("system.shutdown_for_handover", json!({}))),
-            Self::RevealBundle { .. } | Self::QuitTray => None,
+            Self::RevealBundle { .. } | Self::QuitTray | Self::StartDaemon => None,
         }
     }
 }
@@ -692,6 +749,12 @@ pub fn build_menu(state: &TrayViewState) -> Vec<TrayMenuItem> {
     let mut items = vec![TrayMenuItem::info(state.status_line())];
     if let Some(label) = state.capture_enabled_label() {
         items.push(TrayMenuItem::info(label));
+    }
+    if state.daemon_stop == DaemonStop::ByUser && !state.daemon_online {
+        items.push(TrayMenuItem::action(
+            "録画デーモンを開始",
+            TrayMenuEvent::StartDaemon,
+        ));
     }
     items.push(TrayMenuItem::separator());
 
@@ -951,6 +1014,7 @@ fn build_view_state(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let ring_pin_pressure_secs = ring_pin_pressure_secs(status);
     let (jobs, section_errors) = parse_jobs(jobs_response);
 
     let bundles: Vec<RecentBundleSummary> = bundles_response
@@ -985,10 +1049,12 @@ fn build_view_state(
         discontinuities,
         static_hold_events,
         storage_pressure_stopped,
+        ring_pin_pressure_secs,
         jobs,
         bundles,
         capture_enabled,
         section_errors,
+        daemon_stop: DaemonStop::None,
     }
 }
 
@@ -1040,7 +1106,7 @@ impl TrayController {
             self.client = Some(client);
         }
         if self.client.is_none() {
-            return TrayViewState::offline();
+            return self.offline_state();
         }
         // Only transport-level errors reach the `else` (per-section `Rpc` errors are
         // collected inside `fetch_state_inner`), so dropping the connection is honest.
@@ -1048,6 +1114,16 @@ impl TrayController {
             state
         } else {
             self.client = None;
+            self.offline_state()
+        }
+    }
+
+    /// Offline, and whether that is a human stop this tray honours: only an auto-start tray
+    /// would otherwise have revived the daemon, so only it reports (and can undo) the stop.
+    fn offline_state(&self) -> TrayViewState {
+        if self.auto_start == AutoStartMode::Enabled && arb_os::rpc::user_stopped(&self.paths) {
+            TrayViewState::stopped()
+        } else {
             TrayViewState::offline()
         }
     }
@@ -1077,7 +1153,8 @@ impl TrayController {
     /// Dispatches an RPC-backed [`TrayMenuEvent`] to `arbd`, reconnecting first if necessary.
     ///
     /// Returns `Ok(None)` for locally handled events (`QuitTray`, `RevealBundle`) that never
-    /// reach `arbd`.
+    /// reach `arbd`. `StartDaemon` is the explicit start after a human stop: it clears the
+    /// recorded stop and connects with auto-start, whatever mode the tray was launched in.
     ///
     /// # Errors
     ///
@@ -1088,6 +1165,13 @@ impl TrayController {
     /// Never panics: `self.client` is populated immediately above whenever it was `None`, and
     /// the preceding `?` already returns on a failed connect.
     pub fn dispatch(&mut self, event: &TrayMenuEvent) -> Result<Option<Value>, RpcClientError> {
+        if matches!(event, TrayMenuEvent::StartDaemon) {
+            arb_os::rpc::clear_user_stop(&self.paths)?;
+            if self.client.is_none() {
+                self.client = Some(RpcClient::connect(&self.paths, AutoStartMode::Enabled)?);
+            }
+            return Ok(None);
+        }
         let (capture, enabled) = self
             .last_state
             .as_ref()
@@ -1183,10 +1267,12 @@ mod tests {
             discontinuities: 0,
             static_hold_events: 0,
             storage_pressure_stopped: false,
+            ring_pin_pressure_secs: None,
             jobs: Vec::new(),
             bundles: Vec::new(),
             capture_enabled: None,
             section_errors: Vec::new(),
+            daemon_stop: DaemonStop::None,
         }
     }
 
@@ -1764,6 +1850,47 @@ mod tests {
     }
 
     #[test]
+    fn status_line_reports_ring_pin_pressure_only_while_pins_fill_the_window() {
+        let config = json!({ "config": { "save_window_secs": 300, "video_max_fps": 30 } });
+        let view = |status: Value| {
+            super::build_view_state(
+                &status,
+                &config,
+                &json!({ "devices": [] }),
+                &json!({ "jobs": [] }),
+                &json!({ "bundles": [] }),
+            )
+        };
+        let capture = json!({ "active": true, "connected": true, "serial": "emu-1" });
+        let hot = view(json!({ "buffered_secs": 1, "capture": capture,
+            "ring_pinned_secs": 12, "ring_unpinned_secs": 1, "ring_pin_pressure": true }));
+        assert_eq!(hot.ring_pin_pressure_secs, Some(12));
+        assert!(
+            hot.status_line()
+                .contains("保存のピン留めが保持時間を占有（12s）"),
+            "{}",
+            hot.status_line()
+        );
+        assert!(
+            hot.status_line()
+                .contains("保存の完了待ち、失敗時は再試行または破棄")
+        );
+        for calm in [
+            json!({ "buffered_secs": 1, "capture": capture,
+                "ring_pinned_secs": 4, "ring_pin_pressure": false }),
+            json!({ "buffered_secs": 1, "capture": capture }),
+        ] {
+            let state = view(calm);
+            assert_eq!(state.ring_pin_pressure_secs, None);
+            assert!(
+                !state.status_line().contains("ピン留め"),
+                "{}",
+                state.status_line()
+            );
+        }
+    }
+
+    #[test]
     fn build_view_state_prefers_honest_buffered_secs_over_frame_estimate() {
         let status = json!({
             "buffered_secs": 42,
@@ -2053,5 +2180,117 @@ mod tests {
         assert!(matches!(err, RpcClientError::Timeout));
         assert!(tray.poll_once().0.daemon_online);
         server.join().unwrap();
+    }
+
+    /// L-1: the stopped view tells the human why nothing is recording and offers exactly one
+    /// way back, the explicit start; a plain offline view never offers it.
+    #[test]
+    fn stopped_view_offers_the_explicit_start_and_plain_offline_does_not() {
+        let stopped = TrayViewState::stopped();
+        assert!(!stopped.daemon_online && stopped.daemon_stop == DaemonStop::ByUser);
+        assert_eq!(
+            stopped.status_line(),
+            "arbd 停止中（開始するまで自動起動しません）"
+        );
+        let menu = build_menu(&stopped);
+        let start = menu
+            .iter()
+            .find(|item| item.event == Some(TrayMenuEvent::StartDaemon))
+            .expect("the stopped menu offers the explicit start");
+        assert_eq!(start.label, "録画デーモンを開始");
+        assert!(start.enabled);
+        assert!(
+            menu.iter()
+                .filter(|item| matches!(
+                    item.event,
+                    Some(
+                        TrayMenuEvent::SaveWindow { .. }
+                            | TrayMenuEvent::SaveScreenshot
+                            | TrayMenuEvent::SaveLogs { .. }
+                            | TrayMenuEvent::ToggleCapture
+                            | TrayMenuEvent::StopDaemonAndQuit
+                    )
+                ))
+                .all(|item| !item.enabled),
+            "nothing reaches a stopped daemon"
+        );
+        for state in [TrayViewState::offline(), base_state()] {
+            assert!(
+                build_menu(&state)
+                    .iter()
+                    .all(|item| item.event != Some(TrayMenuEvent::StartDaemon))
+            );
+        }
+        assert_eq!(TrayMenuEvent::StartDaemon.to_rpc(CaptureStatus::Idle), None);
+    }
+
+    /// L-1: with a human stop on record an auto-start tray polls without spawning anything
+    /// (auto-start would create `arbd.log` first) and reports the stop; a tray without
+    /// auto-start never revived the daemon, so it stays plainly offline. The Start action
+    /// clears the record and connects.
+    #[test]
+    fn recorded_stop_is_honoured_by_polls_and_ended_by_the_start_action() {
+        use arb_os::ipc::{
+            DEFAULT_MAX_IPC_LINE_BYTES, LocalIpcListener, read_frame_line, write_frame_line,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = ArbPaths {
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+            runtime_dir: tmp.path().join("run"),
+        };
+        arb_os::rpc::record_user_stop(&paths).unwrap();
+        let mut tray = TrayController::new(
+            paths.clone(),
+            AutoStartMode::Enabled,
+            Duration::from_millis(10),
+        );
+        for _ in 0..3 {
+            let (state, _) = tray.poll_once();
+            assert_eq!(state, TrayViewState::stopped());
+        }
+        assert!(
+            !paths.runtime_dir.join("arbd.log").exists(),
+            "a poll must not reach spawn_daemon_process while the stop is on record"
+        );
+        assert!(matches!(
+            tray.dispatch(&TrayMenuEvent::SaveScreenshot),
+            Err(RpcClientError::StoppedByUser)
+        ));
+        let mut passive = TrayController::new(
+            paths.clone(),
+            AutoStartMode::Disabled,
+            Duration::from_millis(10),
+        );
+        assert_eq!(passive.poll_once().0, TrayViewState::offline());
+
+        // A daemon is listening when the human presses Start: nothing has to be spawned.
+        let listener = LocalIpcListener::bind(paths.ipc_endpoint()).unwrap();
+        let daemon = std::thread::spawn(move || {
+            let mut stream = std::io::BufReader::new(listener.accept().unwrap());
+            let line = read_frame_line(&mut stream, DEFAULT_MAX_IPC_LINE_BYTES)
+                .unwrap()
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "system.hello");
+            let response = json!({"jsonrpc":"2.0","id":request["id"],"result":{"protocol_version":arb_os::rpc::EXPECTED_IPC_PROTOCOL_VERSION}});
+            write_frame_line(
+                stream.get_mut(),
+                &response.to_string(),
+                DEFAULT_MAX_IPC_LINE_BYTES,
+            )
+            .unwrap();
+            // Keep the server pipe open until the client finishes reading the hello response and drops
+            // its handle (on Windows named pipes, closing immediately can drop unread bytes with 233).
+            let _ = read_frame_line(&mut stream, DEFAULT_MAX_IPC_LINE_BYTES);
+        });
+        assert_eq!(tray.dispatch(&TrayMenuEvent::StartDaemon).unwrap(), None);
+        assert!(
+            !arb_os::rpc::user_stopped(&paths),
+            "Start clears the record"
+        );
+        assert!(tray.client.is_some());
+        drop(tray);
+        daemon.join().unwrap();
     }
 }

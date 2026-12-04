@@ -4,6 +4,18 @@ use serde_json::{Value, json};
 /// PNG export never replaces a file, so the remedy is always a new destination.
 const EXPORT_PNG_CONFLICT: &str = "Existing files are never overwritten. Pass a new output_path, or output_dir for an auto-named file.";
 
+/// The remedy for a missing daemon is always a human action; the agent only retries afterwards.
+const DAEMON_NOT_RUNNING_HINT: &str = "Ask the human to start ARB in Android Studio, with arb-tray, or by running 'arb-cli daemon start', then call the tool again.";
+
+/// Why no daemon is listening.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum NotRunning {
+    /// Nobody started `arbd` (or it exited on its own).
+    NotStarted,
+    /// A human stopped it and the stop is still on record.
+    StoppedByUser,
+}
+
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(super) rpc_code: i32,
@@ -27,6 +39,30 @@ impl Failure {
     }
     pub(super) fn unavailable(message: impl Into<String>) -> Self {
         Self::new(-32000, "DAEMON_UNAVAILABLE", message)
+    }
+    /// No `arbd` is listening. Starting ARB is the human's decision, so the failure names who
+    /// can start it and how; `details.reason` tells a plain "not started" from a recorded human
+    /// stop (`arb-cli daemon stop`).
+    pub(super) fn daemon_not_running(why: NotRunning) -> Self {
+        let (reason, message) = match why {
+            NotRunning::StoppedByUser => (
+                "stopped_by_user",
+                "ARB daemon not running: a human stopped arbd, and MCP never restarts it.",
+            ),
+            NotRunning::NotStarted => (
+                "daemon_not_running",
+                "ARB daemon not running: arbd has not been started, and MCP never starts it.",
+            ),
+        };
+        Self {
+            detail: Some(json!({"details":{
+                "reason": reason,
+                "daemon_running": false,
+                "start_with": ["Android Studio", "arb-tray", "arb-cli daemon start"],
+            }})),
+            hint: Some(DAEMON_NOT_RUNNING_HINT.into()),
+            ..Self::unavailable(message)
+        }
     }
     pub(crate) fn from_rpc(e: RpcClientError) -> Self {
         match e {

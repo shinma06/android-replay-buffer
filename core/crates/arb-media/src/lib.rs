@@ -15,7 +15,7 @@
 //!   lightweight `arb_inspect_frames` images.
 //! - [`trim`]: Frame-accurate integer `frame_index` trim and PNG frame export with `tEXt` metadata.
 //! - [`playback`]: External [`playback::FilmstripCache`], bounded [`playback::GopLruCache`],
-//!   latest-wins [`playback::ScrubController`], and [`playback::PresentationClock`].
+//!   latest-wins [`playback::ScrubController`], and `playback::PresentationClock` (`test-support`).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![deny(unsafe_code)]

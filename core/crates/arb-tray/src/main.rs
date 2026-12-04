@@ -20,7 +20,7 @@ use arb_tray::controller::{self, TrayController, build_menu};
 use arb_tray::instance::{TrayInstance, acquire_tray_instance};
 #[cfg(feature = "native-tray")]
 use arb_tray::native_tray;
-use arb_tray::rpc::AutoStartMode;
+use arb_tray::rpc::{AutoStartMode, RpcClient};
 use serde_json::json;
 
 /// How the tray process is bound to whoever launched it.
@@ -185,6 +185,7 @@ fn run_headless_smoke(opts: &CliOptions) -> ExitCode {
         }
     };
 
+    begin_explicit_start(&paths, opts);
     let mut controller = TrayController::new(paths, opts.auto_start, opts.poll_interval);
     let (state, alerts) = controller.poll_once();
     let menu = build_menu(&state);
@@ -252,7 +253,7 @@ fn main() -> ExitCode {
                 "arb-tray は既に起動しています（{}）。",
                 paths.tray_lock_file().display()
             );
-            return ExitCode::SUCCESS;
+            return start_beside_resident_tray(&paths, &opts);
         }
         Ok(_) => None,
         Err(err) => {
@@ -262,7 +263,39 @@ fn main() -> ExitCode {
         }
     };
 
+    begin_explicit_start(&paths, &opts);
     run_native_tray(paths, &opts)
+}
+
+/// Launching `arb-tray --auto-start` is a human starting ARB, so it ends a recorded human stop
+/// (`arb-cli daemon stop`). While the tray then keeps running, a later stop is honoured: the
+/// daemon stays down until the tray's Start action, `arb-cli daemon start` or the IDE starts it.
+fn begin_explicit_start(paths: &ArbPaths, opts: &CliOptions) {
+    if opts.auto_start == AutoStartMode::Enabled
+        && let Err(err) = arb_os::rpc::clear_user_stop(paths)
+    {
+        eprintln!("warning: could not clear the recorded stop: {err}");
+    }
+}
+
+/// A second `arb-tray --auto-start` while a tray is resident is still that explicit start
+/// (`SPEC-06`): it ends the recorded stop and starts `arbd` the way `arb-cli daemon start` does,
+/// before exiting. The resident tray may run without `--auto-start` and would never start it.
+/// Without `--auto-start` the launch only finds the resident tray and changes nothing.
+fn start_beside_resident_tray(paths: &ArbPaths, opts: &CliOptions) -> ExitCode {
+    if opts.auto_start != AutoStartMode::Enabled {
+        return ExitCode::SUCCESS;
+    }
+    begin_explicit_start(paths, opts);
+    // An already-running daemon only answers `system.hello`. A spawned one is a passive child,
+    // so a stop recorded after this start still wins (`ARB_PASSIVE_START`).
+    match RpcClient::connect(paths, AutoStartMode::Enabled) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: arbd を開始できませんでした: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(feature = "native-tray")]

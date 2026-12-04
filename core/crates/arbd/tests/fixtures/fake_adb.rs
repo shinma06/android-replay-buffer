@@ -17,6 +17,7 @@ fn main() {
         }
         println!("List of devices attached");
         print!("{devices}");
+        let _ = fs::write(dir.join("discovery-exited"), []);
         return;
     }
     if args == ["forward", "--list"] {

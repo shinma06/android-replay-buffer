@@ -20,7 +20,32 @@ use crate::codec::{
     nv12_to_thumb_rgb24, nv12_to_yuv420p,
 };
 use crate::error::MediaError;
-use crate::mp4::{Mp4VideoTrack, build_avcc_payload, extract_inband_param_sets_and_strip};
+use crate::mp4::{Mp4VideoTrack, build_avcc_payload, split_avcc_nals};
+
+/// Extracts optional in-band SPS/PPS parameter sets and strips them from an AVCC sample,
+/// returning `(inband_sps, inband_pps, stripped_avcc_sample)` normalized to 4-byte NAL lengths.
+fn extract_inband_param_sets_and_strip(
+    sample: &[u8],
+    nal_length_size: usize,
+) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<u8>) {
+    let mut sps = Vec::new();
+    let mut pps = Vec::new();
+    let mut stripped = Vec::with_capacity(sample.len());
+    for nal in split_avcc_nals(sample, nal_length_size) {
+        let nal_type = nal[0] & 0x1F;
+        match nal_type {
+            7 => sps.push(nal.to_vec()),
+            8 => pps.push(nal.to_vec()),
+            _ => {
+                if let Ok(len_u32) = u32::try_from(nal.len()) {
+                    stripped.extend_from_slice(&len_u32.to_be_bytes());
+                    stripped.extend_from_slice(nal);
+                }
+            }
+        }
+    }
+    (sps, pps, stripped)
+}
 
 type OSStatus = i32;
 type CFTypeRef = *const c_void;

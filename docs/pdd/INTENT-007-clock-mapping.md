@@ -1,9 +1,9 @@
 # INTENT-007: 端末時計の写像（boot epoch の取り込み・monotonic の写像・logcat 壁時刻の写像）
 
 - 対象 / Target: `core/crates/arb-verified/src/clock.rs`
-- 本番の呼び出し元: `core/crates/arb-core/src/time.rs`（`ClockTimeline` の取り込み・履歴の切り詰め・`map_device_monotonic`・`map_logcat_wall`）
+- 本番の呼び出し元: `core/crates/arb-core/src/time.rs`（`ClockTimeline` の取り込み・履歴の切り詰め・`map_device_monotonic`・`map_logcat_wall`、K22 の同期プローブ候補の比較）
 - 関連する要求 / Related requirements: REQ-01、REQ-02、REQ-12、[SPEC-02「どの時刻を使うか」](../specs/SPEC-02-time-selection-bundle.md)
-- ミュータント: [`mutants/clock.json`](mutants/clock.json)（145 体。実装 58、仕様 57、公開契約 18、独立監査の回帰 12）
+- ミュータント: [`mutants/clock.json`](mutants/clock.json)（149 体。時計写像の 145 体、K22 の候補選択の実装・契約・全域の計 4 体）
 
 ## 1. 目的 / Purpose
 
@@ -90,7 +90,7 @@
 - **boot epoch の選択**。`ClockTimeline` が `epochs.get(boot_id)` で epoch を選び、その `triples`・`wall_jump_indices` をカーネルに渡すこと（[TCB-15](../proofs/tcb-axioms.md)）。`current_boot_id` の更新、不連続イベントの組み立て、`delta_ns` の `i64` への変換も呼び出し側です。
 - **値の受け渡し**。`DeviceClockTriple::readings`、`ClockTimelineConfig::kernel`、結果を `TimeAlignment` に写す `lift_placement`・`lift_reason`。判定を持たず、変種の対応は網羅的な `match` です。Kani の K3 と `time` の単体テストが実ラッパ経由で照合します。
 - **時計の読み取り**。3 つの時計を端末が同時に読むこと、`boottime − monotonic` が積算スリープ時間で減らないこと。カーネルは受け取った整数の算術だけを証明します。F1 は、この仮定が標本のゆらぎで崩れても誤差幅の内側に収まることを示します。
-- **PC との同期**。`PcSyncProbe` と K22 の `compute_device_clock_offset`・`best_sync_probe_offset` は対象外です。
+- **PC との同期**。標本の取得とずれの計算は K22 の Rust・Kani 側が担当します。`best_sync_probe_offset` は得られた候補の比較を `prefer_probe` に委譲します。
 - **メモリ確保**。`Vec` の `push`・`split_off` の失敗。
 
 `requires` を持つ公開実行関数は `map_logcat_wall` だけで、前提は `jumps_ok`（ジャンプ添字が狭義単調増加で `j + 1 < 件数`）です。区間を切り出す添字の安全に使います。呼び出し側がこれを満たす根拠は次の 3 点です。
@@ -103,7 +103,7 @@ TCB-15 に残るのは、`epochs.get(boot_id)` が指定した boot の epoch �
 
 ## 5. ミューテーション非空虚一覧 / Mutation non-vacuity
 
-145 体すべてが検証エラーで落ちます（`pdd-check.py --verify --mutations`）。資源上限（rlimit）だけで落ちるものはありません。`e` は実装の一か所を壊すもの（58 体、witness はその実行関数）、`s` は仕様関数・定理の語・入口の契約を緩めるもの（57 体、witness は呼び出し側向けの定理・具体例・契約の言い直し）、`p` は定理の結論を強める・前提を外す・入口に前提を足すもの（18 体、witness はその定理か契約の言い直し）です。`a` は独立監査で追加した回帰 12 体です。
+時計写像の 145 体と候補選択の 4 体が検証エラーで落ちます（`pdd-check.py --verify --mutations`）。資源上限（rlimit）だけで落ちるものはありません。`e` は実装の一か所を壊すもの（58 体、witness はその実行関数）、`s` は仕様関数・定理の語・入口の契約を緩めるもの（57 体、witness は呼び出し側向けの定理・具体例・契約の言い直し）、`p` は定理の結論を強める・前提を外す・入口に前提を足すもの（18 体、witness はその定理か契約の言い直し）です。`a` は独立監査で追加した回帰 12 体です。
 
 | ミュータント ID | 壊す箇所 | 落ちる不変条件（落ちる場所） |
 | --- | --- | --- |
@@ -156,3 +156,5 @@ TCB-15 に残るのは、`epochs.get(boot_id)` が指定した boot の epoch �
 - [ ] `verus!` の外に本番コードがない（`pdd-check.py --static-only`）
 - [ ] `time.rs` がカーネルを呼び、オフセット算術・monotonic をキーにした二分探索・epoch の列の直接変更を持たない（`check-architecture.py` の RS-7）
 - [ ] K3 の必須 Kani 15 本（写像のスライス層 13 本、同期と同一 boot の時間差 2 本）が通る（`core/scripts/pdd-kani.sh arb-core --harness k3_`）
+
+K22 の候補比較は `prefer_probe` に集約する。不確かさ昇順・標本時刻降順・ずれ昇順の厳密全順序（`lemma_probe_order`）と優先順位（`example_probe_priority`）・同点選択（`lemma_probe_tie`）・全域性（`lemma_kernel_accepts_all_inputs`）を 4 体の変異で確認する。

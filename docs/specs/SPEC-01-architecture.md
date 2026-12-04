@@ -28,9 +28,9 @@ Android Replay Buffer（ARB）は Android Studio、CLI、MCP、トレイから�
 
 ### 変更時の構造契約
 
-- **RS-1〜3** は純粋コア（`arb-core`）と最下層の検証済みカーネル（`arb-verified`、依存は `vstd` のみ）の依存、ストレージ・ADB・メディア間の横依存、CLI／トレイのエンジン依存を検査する。OS 分岐は OS 層・コーデック・ネイティブトレイ境界に限定。unsafe の許容範囲をクレート別に固定する。
+- **RS-1〜3** は純粋コア（`arb-core`）と最下層の検証済みカーネル（`arb-verified`、依存は `vstd` のみ）の依存、ストレージ・ADB・メディア間の横依存、CLI／トレイのエンジン依存を検査する。`arb-os` から検証済みカーネルへの直接依存は `shm.rs` の画素バッファとスロット配置の算術に限定する。OS 分岐は OS 層・コーデック・ネイティブトレイ境界に限定。unsafe の許容範囲をクレート別に固定する。
 - **RS-4〜5** は直接の `fs::rename` を OS 層に限定し、ライブラリ本番の `unwrap`／`expect` と RPC の呼び出し先を検査する。同義名を含む全 46 RPC に少なくとも一つのクライアント経路が必要で、GC と forget は GUI・CLI の各入口で必要。人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの一覧・再試行・出力先変更・破棄）は MCP の実装から呼ばない（人間とエージェントの非干渉、[SPEC-06](SPEC-06-mcp-cli-contracts.md)）。基準版の RS-5 の名前抽出は英小文字と `_` に限られ、報告値は 45。数字を含む `export.share_mp4` はディスパッチと CLI／MCP 呼び出しも照合する。[全 RPC 一覧](SPEC-03-protocol-media.md)
-- **RS-6〜7** は欠落した実体を型付きの `NotFound` で分類させ、`arb-verified` へ委譲済みの本番ラッパ 15 ファイル（リングの退避・集計・pin 予算、時刻選別、保存窓、映像の確定、タイムライン、トリム範囲、時計写像、タッチ軸の射影、軌跡の間引き、タイル寸法、tick 変換、被覆台帳、コンタクトシートの選択）が非テストコードで検証済みカーネルを呼び続け、委譲した算術を手書きで再実装しないことを検査する。層ごとのハーネスと層横断シームは [QA 標準](../proofs/tcb-axioms.md)。
+- **RS-6〜7** は欠落した実体を型付きの `NotFound` で分類させ、`arb-verified` へ委譲済みの本番ラッパ 16 ファイル（リングの退避・集計・pin 予算、時刻選別、保存窓、映像の確定、タイムライン、トリム範囲、時計写像、タッチ軸の射影、軌跡の間引き、タイル寸法、SHM 配置、保存 PTS の量子化、tick 変換、被覆台帳、コンタクトシートの選択）が非テストコードで検証済みカーネルを呼び続け、委譲した算術を手書きで再実装しないことを検査する。層ごとのハーネスと層横断シームは [QA 標準](../proofs/tcb-axioms.md)。
 - **KON-1〜3** は UI のファイル書込み・プロセス起動・DB 操作、アクションの更新や Compose 本文のブロッキング操作、本番の Swing ウィジェット／UI DSL を制限する。IDE の子プロセス所有はアプリケーションサービスとプロセスマネージャーに集約する。
 - **KON-4〜7** は OS 判定を `HostOs` に集約し、client-core を IDE/UI 非依存に保つ。旧設定移行器・旧設定ストアへの参照を禁止し、音声ラベルと構造化操作結果の解釈を共有ポリシーに委ねる。[Rust 構造ガード](../../core/scripts/check-architecture.py)・[Kotlin 構造ガード](../../ide-plugin/src/test/kotlin/io/github/shinma06/arb/ArchitectureKonsistTest.kt)
 
@@ -46,7 +46,8 @@ Android Replay Buffer（ARB）は Android Studio、CLI、MCP、トレイから�
 | IDE がクラッシュまたは `kill -9` で終了 | 親付き子の stdin に EOF が届く。デーモンは受付・キャプチャを停止しロックを解放する。トレイも終了する。PID の再利用に依存しない |
 | CLI 単体起動 | stdin EOF 終了は明示フラグのときだけ有効。単体で起動した常駐デーモンは CLI 終了後も使える |
 | 別の IDE が所有する親付きデーモンに接続 | `system.hello.parent_bound` を確認し共有する。自分が所有しない親付きプロセスを停止してはならない |
-| 親なしデーモンから引継ぎ | `system.shutdown_for_handover` が保存等の処理中・viewport 使用中なら拒否。親付きデーモンの更新には所有確認値も必要。未対応の旧版では所有者の終了を待つ |
+| 稼働中の単体デーモン（親なし）に IDE が接続 | 同じ版以上で正常なら、そのまま使う。IDE は置き換えず、IDE 終了時にも止めない。人が IDE の外で始めた録画は IDE を閉じても続く |
+| 古いデーモンの更新・明示的な再起動で引継ぎ | `system.shutdown_for_handover` が保存等の処理中・viewport 使用中なら拒否。親付きデーモンの更新には所有確認値も必要。未対応の旧版では所有者の終了を待つ。引継ぎは更新と人が選んだ再起動に限り、正常な同版デーモンを親付きにするためには行わない |
 
 `system.hello` はプロトコル版と `build_id` を返す。監視は停止した子を再起動する。古い独自バイナリが EOF フラグを拒否した場合は通常終了時の回収に限られる。[デーモンの実装](../../core/crates/arbd/src/lib.rs)・[IDE の所有者](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ide/ArbdDaemonService.kt)・[VER-33](../verifications/VER-33-ide-parent-bound-lifecycle.md)
 

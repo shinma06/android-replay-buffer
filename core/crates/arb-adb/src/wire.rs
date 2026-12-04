@@ -25,9 +25,6 @@ pub const HEADER_SIZE: usize = 20;
 /// Default hard payload safety cap (`4 MiB` = `4_194_304` bytes) matching `PROTOCOL.md`.
 pub const DEFAULT_MAX_PAYLOAD_LEN: u64 = 4 * 1024 * 1024;
 
-/// Fixed byte length of a `Ping` payload (`8` bytes).
-pub const PING_PAYLOAD_LEN: usize = 8;
-
 /// Fixed byte length of a `Pong` payload (`40` bytes).
 pub const PONG_PAYLOAD_LEN: usize = 40;
 
@@ -36,9 +33,6 @@ pub const STREAM_HEALTH_ENTRY_LEN: usize = 20;
 
 /// Sentinel value for unknown unsigned 32-bit fields (`lid`, `uid`).
 pub const UNKNOWN_U32: u32 = 0xFFFF_FFFF;
-
-/// Sentinel value for unknown unsigned 16-bit fields (`ev_type`, `ev_code`).
-pub const UNKNOWN_U16: u16 = 0xFFFF;
 
 /// Bitmask bit in `LogRecordPayload::record_flags` indicating a binary event payload.
 pub const LOG_RECORD_FLAG_BINARY_EVENT: u8 = 0x01;
@@ -179,11 +173,6 @@ impl FrameFlags {
     /// Returns `true` if [`Self::TRUNCATED`] is set.
     pub const fn is_truncated(self) -> bool {
         self.contains(Self::TRUNCATED)
-    }
-
-    /// Returns `true` if [`Self::RECOVERED`] is set.
-    pub const fn is_recovered(self) -> bool {
-        self.contains(Self::RECOVERED)
     }
 }
 
@@ -747,22 +736,9 @@ impl FrameDeframer {
         }
     }
 
-    /// Creates a deframer enforcing an explicit `max_payload_len` safety cap.
-    pub const fn with_max_payload_len(max_payload_len: u64) -> Self {
-        Self {
-            buf: Vec::new(),
-            max_payload_len,
-        }
-    }
-
     /// Returns the configured maximum payload length in bytes.
     pub const fn max_payload_len(&self) -> u64 {
         self.max_payload_len
-    }
-
-    /// Returns the number of buffered, unconsumed bytes.
-    pub fn buffered_len(&self) -> usize {
-        self.buf.len()
     }
 
     /// Returns `true` if no partial bytes remain buffered.
@@ -1133,20 +1109,6 @@ impl WireMessage {
             Self::LogOverflowStats(_) => MessageType::LogOverflowStats,
             Self::TouchEvent(_) => MessageType::TouchEvent,
             Self::Shutdown(_) => MessageType::Shutdown,
-        }
-    }
-
-    /// Returns the default owning [`StreamId`] for this message variant.
-    pub const fn default_stream_id(&self) -> StreamId {
-        match self {
-            Self::Hello(_)
-            | Self::Heartbeat(_)
-            | Self::Ping(_)
-            | Self::Pong(_)
-            | Self::Shutdown(_) => StreamId::Control,
-            Self::StreamState(s) => s.target_stream_id,
-            Self::LogRecord(_) | Self::LogOverflowStats(_) => StreamId::Logcat,
-            Self::TouchEvent(_) => StreamId::Input,
         }
     }
 

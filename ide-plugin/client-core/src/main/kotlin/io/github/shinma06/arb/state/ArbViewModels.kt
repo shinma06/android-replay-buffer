@@ -54,6 +54,7 @@ enum class CaptureBannerKind {
     STREAM_GAP,
     STATIC_HOLD,
     CONFIG_WARNING,
+    RING_PIN_PRESSURE,
 }
 
 data class CaptureBanner(
@@ -210,6 +211,17 @@ object CaptureBarReducer {
                         kind = CaptureBannerKind.STATIC_HOLD,
                         title = "STATIC_HOLD: 静止画面を継続検出中（${status.capture.staticHoldEvents} 回）",
                         detail = "端末ビーコンは正常応答しており、切断ではなく画面変化なしの静止状態です。",
+                    ),
+                )
+            }
+            if (status.ringPinPressure) {
+                add(
+                    CaptureBanner(
+                        kind = CaptureBannerKind.RING_PIN_PRESSURE,
+                        title = "保存のピン留めが録画の保持時間を占有しています（ピン留め ${status.ringPinnedSecs} 秒）",
+                        detail = "保存中または保存に失敗したジョブが保護するチャンクが保持時間の上限に達しているため、" +
+                            "新しい録画を長く保持できません。未保護のチャンクは合計 ${status.ringUnpinnedSecs} 秒です。" +
+                            "失敗した保存ジョブを再試行または破棄するか、保存中のジョブの完了を待ってください。",
                     ),
                 )
             }
@@ -448,9 +460,6 @@ data class BundleCatalogState(
     val showTrashed: Boolean = true,
     val activeFilter: BundleFilter = BundleFilter.ALL,
 ) {
-    val visibleItems: List<BundleCatalogItem>
-        get() = if (showTrashed) items else items.filter { it.state == BundleLifecycleState.ACTIVE }
-
     val missingItems: List<BundleCatalogItem>
         get() = items.filter { it.isMissingOnDisk }
 
@@ -714,10 +723,6 @@ data class TimelineViewerState(
     /** Per-app extracted foreground log summaries (`app-logs/<package>.log`). */
     val appLogs: List<AppLogSummary>
         get() = summary.appLogs
-
-    /** `true` when this bundle was captured/saved in `logs_only` mode without a video track. */
-    val isLogsOnlyBundle: Boolean
-        get() = summary.bundleKind == BundleKind.LOGS_ONLY
 
     val unanchoredTruncatedCount: Long
         get() = summary.unanchoredSummary.truncatedCount

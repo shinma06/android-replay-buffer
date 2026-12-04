@@ -502,7 +502,10 @@ fn deprecated_aliases_are_hidden_but_accepted() {
     }
     // 10, 10.0 and 1e1 are the same integer once normalized.
     let save = input_schema(ProtocolVersion::default(), "arb_save");
-    let args = json!({"duration_secs":10,"window_secs":10.0,"duration_sec":1e1});
+    let args = super::wire::parse_wire_json(
+        r#"{"duration_secs":10,"window_secs":10.0,"duration_sec":1e1}"#,
+    )
+    .unwrap();
     assert_eq!(
         super::args::normalize("arb_save", save, args).unwrap()["duration_secs"],
         10
@@ -1281,4 +1284,225 @@ fn injected_index_outside_tap_crop_is_rejected() {
     }
     let crop = json!({"bundle_id":"b","mode":"tap_crop","injected_index":0});
     assert!(super::args::normalize("arb_inspect_frames", schema, crop).is_ok());
+}
+
+/// The result body of a tool call on any protocol revision (structured, or the JSON text).
+fn tool_body(result: &Value) -> Value {
+    result.get("structuredContent").cloned().unwrap_or_else(|| {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    })
+}
+
+/// L-2 (non-interference): with no daemon listening, a tool call on every protocol revision
+/// returns the structured English "daemon not running" error that fits the tool's output schema,
+/// and the server starts nothing (auto-start would create `<runtime_dir>/arbd.log` first). A
+/// recorded human stop is told apart by `details.reason` only.
+#[test]
+fn missing_daemon_is_reported_and_never_started_on_every_version() {
+    for version in ProtocolVersion::ALL {
+        for stopped in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let paths = ArbPaths {
+                data_dir: tmp.path().join("data"),
+                cache_dir: tmp.path().join("cache"),
+                runtime_dir: tmp.path().join("run"),
+            };
+            if stopped {
+                arb_os::rpc::record_user_stop(&paths).unwrap();
+            }
+            let mut srv = McpServer::new(paths.clone());
+            let init = srv
+                .handle_line(
+                    &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version.as_str()}})
+                        .to_string(),
+                )
+                .unwrap();
+            assert_eq!(init["result"]["protocolVersion"], version.as_str());
+            for (tool, arguments) in [
+                ("arb_status", json!({})),
+                ("arb_list_bundles", json!({})),
+                ("arb_save", json!({})),
+            ] {
+                let reply = srv
+                    .handle_line(
+                        &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":arguments}})
+                            .to_string(),
+                    )
+                    .unwrap();
+                let result = &reply["result"];
+                assert_eq!(result["isError"], true, "{version:?} {tool}: {reply}");
+                let body = tool_body(result);
+                assert_eq!(body["error_code"], "DAEMON_UNAVAILABLE", "{tool}");
+                assert_eq!(body["rpc_code"], -32_000);
+                assert_eq!(body["kind"], "daemon_unavailable");
+                assert_eq!(body["retryable"], false);
+                let message = body["message"].as_str().unwrap();
+                assert!(message.contains("daemon not running"), "{message}");
+                assert!(message.contains("MCP never"), "{message}");
+                let hint = body["hint"].as_str().unwrap();
+                for way in ["Android Studio", "arb-tray", "arb-cli daemon start"] {
+                    assert!(hint.contains(way), "{hint}");
+                }
+                assert_eq!(
+                    body["details"]["reason"],
+                    if stopped {
+                        "stopped_by_user"
+                    } else {
+                        "daemon_not_running"
+                    }
+                );
+                assert_eq!(body["details"]["daemon_running"], false);
+                assert!(!super::english::has_japanese(&reply.to_string()), "{reply}");
+                let schema = &catalog::for_version(version)
+                    .iter()
+                    .find(|t| t["name"] == tool)
+                    .unwrap()["outputSchema"];
+                if let Err(violation) = super::validate::validate(schema, &body, "result") {
+                    panic!("{version:?} {tool}: error body breaks outputSchema: {violation}");
+                }
+            }
+            assert!(srv.client.is_none());
+            assert!(
+                !paths.runtime_dir.join("arbd.log").exists(),
+                "{version:?}: MCP reached spawn_daemon_process"
+            );
+            assert_eq!(
+                arb_os::rpc::user_stopped(&paths),
+                stopped,
+                "MCP never changes the recorded stop"
+            );
+        }
+    }
+}
+
+/// M-1 (differential): the verdict on an integer literal equals an exact reference that reads
+/// the literal as an arbitrary-precision integer, and an accepted literal keeps its exact value.
+/// `-9223372036854775809` parses to the f64 -2^63, which must not be coerced to `i64::MIN`.
+#[test]
+fn integer_literals_are_range_checked_before_coercion() {
+    let schema = input_schema(ProtocolVersion::default(), "arb_query_logs");
+    let edges: [i128; 9] = [
+        0,
+        1 << 53,
+        i128::from(i64::MAX),
+        i128::from(i64::MIN),
+        i128::from(u64::MAX),
+        -(1 << 53),
+        1_000_000_000_000_000_000,
+        -1_000_000_000_000_000_000,
+        100_000_000_000_000_000_000,
+    ];
+    let literals = edges
+        .iter()
+        .flat_map(|edge| (-3..=3).map(move |delta| edge + delta))
+        .chain([
+            -(1_i128 << 63) - 1024,
+            -(1_i128 << 63) - 1025,
+            -(1_i128 << 64),
+        ]);
+    for (field, value) in [
+        ("start_ns", "end_ns"),
+        ("end_ns", "start_ns"),
+        ("start_offset_ms", "end_offset_ms"),
+        ("end_offset_ms", "start_offset_ms"),
+    ]
+    .into_iter()
+    .flat_map(|(field, _)| literals.clone().map(move |n| (field, n)))
+    {
+        let min = schema["properties"][field]["minimum"].as_i64().unwrap();
+        let max = schema["properties"][field]["maximum"].as_i64().unwrap();
+        let expected = (i128::from(min)..=i128::from(max)).contains(&value);
+        for literal in [value.to_string(), format!("{value}.0")] {
+            let text = format!(r#"{{"bundle_id":"b","{field}":{literal}}}"#);
+            let args: Value = super::wire::parse_wire_json(&text).unwrap();
+            let verdict = super::args::normalize("arb_query_logs", schema, args);
+            if expected {
+                let accepted = verdict.unwrap_or_else(|e| panic!("{text} rejected: {e}"));
+                assert_eq!(
+                    accepted[field].as_i64().map(i128::from),
+                    Some(value),
+                    "{text} changed value"
+                );
+            } else {
+                let error = verdict.expect_err(&text);
+                assert_eq!(error.details["field"], field, "{text}: {error}");
+                assert!(
+                    error.message.contains("outside") || error.message.contains("beyond"),
+                    "{text}: {error}"
+                );
+                assert!(error.hint.contains(&min.to_string()), "{}", error.hint);
+            }
+        }
+    }
+    // The exact probe of the audit, with its message.
+    let args: Value =
+        super::wire::parse_wire_json(r#"{"bundle_id":"b","start_ns":-9223372036854775809}"#)
+            .unwrap();
+    let error = super::args::normalize("arb_query_logs", schema, args).unwrap_err();
+    assert_eq!(
+        error.message,
+        "start_ns is an integer beyond the 64-bit range (received as -9.223372036854776e+18), outside -9223372036854775808..=9223372036854775807."
+    );
+    assert_eq!(
+        error.details,
+        json!({"field":"start_ns","got":-9_223_372_036_854_775_808.0_f64,"min":i64::MIN,"max":i64::MAX})
+    );
+    for literal in [
+        "1.00000000000000001",
+        "9007199254740992.5",
+        "1e-9999",
+        "1e20",
+    ] {
+        let args: Value =
+            super::wire::parse_wire_json(&format!(r#"{{"bundle_id":"b","start_ns":{literal}}}"#))
+                .unwrap();
+        let error = super::args::normalize("arb_query_logs", schema, args).unwrap_err();
+        assert_eq!(error.details["field"], "start_ns", "{literal}");
+    }
+    // Float notation of ordinary integers is still accepted and exact.
+    for (literal, value) in [
+        ("1.0", 1_i64),
+        ("1e3", 1000),
+        ("-0.0", 0),
+        ("1.7e18", 1_700_000_000_000_000_000),
+    ] {
+        let args: Value =
+            super::wire::parse_wire_json(&format!(r#"{{"bundle_id":"b","start_ns":{literal}}}"#))
+                .unwrap();
+        let accepted = super::args::normalize("arb_query_logs", schema, args).unwrap();
+        assert_eq!(accepted["start_ns"], json!(value), "{literal}");
+    }
+}
+
+/// M-2: one `tap_crop` target at a time, with the conflicting names and a remedy in the error.
+#[test]
+fn injected_index_excludes_every_other_crop_target() {
+    let schema = input_schema(ProtocolVersion::default(), "arb_inspect_frames");
+    for (extra, names) in [
+        (json!({"tap_index":0}), vec!["injected_index", "tap_index"]),
+        (
+            json!({"tap_x":1,"tap_y":2,"frame_index":0}),
+            vec!["injected_index", "tap_x", "tap_y"],
+        ),
+        (
+            json!({"tap_index":0,"tap_x":1,"tap_y":2}),
+            vec!["injected_index", "tap_index", "tap_x", "tap_y"],
+        ),
+    ] {
+        let mut args = json!({"bundle_id":"b","mode":"tap_crop","injected_index":0});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let error = super::args::normalize("arb_inspect_frames", schema, args.clone()).unwrap_err();
+        assert_eq!(error.details["conflicts"], json!(names), "{args}");
+        assert_eq!(
+            error.message,
+            format!("{} cannot be combined.", names.join(", "))
+        );
+        assert!(
+            error.hint.contains("injected_index alone"),
+            "{}",
+            error.hint
+        );
+    }
 }

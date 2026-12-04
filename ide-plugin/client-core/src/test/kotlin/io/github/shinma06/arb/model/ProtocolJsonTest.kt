@@ -8,6 +8,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
@@ -315,6 +316,18 @@ class ProtocolJsonTest {
         assertEquals(1L, withFailedPurge.recovery.completedPurgingBundles)
         assertEquals(2L, withFailedPurge.recovery.failedPurgingBundles)
         assertEquals(listOf("b-a", "b-b"), withFailedPurge.recovery.failedPurgingBundleIds)
+
+        // Ring pin pressure: an older arbd omits the three fields; they read as 0 / 0 / false.
+        assertEquals(0L, legacy.ringPinnedSecs)
+        assertEquals(0L, legacy.ringUnpinnedSecs)
+        assertFalse(legacy.ringPinPressure)
+        val pinned = gson.fromJson(
+            """{$statusBase,"ring_pinned_secs":12,"ring_unpinned_secs":1,"ring_pin_pressure":true}""",
+            SystemStatusResponse::class.java,
+        )
+        assertEquals(12L, pinned.ringPinnedSecs)
+        assertEquals(1L, pinned.ringUnpinnedSecs)
+        assertTrue(pinned.ringPinPressure)
     }
 
     @Test

@@ -1580,3 +1580,205 @@ fn burned_overlay_preserves_player_safe_tail_and_final_picture() {
         Some(89)
     );
 }
+
+fn captured_packets(pts: &[i64]) -> Vec<arb_media::mp4::RawH264Packet> {
+    let packet = OpenH264Backend::new()
+        .encode_yuv420p_sequence(
+            &[synthesize_barcode_yuv420p_frame(0)],
+            1,
+            FRAME_DURATION_NS,
+            EncodeParams::default(),
+        )
+        .expect("encode source IDR")
+        .remove(0);
+    pts.iter()
+        .map(|&pts_ns| {
+            let mut sample = packet.clone();
+            sample.pts_ns = pts_ns;
+            sample
+        })
+        .collect()
+}
+
+fn check_saved_packet_clock(pts: &[i64]) {
+    let packets = captured_packets(pts);
+    let tmp = TempDir::new().expect("create output directory");
+    let path = tmp.path().join("saved.mp4");
+    mux_raw_h264_to_mp4(&path, 448, 256, TIMESCALE, FRAME_DURATION_TICKS, &packets)
+        .expect("mux captured packets");
+    let track = Mp4VideoTrack::open(path).expect("read saved sample table");
+    assert_eq!(
+        track.frames().len(),
+        pts.len(),
+        "one sample per input packet"
+    );
+    for (frame, &ns) in track.frames().iter().zip(pts) {
+        let error = (i128::from(frame.pts_ticks) * 1_000_000_000
+            - i128::from(ns) * i128::from(track.timescale()))
+        .abs();
+        assert!(
+            (1..=i32::MAX.unsigned_abs()).contains(&frame.duration_ticks),
+            "signed stts duration"
+        );
+        assert!(
+            error <= 500_000_000,
+            "packet {}: source={ns}, MP4={} ns",
+            frame.frame_index,
+            frame.pts_ns
+        );
+    }
+}
+
+#[test]
+fn saved_packet_clock_handles_one_microsecond() {
+    check_saved_packet_clock(&[0, 1_000, 33_334_000]);
+}
+
+#[test]
+fn saved_packet_clock_bounds_drift_at_every_prefix() {
+    check_saved_packet_clock(&(0..18_000).map(|i| i * 33_350_000).collect::<Vec<_>>());
+}
+
+#[test]
+fn saved_packet_clock_preserves_default_and_explicit_holds_across_discontinuities() {
+    use arb_media::mp4::mux_raw_h264_to_mp4_with_last_duration;
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("mixed.mp4");
+    let packets = captured_packets(&[0, 1_000, 1_000, -1, 999]);
+    mux_raw_h264_to_mp4_with_last_duration(
+        &path,
+        448,
+        256,
+        TIMESCALE,
+        FRAME_DURATION_TICKS,
+        Some(9_000),
+        &packets,
+    )
+    .unwrap();
+    let track = Mp4VideoTrack::open(&path).unwrap();
+    let durations: Vec<_> = track.frames().iter().map(|f| f.duration_ticks).collect();
+    let factor = track.timescale() / TIMESCALE;
+    let one_us = u32::try_from((u64::from(track.timescale()) + 500_000) / 1_000_000).unwrap();
+    assert_eq!(
+        durations,
+        [
+            one_us,
+            3_000 * factor,
+            3_000 * factor,
+            one_us,
+            9_000 * factor
+        ]
+    );
+
+    let invalid = tmp.path().join("overflow.mp4");
+    let result = mux_raw_h264_to_mp4_with_last_duration(
+        &invalid,
+        448,
+        256,
+        TIMESCALE,
+        FRAME_DURATION_TICKS,
+        Some(i32::MAX.unsigned_abs()),
+        &packets,
+    );
+    assert!(matches!(result, Err(MediaError::InvalidArgument(_))));
+    assert!(!invalid.exists());
+}
+
+// Baseline SPS RBSP: frame-only pictures, no cropping or VUI, one reference frame.
+fn gop_nal(header: u8, prefix: &[u8], fields: &[(u32, bool)]) -> Vec<u8> {
+    let mut bits = Vec::new();
+    for &(n, exp_golomb) in fields {
+        if exp_golomb {
+            let code = n + 1;
+            let zeros = code.ilog2();
+            bits.extend(std::iter::repeat_n(
+                false,
+                usize::try_from(zeros).expect("code length fits usize"),
+            ));
+            bits.extend((0..=zeros).rev().map(|bit| (code >> bit) & 1 != 0));
+        } else {
+            bits.push(n != 0);
+        }
+    }
+    bits.push(true); // rbsp_stop_one_bit, remaining bits are zero.
+    let mut nal = vec![0, 0, 0, 1, header];
+    nal.extend_from_slice(prefix);
+    for chunk in bits.chunks(8) {
+        nal.push(
+            chunk
+                .iter()
+                .enumerate()
+                .fold(0, |v, (i, b)| v | (u8::from(*b) << (7 - i))),
+        );
+    }
+    nal
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config {
+        cases: 32, failure_persistence: None, rng_seed: proptest::test_runner::RngSeed::Fixed(11), ..Default::default()
+    })]
+    #[test]
+    fn historical_gop_dimensions_follow_current_slice(
+        gops in proptest::collection::vec((0..4u32,0..5u32,2..12u32,14..30u32,proptest::bool::ANY),2..8),
+    ) {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("rotations.mp4");
+        let mut packets = Vec::new();
+        let mut expected = Vec::new();
+        for (index, (seq, pic, short, long, unknown)) in gops.into_iter().enumerate() {
+            let (w, h) = if index % 2 == 0 {
+                (short, long)
+            } else {
+                (long, short)
+            };
+            let mut config = gop_nal(
+                0x67,
+                &[66, 0, 31],
+                &[
+                    (seq, true),
+                    (0, true),
+                    (0, true),
+                    (0, true),
+                    (1, true),
+                    (0, false),
+                    (w - 1, true),
+                    (h - 1, true),
+                    (1, false),
+                    (1, false),
+                    (0, false),
+                    (0, false),
+                ],
+            );
+            config.extend(gop_nal(0x68, &[], &[(pic, true), (seq, true)]));
+            let used = if unknown { 10 } else { pic };
+            for idr in [true, false] {
+                let mut bytes = if idr {
+                    std::mem::take(&mut config)
+                } else {
+                    Vec::new()
+                };
+                bytes.extend(gop_nal(
+                    if idr { 0x65 } else { 0x41 },
+                    &[],
+                    &[(0, true), (2, true), (used, true)],
+                ));
+                packets.push(arb_media::mp4::RawH264Packet {
+                    annex_b: bytes,
+                    pts_ns: i64::try_from(packets.len()).unwrap() * FRAME_DURATION_NS,
+                    is_keyframe: idr,
+                });
+                expected.push((!unknown).then_some((16 * w, 16 * h)));
+            }
+        }
+        mux_raw_h264_to_mp4(&path, 64, 64, TIMESCALE, FRAME_DURATION_TICKS, &packets).unwrap();
+        let track = Mp4VideoTrack::open(path).unwrap();
+        for (i, want) in expected.into_iter().enumerate().rev() {
+            proptest::prop_assert_eq!(
+                track.frame_dimensions(u64::try_from(i).unwrap()).ok(),
+                want
+            );
+        }
+    }
+}

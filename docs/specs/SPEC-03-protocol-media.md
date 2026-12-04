@@ -37,7 +37,7 @@ satisfies:
 
 フレーム PNG の `output_path` が省略または空文字なら、`save.screenshot` と共通の保存処理が `output_dir`、`screenshot_dir_override`、`output_dir_override`、`<data_dir>/screenshots` の順に保存先を選び、一意名を付ける。応答の `output_path` は保存したファイルのパス。明示したパスに既存ファイルがあれば `-32002` を返す。
 
-`system.hello` は `protocol_version`、`build_id`、`parent_bound`、`gc_dry_run`、`realtime_trim`、`standalone_share_trim` 等を返す。CLI／MCP の Rust クライアントは実時間引数を送る前に同じ接続で能力を確認する。旧デーモンが余分なバンドルを作りうるフレーム範囲指定等は単独共有能力も確認し、未対応なら `-32601` と更新案内を返す。終了引継ぎの拒否は成功応答内の `ok: false`。`system.status` の `recovery` は起動時の物理削除完了件数・失敗件数・失敗 ID を伝える。保存・カタログは [SPEC-02](SPEC-02-time-selection-bundle.md)、検索・MCP 側の既定値は [SPEC-06](SPEC-06-mcp-cli-contracts.md)。[ディスパッチ](../../core/crates/arbd/src/lib.rs)・[要求・応答の型](../../core/crates/arbd/src/protocol.rs)
+`system.hello` は `protocol_version`、`build_id`、`parent_bound`、`gc_dry_run`、`realtime_trim`、`standalone_share_trim` 等を返す。CLI／MCP の Rust クライアントは実時間引数を送る前に同じ接続で能力を確認する。旧デーモンが余分なバンドルを作りうるフレーム範囲指定等は単独共有能力も確認し、未対応なら `-32601` と更新案内を返す。終了引継ぎの拒否は成功応答内の `ok: false`。`system.status` の `recovery` は起動時の物理削除完了件数・失敗件数・失敗 ID を伝える。追加項目の `ring_pinned_secs`・`ring_unpinned_secs`・`ring_pin_pressure` は [SPEC-02](SPEC-02-time-selection-bundle.md) のリング規則 6 に従い、旧デーモンは省略する。保存・カタログは [SPEC-02](SPEC-02-time-selection-bundle.md)、検索・MCP 側の既定値は [SPEC-06](SPEC-06-mcp-cli-contracts.md)。[ディスパッチ](../../core/crates/arbd/src/lib.rs)・[要求・応答の型](../../core/crates/arbd/src/protocol.rs)
 
 ログの生行（`bundle.query_logs`／`timeline.query_logs`）と概要（`timeline.overview`）は同じ `LogCoordinates` で、同じ boot の主ログの ns 時刻から表示中の VFR フレームを引く。生行の `frame_index` と概要の代表行の `frame_index_hint` は同じ行なら一致する。先頭フレームの表示開始より前の行は `frame_index` を null とし、`offset_ms` は負の値になる（フレームを捏造しない）。`timestamp_utc` はログヘッダのミリ秒 UTC。検索・集約の件数とフィルタ、版別の MCP 投影は [SPEC-06](SPEC-06-mcp-cli-contracts.md)、保存尺・ログ完全性・ドレイン・GC は [SPEC-02](SPEC-02-time-selection-bundle.md)、タップ座標の取得・読取時校正は [SPEC-07](SPEC-07-device-capture-audio-input.md) を参照する。
 
@@ -64,6 +64,8 @@ satisfies:
 ## 再生時間軸とメディア出力 [実装済み]
 
 - MP4 コンテナ、AAC-LC の M4A 多重化・時間範囲抽出は Rust 実装。H.264 は 3 OS で OpenH264 を利用でき、macOS では VideoToolbox の初期化に成功すれば採用する。キャプチャの AAC エンコードは端末側が担当する。[コーデック境界](../../core/crates/arb-media/src/codec/mod.rs)・[音声](../../core/crates/arb-media/src/audio.rs)
+- オリジナル保存の MP4 は連続して増える PTS の先頭から各境界を最近接 tick に丸める。正の最短間隔が 1 tick 未満なら時計を整数倍に引き上げる。逆行・重複時は既定尺で再開し、末尾は明示 hold または既定尺を保つ。符号付き 32 bit に収まらない尺はエラーとする。
+- 範囲省略（MCP の `full_range: true`）の派生バンドルは、最終フレームの端末時刻にその表示尺を加えた排他的終端まで確定記録を含む。明示フレーム指定の記録窓は両端フレームの取得時刻まで。
 - フレーム指定は `[in_frame_index, out_frame_index]` の両端を含む。通常のトリムは非 IDR 始点の先頭 GOP だけ再エンコードし、以降はコピーする。単一 `avc1` と IDR 境界での SPS/PPS により異なるプロファイルを接続。`edts`／`elst` で前フレームを隠すことを禁止し、開始前フレームは 0 枚。faststart は `moov` をメディアデータより前に置く。焼き込みは画素を書き換えるため再エンコードを伴う。[トリム](../../core/crates/arb-media/src/trim.rs)・[VER-06](../verifications/VER-06-arb-media.md)
 - K12 の GOP キャッシュ予算は 128 MiB。全 GOP が収まらないときは IDR から順に復号し、前進窓から古い画素を捨てる。連続した次フレームへの前進はデコーダーを再利用する。冷えた遠方シークの計算時間は IDR からの距離に依存する。単一フレームが予算を超える場合までプロセスのメモリ上限を約束しない。[再生キャッシュとフィルムストリップ](../../core/crates/arb-media/src/playback.rs)
 - 外部フィルムストリップ `filmstrip.bin` の magic は `ARBFS002`。入力 MP4 の長さ、フレーム数、内容の SHA-256 等を照合する。同じ長さでも内容が異なる場合や旧形式は再生成する。ヒット時も元動画のハッシュ計算は必要。FHD30 の全体サムネイル 1 秒・正確なシーク 0.2〜0.5 秒は実機計測目標。[REQ-11](../requirements/REQ-11.md)

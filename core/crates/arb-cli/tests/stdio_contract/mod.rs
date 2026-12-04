@@ -1238,7 +1238,6 @@ fn registry(c: &mut Client) {
         if name == "arb_export_trim" {
             base["full_range"] = json!(true);
         }
-        validate::normalize_integers(input, &mut base);
         validate::validate(input, &base, name).unwrap_or_else(|e| panic!("{name}: {e}"));
         if base.get("bundle_id").is_some() {
             let mut absent = base.clone();
@@ -2265,6 +2264,53 @@ fn fixture_log(seq: u64, level: &str, tag: &str, message: &str) -> LogRecord {
         package_name: None,
         message: message.into(),
     }
+}
+
+#[test]
+fn full_range_bundle_exports_the_final_pictures_confirmed_log() {
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let _server = DaemonServer::start(DaemonConfig::new(paths.clone())).unwrap();
+    let bt = BASE_BT_NS + 990_000_000;
+    let mut late = fixture_log(4, "I", "Tail", "last picture");
+    late.device_read_boottime_ns = Some(bt);
+    late.pc_ingest_cont_ns = bt;
+    late.alignment = TimeAlignment::Anchored {
+        boot_id: "boot-mcp".into(),
+        boottime_ns: bt,
+        half_width_ns: 0,
+        semantics: TimestampSemantics::LogcatDeviceReadBoottime,
+    };
+    let bundle = super::seed_recording(
+        root.path(),
+        root.path(),
+        "full-tail",
+        30,
+        vec![fixture_log(3, "I", "Earlier", "third log"), late],
+        vec![],
+    );
+    let mut client = Client::open(&paths);
+    client.init(ProtocolVersion::V2025_11_25.as_str());
+    client.load_schemas();
+    let export = client.tool(
+        "arb_export_trim",
+        json!({
+            "bundle_id":bundle,"format":"bundle","full_range":true,"include_share_mp4":false,
+        }),
+    );
+    let rows = client.tool("arb_query_logs", json!({"bundle_id":export["bundle_id"]}));
+    assert_eq!(rows["returned_count"], 4, "{rows}");
+    assert!(
+        rows["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["message"] == "last picture")
+    );
 }
 
 /// #574: repeated non-fatal tags are suggested, never removed; fatal tags are never suggested.
@@ -3490,4 +3536,111 @@ fn every_revision_is_english_and_new_revisions_carry_the_body_once() {
             );
         }
     }
+}
+
+/// A failed save whose pins fill the ring time window (D = 1 s) raises `ring_pin_pressure` in
+/// `arb_status` on every revision, validated against that revision's `outputSchema`; once the
+/// human discards the job the pins are released and the attention entry disappears.
+#[test]
+fn ring_pin_pressure_follows_failed_save_pins_on_every_version() {
+    use arb_core::state::RingBudgetPolicy;
+    use arbd::capture::FaultInjection;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    const D_NS: u64 = 1_000_000_000;
+    let root = TempDir::new().unwrap();
+    let paths = ArbPaths {
+        data_dir: root.path().join("d"),
+        runtime_dir: root.path().join("r"),
+        cache_dir: root.path().join("c"),
+    };
+    let faults = Arc::new(FaultInjection::default());
+    let start = || {
+        DaemonServer::start(
+            DaemonConfig::new(paths.clone())
+                .with_fault_injection(Arc::clone(&faults))
+                .with_ring_policy(RingBudgetPolicy {
+                    max_ring_duration_ns: D_NS,
+                    ..RingBudgetPolicy::default()
+                }),
+        )
+        .unwrap()
+    };
+    let mut server = start();
+    server
+        .ingest_device_source_with_mode(
+            &mut FaultScenario::NormalFhd30.build(),
+            CaptureMode::LogsOnly,
+        )
+        .unwrap();
+    let mut rpc = RpcClient::connect_endpoint(&paths.ipc_endpoint()).unwrap();
+    let pin_kinds = |body: &Value| {
+        body["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "ring_pin_pressure")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for version in ProtocolVersion::ALL {
+        let mut c = Client::open(&paths);
+        c.init(version.as_str());
+        c.load_schemas();
+        let before = c.tool("arb_status", json!({}));
+        assert!(pin_kinds(&before).is_empty(), "{version:?}: {before}");
+        assert_eq!(before["save"]["ring_pin_pressure"], false);
+
+        faults.fail_complete_job_once.store(true, Ordering::Release);
+        let failed = c.request(
+            "tools/call",
+            json!({"name":"arb_save","arguments":{"logs_only":true}}),
+        );
+        let failed = tool_body(&failed["result"]);
+        assert_eq!(failed["error_code"], "FAILED_RETRYABLE", "{failed}");
+        let job_id = failed["job"]["job_id"].clone();
+
+        let raw = rpc.call("system.status", json!({})).unwrap();
+        let pinned = raw["ring_pinned_secs"].as_u64().unwrap();
+        assert!(raw["ring_pin_pressure"] == true, "{raw}");
+        assert!(pinned >= 1, "pins cover at least D = 1 s: {raw}");
+        let hot = c.tool("arb_status", json!({}));
+        let entry = pin_kinds(&hot);
+        assert_eq!(entry.len(), 1, "{hot}");
+        assert_eq!(entry[0]["ring_pinned_secs"], pinned);
+        assert_eq!(entry[0]["ring_unpinned_secs"], raw["ring_unpinned_secs"]);
+        assert!(entry[0]["hint"].as_str().unwrap().contains("arb-cli jobs"));
+        assert_eq!(hot["save"]["ring_pin_pressure"], true);
+        assert_eq!(hot["save"]["ring_pinned_secs"], pinned);
+
+        if version == *ProtocolVersion::ALL.last().unwrap() {
+            drop(c);
+            drop(rpc);
+            server.shutdown();
+            // A failed job survives in the catalog but its pin journal is missing.
+            let journal = paths
+                .data_dir
+                .join("save_jobs")
+                .join(format!("{}.json", job_id.as_str().unwrap()));
+            std::fs::remove_file(journal).unwrap();
+            server = start();
+            rpc = RpcClient::connect_endpoint(&paths.ipc_endpoint()).unwrap();
+            let recovered = rpc.call("system.status", json!({})).unwrap();
+            assert_eq!(recovered["recovery"]["repinned_jobs"], 1);
+            assert_eq!(recovered["ring_pin_pressure"], true);
+            assert_eq!(recovered["ring_pinned_secs"], pinned);
+            c = Client::open(&paths);
+            c.init(version.as_str());
+            c.load_schemas();
+        }
+
+        rpc.call("save.discard", json!({"job_id":job_id})).unwrap();
+        let calm = c.tool("arb_status", json!({}));
+        assert!(pin_kinds(&calm).is_empty(), "{version:?}: {calm}");
+        assert_eq!(calm["save"]["ring_pin_pressure"], false);
+        assert_eq!(calm["save"]["ring_pinned_secs"], 0);
+    }
+    drop(rpc);
+    server.shutdown();
 }

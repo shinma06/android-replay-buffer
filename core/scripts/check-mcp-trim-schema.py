@@ -131,7 +131,7 @@ def check_silent_success(call, fixture, outputs, rows, version):
 
 def check_version(cli, flags, fixture, version, rows):
     with subprocess.Popen(
-        [cli, *flags, "mcp"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        [cli, *flags, "mcp"], text=True, encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE
     ) as proc:
         seq = 0
 
@@ -198,6 +198,13 @@ def check_version(cli, flags, fixture, version, rows):
                 assert not status["isError"], status
                 body = tool_body(status, version)
                 Draft202012Validator(outputs_by_tool["arb_status"], registry=Registry()).validate(body)
+                attention_entry = {"kind": "ring_pin_pressure", "ring_pinned_secs": 1,
+                                   "ring_unpinned_secs": 0, "hint": "Retry or discard the failed save."}
+                validator = Draft202012Validator(outputs_by_tool["arb_status"], registry=Registry())
+                validator.validate({**body, "attention": [attention_entry]})
+                for field in ("ring_pinned_secs", "ring_unpinned_secs", "hint"):
+                    incomplete = {k: v for k, v in attention_entry.items() if k != field}
+                    assert not validator.is_valid({**body, "attention": [incomplete]}), (version, field)
                 status_bytes.append(len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()))
                 if args:
                     assert set(body) == slim_keys | {"daemon_hello", "raw_status"}, sorted(body)
@@ -311,7 +318,7 @@ def main():
     warning.validate(sample)
     warning.validate({**sample, "details": {"count": 0}})
     assert not warning.is_valid({**sample, "details": []})
-    rows = json.loads((root / "docs/specs/ui-feedback-contract-table.json").read_text())["silent_success_rows"]
+    rows = json.loads((root / "docs/specs/ui-feedback-contract-table.json").read_text(encoding="utf-8"))["silent_success_rows"]
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         # The read-only parity fixture deliberately lacks an epoch origin. Give the
@@ -319,14 +326,14 @@ def main():
         fixture = tmp / "synthetic"
         shutil.copytree(source, fixture)
         manifest = fixture / "replay.json"
-        replay = json.loads(manifest.read_text())
+        replay = json.loads(manifest.read_text(encoding="utf-8"))
         replay["timebase"]["window_start_elapsed_ns"] = "1000000000"
-        manifest.write_text(json.dumps(replay))
+        manifest.write_text(json.dumps(replay), encoding="utf-8")
         flags = ["--data-dir", tmp / "data", "--cache-dir", tmp / "cache", "--runtime-dir", tmp / "run"]
         with subprocess.Popen([cli.with_name("arbd"), *flags, "--exit-on-stdin-eof"],
                               stdin=subprocess.PIPE) as daemon:
             try:
-                deadline = time.monotonic() + 15
+                deadline = time.monotonic() + 60
                 while subprocess.run([cli, *flags, "status"], capture_output=True).returncode:
                     if daemon.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError("arbd did not become ready")

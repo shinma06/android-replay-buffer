@@ -24,18 +24,18 @@ dependencies = [
 
 [[package]]
 name = "arb-adb"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
+ "arb-adb",
  "arb-core",
  "proptest",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "arb-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-adb",
  "arb-core",
@@ -52,13 +52,12 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 2.0.21",
  "url",
 ]
 
 [[package]]
 name = "arb-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-verified",
  "proptest",
@@ -69,9 +68,10 @@ dependencies = [
 
 [[package]]
 name = "arb-media"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-core",
+ "arb-media",
  "arb-os",
  "arb-verified",
  "h264-reader",
@@ -88,9 +88,10 @@ dependencies = [
 
 [[package]]
 name = "arb-os"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-core",
+ "arb-verified",
  "libc",
  "memmap2",
  "proptest",
@@ -103,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "arb-storage"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-core",
  "arb-os",
@@ -119,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "arb-tray"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-core",
  "arb-os",
@@ -127,20 +128,19 @@ dependencies = [
  "serde_json",
  "tao",
  "tempfile",
- "thiserror 2.0.21",
  "tray-icon",
 ]
 
 [[package]]
 name = "arb-verified"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "vstd",
 ]
 
 [[package]]
 name = "arbd"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arb-adb",
  "arb-core",

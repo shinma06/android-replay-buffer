@@ -82,16 +82,16 @@
 
 <a id="kani-inventory"></a>
 
-### 1.7 現況（Wave 4-C、2026-12-03）
+### 1.7 現況（Wave M1、2026-12-03）
 
 | 項目 | 値 |
 |---|---|
-| Verus | **495 verified / 0 errors / 反則 0**。`arb-verified` の 12 モジュールを一括検証する（§2.5） |
-| ミューテーション非空虚 | **445 / 445 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
+| Verus | **544 verified / 0 errors / 反則 0**。`arb-verified` の 13 モジュールを一括検証する（§2.5） |
+| ミューテーション非空虚 | **470 / 470 撃墜**。各カーネルの内訳は §2.5。資源上限に達しただけの変異は撃墜に含めない |
 | TCB 公理 | TCB-01〜31。§4 に各仮定と自動試験・未検証の境界を記録する |
 | Kani 必須集合 | **166 本**（`arb-core` 115、`arb-media` 34、`arbd` 10、`arb-os` 5、`arb-adb` 2）。通常構成の `cargo kani list -Z stubbing --format json` で数える |
 | Kani 拡張集合 | **0 本**。専用ジョブと Cargo feature は廃止済み（§2.6） |
-| 構造ガード | RS-1〜RS-7 違反 0。RS-7 は本番ラッパ 15 ファイルを監視し、実ラッパの委譲を壊す自己試験を持つ |
+| 構造ガード | RS-1〜RS-7 違反 0。RS-7 は本番ラッパ 16 ファイルを監視し、実ラッパの委譲を壊す自己試験を持つ |
 
 ### 1.8 ハーネス軸の実行コマンド
 
@@ -121,7 +121,7 @@ Proptest の試行回数は `PROPTEST_CASES` で上書きできる。重い SQLi
 | K5 | `k5_every_table_edge_is_reachable_by_apply`、`k5_bundle_lifecycle`、`k5_save_job_apply_matches_transition_table_{pinned,draining,materializing,completed,discarded}_pins{0,1,2}`（15 本）、`k5_save_job_apply_matches_transition_table_failed_retryable_path_{empty,blank,real}_pins{0,1,2}`（9 本） | なし | 同上 |
 | K6 | `k6_physical_one_pixel_never_jumps_to_bottom_right`、`k6_map_touch_to_frame_bounds_and_domain`、`k6_monotonic_{x,y}_integer_pixels_*`（6 本: 1080→460、2400→1024、1080→1080、1920→1920、3840→1920、2160→1080、整数座標）、`k6_monotonic_x_any_f64_pow2_1024_to_512`、`k6_monotonic_y_any_f64_pow2_2048_to_1024`、`k6_monotonic_x_any_f64_pow2_1_to_1024`（2 の冪寸法、有限 `f64` 全域）（以上 `arb-core`）、`k6_axis_project_range_and_endpoints_span_{0_32767,0_4095,0_1079,0_1080,m1000_1000}`、`k6_axis_project_monotonic_span_{同上}_display_pixels`（`arbd`、軸範囲は固定、値は任意の `i32`） | なし（整数の軸射影 2 本は Verus の `axis` に移管。`arb-core` の `f64` 4 本（`k6_map_touch_to_frame_bounds_and_monotonic`、`k6_monotonic_x_integer_pixels_symbolic_dims_le_4096`、`k6_monotonic_x_any_f64_1080_to_460`、`k6_monotonic_y_any_f64_2400_to_1024`）は 2026-12-03 に退役した。非 2 冪・記号寸法の `f64` 除算は CBMC で終わらず、`f64` は Verus の対象外のため、この範囲の単調性は TCB-29 と Proptest `map_touch_to_frame_is_monotone` に委ねる） | `core/crates/arb-core/src/kani_proofs.rs`、`core/crates/arbd/src/touch_calibration.rs` |
 | K7 | Verus の `arb_verified::stride` が、間引きで残す添字（長さ、範囲内で狭義単調増加、両端の保持、`floor(i × (len − 1) / (cap − 1))` の厳密な式）を全 `usize` の `len`・`cap` で証明する（[INTENT-008](../pdd/INTENT-008-touch-decimation.md)）。Kani の照合は `k7_empty_and_single_sample_strokes_are_taps`（`f64::hypot` を任意値スタブで過大近似）、`k7_touch_slop_finite_positive`、`k7_decimate_keeps_endpoints_and_cap_len{2..5}_cap{2..4}`（12 本）、`k7_decimate_passes_through_len3_cap0` / `_cap1`、`k7_decimate_passes_through_single_sample` | なし | `core/crates/arb-core/src/kani_proofs.rs` |
-| K8 | `k8_required_buffer_bytes_exact_or_none`、`k8_required_buffer_bytes_rejects_u64_overflow`、`k8_required_buffer_bytes_covers_every_pixel`、`k8_align_up_exact`、`k8_compute_layout_slots_disjoint_and_aligned` | なし | `core/crates/arb-os/src/shm.rs` |
+| K8 | 全域の整数核は [INTENT-011](../pdd/INTENT-011-shm-layout.md)。`k8_required_buffer_bytes_exact_or_none`、`k8_required_buffer_bytes_rejects_u64_overflow`、`k8_required_buffer_bytes_covers_every_pixel`、`k8_align_up_exact`、`k8_compute_layout_slots_disjoint_and_aligned` | なし | `core/crates/arb-os/src/shm.rs` |
 | K9 | `k9_checked_entry_count_bounds_allocation`、`k9_iter_boxes_children_stay_in_parent`、`k9_ticks_to_ns_exact_ts_1`、`k9_avcc_nal_walk_in_bounds_and_nonempty`、`k9_parse_stts_bounded`、`k9_parse_stts_rejects_truncated_header`、`k9_parse_stsc_strictly_increasing`、`k9_parse_stsc_rejects_empty_or_truncated`、`k9_parse_stsz_bounded_by_file`、`k9_parse_stsz_explicit_sizes_fit_box`、`k9_parse_stsz_rejects_truncated_header`（`arb-media/src/kani_proofs.rs`）、`k9_encode_chunk_offset_never_truncates`、`k9_stco_chosen_only_when_every_offset_fits`（`arb-media/src/mux_av.rs`）、`k9_frame_header_accepts_iff_valid_and_roundtrips`、`k9_frame_header_encode_decode_full_u64_len`（`arb-adb/src/wire.rs`） | なし。tick の整数変換は Verus の `ticks`、AVCC 出力寸法は必須 Kani の NAL 走査と TCB-30 | 各ファイル |
 | K10 | Verus の `arb_verified::timeline` が任意長・`i64` 全域で、正規化の式と狭義単調性、終端、床検索と包括 OUT、右境界との往復を証明する。Kani の照合は `k10_normalization`（任意の i64 PTS 3 個を正規化し終端用の余地を保存）、`k10_frame_and_trim`（3 枚、各間隔・末尾長 1〜65536 ns、全時刻で床検索・単調性・包括 OUT 逆変換）、`k10_fraction`（1 枚、D が 4 または 7 ns の全整数時刻で端点・単調性・往復。`time_to_fraction`・`fraction_to_time` の `f64` は Verus の対象外で、この有界検査が担う） | 長尺・1 枚・静止とバーストは G3 と JVM の共通ベクトル・仮想時計でも検証 | `arb-verified/src/timeline.rs`、`arb-media/src/timeline.rs`、`arb-media/src/kani_proofs.rs` |
 | K11 | `k11_g8_1_api_33_plus_is_never_api_below_min`、`k11_g8_2_unknown_api_is_never_api_below_min`、`k11_g8_4_api_28_to_32_degrades_to_video_and_logs`、`k11_g8_9_disabled_modes_ignore_every_outcome`、`k11_g8_6_fatal_audio_failure_is_sticky_until_restart`、`k11_output_compat_api_floor`、`k11_explicit_source_change_retries_audio`（PDD G8。API は `u32` 全域、モード・音声要求・ラッチ・`scrcpy-server` の音声結果 8 種はすべて記号値。G8-6 は再接続 4 回までの有界な監視モデルで、端末の起動は前進のみ・各回の前に停止→開始が入りうる。期待値はハーネス内の独立オラクルで、本番の `is_fatal` や `label_class` を使わない） | なし | `core/crates/arb-core/src/kani_proofs/k11_audio_policy.rs` |
@@ -134,14 +134,14 @@ Proptest の試行回数は `PROPTEST_CASES` で上書きできる。重い SQLi
 | K18 | `k18_stack_top_keeps_the_first_app_frame_within_the_cap`（クラッシュの `stack_top` は先頭 10 フレームを落とさず、最初のアプリ行 `first_app_frame` を必ず含み、11 行以下。アプリ行がないと報告するのは本当にないときだけ） | フレーム列は長さ 0〜13 の任意の真偽値（アプリ行か否か）。文字列の抽出は表 `crash-detail-table.json` と G9 の proptest で検査する | `core/crates/arb-core/src/kani_proofs/k18_crash_stack.rs`、`core/crates/arb-core/src/analytics/crash_detail.rs` |
 | K19 | `k19_contact_sheet_partitions_range_and_keeps_anchors` は両端、予算内の重要フレーム、厳密昇順、採用数の上限、除外集合との排反・完全被覆を検査する | 開始位置とアンカー 3 個は `usize` 全域、範囲長 1〜17、予算は 2 以上。実装と同じ選択処理が各出力へ渡す番号を検査する。重要フレームを残して間引く場合と、重要フレームが予算を超える場合に cover を置く。公開関数の 2 つの戻り値も `k19_public_selection_returns_both_buckets` で照合する。任意長での採用数・端点・アンカー優先順・残枠の配分は `arb_verified::contact` で証明する。範囲と描画の対応は直接 RPC・全交渉版の stdio 試験で検査する | `arb-media/src/contact_sheet.rs`、`arb-media/src/kani_proofs.rs` |
 | K21 | `k21_tap_crop_rect_bounds_and_contains_tap`（公開既定値 `TapCropOptions::default()` の `tap_crop_rect` は、幅・高さが正の `u32` 全域の映像と画像内の任意のタップで必ず矩形を返し、幅・高さは正、矩形は画像内、タップを含み、`tap_rel` は矩形内）、`k21_place_crop_stays_in_frame_and_contains_tap`（配置関数 `place_crop` は `u32` 全域の画像長と 1〜画像長の任意の切り出し長で同じ性質を持ち、両側に余地があれば中央に置く）、`k21_tap_crop_rect_rejects_taps_outside_the_frame`（画像外のタップと 0 寸法は `None`） | 切り出し長は本番の `crop_extent`（`f32` の比率と `f64` の丸め）をそのまま通す。描画（`render_tap_crop_png`）はこの関数の矩形を切り出し、メタデータ経路（`metadata_only`）は同じ関数を呼ぶので、両経路の一致は構造上成り立つ。PNG の符号化と画素の複写は G3 と `contact_sheet.rs` の試験で確認する | `arb-media/src/contact_sheet.rs`、`arb-media/src/kani_proofs.rs` |
-| K22 | `k22_device_clock_offset_no_overflow_and_nonneg_uncertainty` は同期プローブ・triple・ホスト時計の 7 個の `i64` 全域で、端末壁時計とホスト壁時計の差、往復時間からの誤差と `i128` 中間計算を検証。`k22_trigger_parts_no_overflow` は旧バンドルのトリガー近似を検証。`k22_finish_estimate_preserves_sign_and_nonnegative_uncertainty` は両経路共通の本番の丸め、誤差の加算、範囲外の処理を全入力で実行し、ずれの符号と不確かさの非負性を検証 | 算術スタブなし。ドリフト 200 ppm・読み取りずれ 1 ms・旧バンドルの 1 秒は物理的な前提（TCB-24）。プローブ選択と公開値は単体・保存・実 stdio の試験で確認する | `arb-core/src/time.rs`、`arb-core/src/kani_proofs/k22_clock_offset.rs` |
+| K22 | `k22_device_clock_offset_no_overflow_and_nonneg_uncertainty` は同期プローブ・triple・ホスト時計の 7 個の `i64` 全域で、端末壁時計とホスト壁時計の差、往復時間からの誤差と `i128` 中間計算を検証。`k22_trigger_parts_no_overflow` は旧バンドルのトリガー近似を検証。`k22_finish_estimate_preserves_sign_and_nonnegative_uncertainty` は両経路共通の本番の丸め、誤差の加算、範囲外の処理を全入力で実行し、ずれの符号と不確かさの非負性を検証 | 算術スタブなし。ドリフト 200 ppm・読み取りずれ 1 ms・旧バンドルの 1 秒は物理的な前提（TCB-24）。プローブ候補の比較は Verus の `prefer_probe`、順列不変性は Proptest、公開値は保存・実 stdio の試験で確認する | `arb-core/src/time.rs`、`arb-core/src/kani_proofs/k22_clock_offset.rs` |
 | K23 | `k23_fit_within_bounds_without_overflow`（`arb_inspect_frames` の JPEG タイル寸法 `fit_within` は、正の `u32` 全域の幅・高さと正の `u32` 全域の箱の辺で、幅・高さとも 1 以上・箱の辺以下、収まる画像は寸法不変、収まらない画像は長辺がちょうど箱の辺。溢れ・0 除算なし。cover 4 件） | なし。Verus の `tile` が全 u32 入力の最近接比率を証明し、`fit_within_keeps_the_aspect_ratio` が本番の入口を標本検査する | `arb-media/src/jpeg.rs`、`arb-media/src/kani_proofs.rs` |
 | K24 | Verus が本番の保存窓・アンカーを全入力で証明する。Kani 2 本は公開 API を通して独立に照合する。保存窓の終端・開始・経過時間を `i64`／`u64` 全域で検証。録画中の終端はホスト時刻に対し単調。停止後は保持終端をホスト時刻以下に制限し、未来でない最新イベントを閉区間に含める。経過時間は `i64::MAX` ns で飽和する。保持データのない停止状態では窓を生成しない | なし | `core/crates/arb-core/src/kani_proofs/k24_save_window_anchor.rs` |
 | K25 | Verus の `arb_verified::timeline` が任意長の境界列と `u64` 全域の終端で、境界列が 0 で始まり OUT で終わること、各デルタが `1..=i32::MAX`、全ての開始時刻の通過、デルタの総和が OUT、上限件数での拒否（必要十分）、焼き込み元の絵の床検索を証明する。Kani の照合は任意の u64 の終端まで VFR 静止サンプルを正の i32 範囲のデルタに分割。各ステップで厳密に前進し、消費尺と残り尺の和は一定、最終ステップは終端と一致する | 任意の u64 に対する帰納ステップと、本番の境界列生成 `overlay_schedule`（映像・操作境界、終端は 8 秒まで）を検証する。エンコードと書き出しは実 MP4 の stts・末尾の画像で検査 | `arb-verified/src/timeline.rs`、`arb-media/src/timeline.rs`、`arb-media/src/kani_proofs.rs` |
 
 K3〜K9 の一部は、完了しなかった元の形を次のように組み替えて必須集合に入れている。組み替えで定義域を狭めた分は、各項目に明記した範囲だけが機械検証済みである。
 
-- K8: 二つの 64 ビット乗算器の同値性と `y * stride` の非線形境界を一度に解かせる形は 13 分経っても終わらなかった。`exact_or_none`（高さ 2^16 以下で `len == stride * rows`）、`rejects_u64_overflow`（溢れる唯一の形）、`covers_every_pixel`（全 `u32` 域での `row < rows` と `col < stride` の線形な事実）に分け、三つを合わせて 8K を含む高さ 2^16 以下の全フレームで元の性質を導く。高さ 2^16〜2^31 の厳密値は機械検証していない。
+- K8: 二つの 64 ビット乗算器の同値性と `y * stride` の非線形境界を一度に解かせる形は 13 分経っても終わらなかった。`exact_or_none`（高さ 2^16 以下で `len == stride * rows`）、`rejects_u64_overflow`（溢れる唯一の形）、`covers_every_pixel`（全 `u32` 域での `row < rows` と `col < stride` の線形な事実）に分け、三つを合わせて 8K を含む高さ 2^16 以下の全フレームで元の性質を導く。INTENT-011 は高さ 2^16〜2^31 を含む全 u32 入力でバイト数と受理条件を証明する。K8 の 5 本は型変換と本番への接続を照合する。
 - K9 のパーサ: エラー文の `format!` が記号整数を十進文字列にする処理（64 ビット除算のループ）で CBMC が止まるため、`#[kani::stub(std::fmt::format, ...)]` で文字列生成だけを空文字に置き換える。`Ok`/`Err` の判定と境界検査はすべて本番コードのまま検証する。
 - K9 の表パーサ（`parse_stts` / `parse_stsc` / `parse_stsz`）: 記号長スライスをやめ、固定長配列（stts 24 バイト、stsc 32 バイト、stsz は定数サイズ分岐 12 バイト・明示サイズ分岐 20 バイト）にした。エントリ数と各フィールドは記号値で、0〜2 エントリと末尾の余りバイトを含む。短すぎる入力の拒否は別ハーネス（7 / 11 バイト、stsc は 7・11・15 バイト）で検証する。長さによる受理条件は `checked_entry_count`（24 バイト以下の全長さ）で別に証明済み。各ハーネスの `kani::cover!` で `Ok` 経路が到達可能（SATISFIED）であることも確かめている。パーサの戻り値は `ManuallyDrop` で保持し、`MediaError` 内の `io::Error` の drop glue だけを解かせない（TCB-14）。
 - K9 `ticks_to_ns`: `ts = 1` のオラクルを除算から乗算だけの商余り関係（符号なしは `q·ts ≤ n < (q+1)·ts`、符号付きは 0 方向切り捨て版、飽和は `n ≥ MAX·ts` / `n ≤ MIN·ts`）に置き換えた。積はすべて 2^127 未満なので `wrapping_*` は正確である。`ts = 90000` / `u32::MAX` と単調性 3 本は、本番側の 128 ビット除算器がボトルネックのまま（ソルバーを CaDiCaL / Kissat / MiniSat / Z3 に替えても、ticks を 24 ビットに制限しても 10 分で終わらない）。
@@ -159,7 +159,7 @@ K3〜K9 の一部は、完了しなかった元の形を次のように組み替
 
 | ID | モデル | 検査する性質 |
 |---|---|---|
-| S1 | IDE JVM 2 台・daemon・tray・CLI 常駐 daemon・単一インスタンスロック | ロック所有者は高々 1、保存中・クラッシュ処理中の強制停止なし、所有者以外は許可済みハンドオーバーなしに停止できない、全親の死亡と EOF 後に親結合子が残らない、ウィンドウ 1 枚を閉じても子は生存、tray 無効化で daemon は止まらない、CLI 常駐 daemon は CLI 終了後も生存。収束: 全親死亡後に子とロックが解放される／生存 IDE の supervisor が tray を再取得し、手動終了は自動復活しない |
+| S1 | IDE JVM 2 台・daemon・tray・CLI 常駐 daemon・単一インスタンスロック | ロック所有者は高々 1、保存中・クラッシュ処理中の強制停止なし、所有者以外は許可済みハンドオーバーなしに停止できない、全親の死亡と EOF 後に親結合子が残らない、ウィンドウ 1 枚を閉じても子は生存、tray 無効化で daemon は止まらない、CLI 常駐 daemon は CLI 終了後も生存。収束: 全親死亡後に子とロックが解放される／生存 IDE の supervisor が tray を再取得し、手動終了は自動復活しない。同版の単体 daemon は再利用し、IDE 終了後も生存する。CLI の停止意図は常駐クライアントの定期確認より優先する |
 | S2 | REQ-04 二相保存・単一ライタ・ディスク圧迫・クラッシュ／再起動／アップグレード・ゴミ箱 24h 猶予・リース・GC | `data_dir` ライタは高々 1、非終端ジョブが pin したチャンクは退避されない、Phase-1 後は `Committed` か回復可能、物理削除は管理下・非レガシー・`Trashed`・24h 経過・リース 0・ジョブ 0 のときのみ、レガシー schema 3/4 と非 ARB `.staging-*` は不変、クラッシュ回復後に ARB 所有 staging が残らない、再起動後の保存窓は新しい boot を選ぶ。到達性: ディスク回復後 `FailedRetryable` は `Completed` に到達できる |
 | S2 GC | GC の公開パス置換・二段階 claim（`.purging-` → `.purged-`）・再検証・クラッシュ再開 | 外来実体は決して物理削除されない、照合失敗時は `Trashed` に戻り公開パスが空なら返却する。到達性: 事前照合と claim の間の置換が最終照合で止まる／元実体が削除されても公開パスの置換物は残る |
 | S3 | 世代 0..=2・キャプチャ・ストレージ圧迫・シャットダウン・映像／音声（API 28–32 と 33+）・制御・古いワーカ・保存ドレイン水位・ロック順序 | 古い世代のイベントは現世代を変更しない、遅れた水位があるのにドレイン完了を報告しない（タイムアウト／ギャップ記録を除く）、`handover_gate` → `capture` のロック順序を逆転しない、ユーザーの再有効化を `AutoAttachTick` が消さない、`shutting_down` は `capture_enabled` を永続化しない、映像のみの EOF は再接続／ギャップに遷移する |
@@ -167,6 +167,8 @@ K3〜K9 の一部は、完了しなかった元の形を次のように組み替
 | S4 | 2 接続 × 2 世代のビューポート開閉・書き出し完了・接続 EOF・ハンドオーバー | ビューポートまたは書き出し稼働中のハンドオーバーは拒否される、EOF と完了のドレインで必ずアイドルに収束する、1 要求あたりの公開は高々 1 回。到達性: EOF 後も書き出しが生存する／両世代で両クライアントが公開できる |
 | S5 | クラッシュ自動保存の検出・params 書込み・pin・post-roll の期限／切断・終了・再起動リプレイ（TCB-16） | 同一 boot 内の同一クラッシュ確定は高々 1 回、永続 pin は再起動後に必ずリプレイされる。到達性: 別 boot の同一署名は 2 回保存される |
 | S6 | Studio の再生時計、seek 世代、共有 RPC の再接続、編集タブが所有する viewport と SHM reader | 遅延応答が意図時刻と新しい再生を保つ。同一フレームの保持中に seek を追加しない。失敗時は有限回で理由を表示して停止し、再生再開時はループが起床する。再取得と破棄が競合しても資源を解放する。 |
+
+Wave M2 の S1 は一意 1,044,480 状態、総 7,505,155 状態。Rust と Kotlin は同じ 9 トレース・72 ステップを再生し、Kotlin では親・再利用・他者による終了の 3 種のずれを検出する。S3 attach の 3 トレース・21 ステップと S3b の 6 トレース・57 ステップは Rust から実 `arbd` と `fake_adb` で再生し、6 種のずれが対象操作で検出される。§3.3 の数値は拡張前の計測である。
 
 S6 は `cargo test --manifest-path core/Cargo.toml -p arbd --test pdd_stateright_playback_s6 -- --nocapture` で再現できる。PTS を 0・3 ns、終端を 4 ns とした 2 枚の VFR 映像について、通常再生 5,157 状態、ループ 5,157 状態、単一フレーム区間ループ 4,334 状態を探索した（Apple Silicon の debug ビルドで合計 0.12 秒）。世代は実行中の要求が現行か旧世代かで区別する。`seekLock` の待ち行列では、世代照合を通れる最新の要求を保持する。復旧と解放の収束は RPC が返り、待機スレッドが実行されることを前提とする。SHM 所有数はセッションが保持する reader と開いたファイルチャネルを数える。JVM が `MappedByteBuffer` の OS マッピングを回収する時刻は検証範囲外。
 
@@ -206,7 +208,7 @@ Miri の隔離環境ではファイルシステムと mmap を使えないため
 | RS-4 | 本番コードの直接 `fs::rename` は `arb-os/src/fs.rs` のみ | 同上 |
 | RS-5 | ライブラリ 6 crate（`arb-verified` を含む）の非テストコードで `unwrap`/`expect` を clippy で禁止、`arbd` の全 RPC が GUI（`ArbdRpcClient`）/CLI/MCP から呼ばれ、クライアントが未実装 RPC を呼ばない。`bundle.gc`・`bundle.forget` は GUI と CLI に必須で、人間が管理する共有状態を変える RPC（録画の開始・停止、設定更新、退避・復元・GC・forget、保存ジョブの操作）は MCP の実装に現れない | 同上 |
 | RS-6 | 欠落した実体は型付きの `DaemonError::NotFound` で分類し、メッセージ文字列では判別しない（`arbd` を含む本番コードで `DaemonError::NotFound(` の直接構築を禁止） | 同上 |
-| RS-7 | **S2C ラッパ純粋性（X1）**。§2.5 の本番ラッパ 15 ファイルで、対応する検証済み関数の実呼び出しと手書き算術の逆流を検査する。`time.rs`、`gesture.rs`、`coverage.rs`、`contact_sheet.rs` は登録した各入口ごとの委譲も検査する。`coverage.rs` では窓の開始・区間の端点・許容間隔との比較、区間終端からの減算、逆順の走査、区間和の累積を、`contact_sheet.rs` では credit・空き枠の計算と選択ビットへの書き込みを、演算子・整数メソッド・被演算子の順序・括弧・改行によらず検出する。自己試験は呼び出しの個別除去、これらの別表記による再実装、実ラッパの正当な記述（`snapshot` の交差判定、`prune_before`、選択ビットの読み出し）とテスト・コメント・文字列の誤検出を確認する。変数名を変えた再実装は名前で判別できないため、K14・K19 の本番入口の照合で検出する。キー・引数・結果の対応は Kani と保存・描画の境界試験で検査する | 同上 |
+| RS-7 | **S2C ラッパ純粋性（X1）**。§2.5 の本番ラッパ 16 ファイルで、対応する検証済み関数の実呼び出しと手書き算術の逆流を検査する。`time.rs`、`gesture.rs`、`coverage.rs`、`contact_sheet.rs` は登録した各入口ごとの委譲も検査する。`coverage.rs` では窓の開始・区間の端点・許容間隔との比較、区間終端からの減算、逆順の走査、区間和の累積を、`contact_sheet.rs` では credit・空き枠の計算と選択ビットへの書き込みを、演算子・整数メソッド・被演算子の順序・括弧・改行によらず検出する。自己試験は呼び出しの個別除去、これらの別表記による再実装、実ラッパの正当な記述（`snapshot` の交差判定、`prune_before`、選択ビットの読み出し）とテスト・コメント・文字列の誤検出を確認する。変数名を変えた再実装は名前で判別できないため、K14・K19 の本番入口の照合で検出する。キー・引数・結果の対応は Kani と保存・描画の境界試験で検査する | 同上 |
 
 ### 2.5 Verus カーネル（層 A の主保証、PDD Kit）
 
@@ -217,7 +219,7 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | 検証 | `python3 core/scripts/pdd-check.py --verify`（`verus --edition=2024 --crate-type=lib --no-cheating --output-json`）。`--no-cheating` が止めない抜け道は同じスクリプトの静的ゲートが禁じる |
 | 非空虚 | `python3 core/scripts/pdd-check.py --verify --mutations`。`docs/pdd/mutants/*.json` の全ミュータントが検証エラーで落ちること。各ミュータントは `witness` に書いた関数、なければそのファイルのモジュールで判定する。witness のないミュータントの生存は crate 全体の `--no-cheating` 実行だけが決める |
 | 頻度 | `core/scripts/verify.sh` が自己試験と静的ゲートを毎回、`.github/workflows/pdd-verus.yml` が検証・ミューテーション・レシートを実行 |
-| 現況 | 12 モジュール、495 verified / 0 errors / 反則 0。ミュータント 445 / 445 撃墜（§1.7） |
+| 現況 | 13 モジュール、544 verified / 0 errors / 反則 0。ミュータント 470 / 470 撃墜（§1.7） |
 
 | カーネル | 証明する性質（意図書） | ミュータント | 本番の委譲先（RS-7 の監視対象） | 置き換えた Kani |
 |---|---|---|---|---|
@@ -225,11 +227,12 @@ Kani の有界証明では届かない純粋カーネルを、`core/crates/arb-v
 | `ring` | 退避・台帳・pin 予算を任意長・`u64`/`u128` 全域で証明（[INTENT-001](../pdd/INTENT-001-ring-budget-and-eviction.md)） | 21 | `arb-storage/src/ring.rs`、`arb-core/src/state.rs`、`arbd/src/capture.rs` | K4 の拡張集合 8 本を退役 |
 | `video_commit` | 映像先頭の復号性と確定前検査の整合 | 3（`ring.json` 内） | `arb-core/src/video_commit.rs` | なし（K15 は必須集合に残す） |
 | `select` | 時刻 3 値選別・保存窓・保存とトリムの分割・実時間の閉区間導出を任意長で証明（[INTENT-002](../pdd/INTENT-002-time-selection-and-window-identity.md)） | 50 | `arb-core/src/selection.rs`、`save_window.rs`、`arbd/src/trim_range.rs` | K2 の拡張集合 5 本を退役 |
-| `timeline` | 正規化・床検索・トリム交差・量子化・焼き込み境界列を任意長・`u64`/`i64` 全域で証明（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)） | 99 | `arb-media/src/timeline.rs` | なし（K10・K13・K25 は異種交差として必須集合に残す） |
+| `shm` | 画素バッファと 3 スロットの配置を全域で証明（[INTENT-011](../pdd/INTENT-011-shm-layout.md)）。mmap と seqlock は TCB-05 | 11 | `arb-os/src/shm.rs` | K8 の 5 本を継続 |
+| `timeline` | 正規化・床検索・トリム交差・量子化・焼き込み境界列を任意長・`u64`/`i64` 全域で証明（[INTENT-003](../pdd/INTENT-003-media-trim-and-quantize.md)） | 109 | `arb-media/src/timeline.rs`・`mp4.rs` の保存 mux | なし（K10・K13・K25 は異種交差として必須集合に残す） |
 | `axis` | 校正の有効範囲、端点、全 i32 軸の単調性・最近接丸め・ドライバー特例（[INTENT-004](../pdd/INTENT-004-touch-axis-projection.md)） | 14 | `arbd/src/touch_calibration.rs` | K6-Axis の拡張 2 本。固定軸の必須 10 本を保持 |
 | `tile` | 全 u32 寸法の範囲・向き・最近接比率・短辺の単調性（[INTENT-005](../pdd/INTENT-005-tile-fit.md)） | 14 | `arb-media/src/jpeg.rs` | K23 の拡張 1 本。必須の境界検査を保持 |
 | `ticks` | 正の全 timescale の飽和変換・単調性・ゼロ方向への丸めと、500 MHz 以下での非飽和往復（[INTENT-006](../pdd/INTENT-006-tick-conversion.md)） | 19 | `arb-media/src/mp4.rs` | K9 の tick 拡張 5 本。必須の timescale 1 を保持 |
-| `clock` | boot epoch の形の保存（取り込み・履歴の切り詰め）、monotonic の写像（対の内側と外側、順序の上界 F1）、logcat 壁時刻の写像（因果の上限、囲む対による推定、区間候補の絞り込み）を任意長・`i64`/`u64` 全域で証明（[INTENT-007](../pdd/INTENT-007-clock-mapping.md)） | 145 | `arb-core/src/time.rs`（K3 の 4 入口の個別委譲、オフセット算術・二分探索を検査。公開オフセットアクセサと K22 は別責務） | K3 の拡張集合 5 本を退役（K3 の 15 本は異種交差として必須集合に残す） |
+| `clock` | boot epoch の形の保存（取り込み・履歴の切り詰め）、monotonic の写像（対の内側と外側、順序の上界 F1）、logcat 壁時刻の写像（因果の上限、囲む対による推定、区間候補の絞り込み）を任意長・`i64`/`u64` 全域で証明（[INTENT-007](../pdd/INTENT-007-clock-mapping.md)） | 149 | `arb-core/src/time.rs`（K3 の 4 入口と K22 の `best_sync_probe_offset` の個別委譲、オフセット算術・二分探索を検査） | K3 の拡張集合 5 本を退役（K3 の 15 本は異種交差として必須集合に残す） |
 | `stride` | タッチ軌跡の間引きで残す添字（長さ・狭義単調増加・両端の保持・厳密な式）を全 `usize` で証明（[INTENT-008](../pdd/INTENT-008-touch-decimation.md)） | 15 | `arb-core/src/gesture.rs`（`decimate` の委譲と、括弧・整数メソッドを含む歩幅の式を検査） | なし（K7 の 17 本は異種交差として必須集合に残す） |
 | `coverage` | 区間和の上限・過剰計上の排除、開始順での完全性、追記時の単調性、引き継ぎ、台帳遷移と履歴順序（[INTENT-009](../pdd/INTENT-009-stream-coverage.md)） | 35 | `arb-core/src/coverage.rs` | K14 の 5 本で本番入口を照合 |
 | `contact` | 任意の範囲長・予算で採用枚数、端点、指定順のアンカー、残枠の等間隔配分と演算範囲を保証（[INTENT-010](../pdd/INTENT-010-contact-sheet-selection.md)） | 26 | `arb-media/src/contact_sheet.rs` | K19 の 2 本で公開 API とコールバックを照合 |
@@ -300,8 +303,8 @@ K10 追加時の macOS 実測は `arb-media` 15/15 成功、正規化 0.42 秒�
 | K7 | `gesture.rs` `decimate`: `/ (cap - 1)` → `/ cap` | `k7_decimate_keeps_endpoints_and_cap_len5_cap3` | `last sample kept` |
 | K9 | `mp4.rs` `parse_stsz`: 明示サイズの読み取り位置 `12 + i * 4` → `8 + i * 4` | `k9_parse_stsz_explicit_sizes_fit_box` | `sizes[i] == u32::from_be_bytes(...)` |
 | K10 | 表示フレームの二分探索で `PTS <= t` を `PTS < t` に変更 | `k10_frame_and_trim` | PTS が 65536 ns の境界で前フレームを返し、区間被覆の表明が失敗（具体的反例を取得） |
-| K11 | `audio_policy.rs` `api_is_below_audio_floor`: `level < MIN` → `level <= MIN` | `k11_g8_1_api_33_plus_is_never_api_below_min` | `API >= 33 is never api_below_min` |
-| K11 | `audio_policy.rs` `api_is_below_audio_floor`: `level > 0 &&` を削除 | `k11_g8_2_unknown_api_is_never_api_below_min` | `unknown API is never api_below_min` |
+| K11 | `config.rs` `AudioCaptureMode::unsupported_on`（`audio_policy.rs` `evaluate` → `plan_launch` 経由）: `api < self.min_api()` → `api <= self.min_api()` | `k11_g8_1_api_33_plus_is_never_api_below_min` | `API >= 33 is never api_below_min` |
+| K11 | `config.rs` `AudioCaptureMode::unsupported_on`（`audio_policy.rs` `evaluate` → `plan_launch` 経由）: `api > 0 &&` を削除 | `k11_g8_2_unknown_api_is_never_api_below_min` | `unknown API is never api_below_min` |
 | K11 | `audio_policy.rs` `plan_launch`: `if input.runtime_disabled` → `if input.runtime_disabled \|\| input.api.is_none()` | `k11_g8_2_unknown_api_is_never_api_below_min` | `unknown API asks for audio` |
 | K11 | `audio_policy.rs` `plan_launch`: スティッキー判定を API 下限判定より前へ移動 | `k11_g8_4_api_28_to_32_degrades_to_video_and_logs` | `API 28..=32 is proactively off` |
 | K11 | `audio_policy.rs` `evaluate`: `Disabled` の `video_expected` を `!logs_only` → `true` | `k11_g8_9_disabled_modes_ignore_every_outcome` | `video only without logs_only` |

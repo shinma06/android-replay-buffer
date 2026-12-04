@@ -597,6 +597,62 @@ fn serial_mismatch_tracks_the_connected_device() {
 }
 
 #[test]
+fn original_save_keeps_close_packet_pts_in_sync_with_frame_records() {
+    use arb_media::mp4::Mp4VideoTrack;
+    use arb_storage::bundle_io::BundleReader;
+    let tmp = TempDir::new().expect("temporary capture directory");
+    let server = DaemonServer::start(DaemonConfig::new(isolated_paths(&tmp))).expect("start arbd");
+    let boot = "boot-vfr";
+    let base = 10 * SEC_NS;
+    let mut events = hello_and_heartbeat_events(boot, base, base);
+    let mut video = small_encoded_h264_events(boot, base, base);
+    let elapsed = [0, 1_000, 33_334_000, 66_700_000, 100_050_000, 133_400_000];
+    for (event, &t) in video.iter_mut().skip(1).zip(&elapsed) {
+        if let CaptureEvent::VideoFrame {
+            packet, pc_cont_ns, ..
+        } = event
+        {
+            *pc_cont_ns = base + t;
+            packet.pts_us = u64::try_from((base + t) / 1_000).expect("positive PTS");
+        }
+    }
+    events.extend(video);
+    events.push(heartbeat_event(boot, base + SEC_NS, base + SEC_NS));
+    server
+        .ingest_device_source(&mut VecEventSource::new("vfr", events))
+        .expect("ingest frames");
+    let mut client = RpcClient::connect(server.endpoint());
+    let saved = client.call(
+        "save.trigger",
+        &json!({"duration_sec":30,"drain_timeout_ms":50}),
+    );
+    assert_eq!(saved["job"]["state"], "completed", "{saved}");
+    let path = Path::new(saved["bundle_path"].as_str().expect("saved bundle path"));
+    let reader = V2BundleReader::open(path).expect("open original");
+    reader.verify_integrity().expect("valid original digests");
+    let rows = reader.frames().expect("saved frame table");
+    let track = Mp4VideoTrack::open(path.join("video.mp4")).expect("read original packets");
+    assert_eq!(track.frames().len(), elapsed.len(), "all packets committed");
+    assert_eq!(rows.len(), elapsed.len(), "one record per packet");
+    for ((packet, record), &t) in track.frames().iter().zip(&rows).zip(&elapsed) {
+        assert_eq!(
+            record.pts_device_mono_ns - base,
+            t,
+            "original capture timestamp"
+        );
+        let error = i128::from(packet.pts_ticks) * 1_000_000_000
+            - i128::from(t) * i128::from(track.timescale());
+        assert!(
+            error.abs() <= 500_000_000,
+            "packet {}, source {t}, got {} ns",
+            packet.frame_index,
+            packet.pts_ns
+        );
+    }
+    server.shutdown();
+}
+
+#[test]
 fn t1_save_logs_and_logs_only_trigger_keep_video_running_and_honor_worm_leases() {
     let tmp = TempDir::new().expect("tempdir");
     let paths = isolated_paths(&tmp);

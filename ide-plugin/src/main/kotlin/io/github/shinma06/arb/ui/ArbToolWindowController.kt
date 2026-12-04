@@ -713,7 +713,7 @@ class ArbToolWindowController(
     fun retryFailedJob(jobId: String) {
         runRecoveryAction(jobId, "保存の再試行") {
             val res = daemonService.withClient { it.saveRetry(jobId) }
-            "再試行結果: ${res.job.state.wire}" to res.job
+            recoveryOutcomeMessage("再試行", res.savedBundleId, res.job) to res.job
         }
     }
 
@@ -729,7 +729,7 @@ class ArbToolWindowController(
     fun retargetFailedJob(jobId: String, newDestDir: String) {
         runRecoveryAction(jobId, "保存先の変更") {
             val res = daemonService.withClient { it.saveRetarget(jobId, newDestDir) }
-            "保存先変更後の結果: ${res.job.state.wire}" to res.job
+            recoveryOutcomeMessage("保存先の変更", res.savedBundleId, res.job) to res.job
         }
     }
 
@@ -739,6 +739,18 @@ class ArbToolWindowController(
             "保存ジョブを破棄し、ピン留めチャンクを解放しました。" to job
         }
     }
+
+    /**
+     * What a retry or retarget did, by the save rule every surface shares: a save succeeded only
+     * when the response carries a `savedBundleId`; a job state alone never
+     * reads as success (KON-7).
+     */
+    private fun recoveryOutcomeMessage(operation: String, savedBundleId: String?, job: SaveJobView): String =
+        if (savedBundleId != null) {
+            "${operation}で保存しました: $savedBundleId"
+        } else {
+            "${operation}後も保存は完了していません: ${job.state.wire}（${job.lastError ?: "詳細を確認してください"}）"
+        }
 
     /**
      * Failed-save recovery (retry / retarget / discard). The busy marker is taken atomically on the
