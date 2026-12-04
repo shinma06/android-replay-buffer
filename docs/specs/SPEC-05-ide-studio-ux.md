@@ -30,7 +30,7 @@ Tool Window は録画状態・接続端末・保存アクションと、保存�
 | 有効、接続して取得中 | ON・REC。ログ単体モードではその旨を併記。停止で常駐アームも解除 |
 | デーモン切断・容量停止 | 原因を優先表示する。録画意図を現在の録画成功と取り違えない |
 
-端末の可否と音声の「非対応」は共有表で決まる。録画中は今回の接続で実際に使う方式を表示し、設定と異なる場合は区別する。保存失敗時にはジョブの再試行・保存先変更を可能にする。[コントローラー](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ui/ArbToolWindowController.kt)・[端末と音声](SPEC-07-device-capture-audio-input.md)
+端末の可否と音声の「非対応」は共有表で決まる。録画中は今回の接続で実際に使う方式を表示し、設定と異なる場合は区別する。保存失敗時にはジョブの再試行・保存先変更を可能にする。保存のピン留めが録画の保持時間を埋めたとき（`ring_pin_pressure`、[SPEC-02](SPEC-02-time-selection-bundle.md) のリング規則 6）は、保護中と未保護のチャンクの合計秒数を示す警告バナーを出し、失敗ジョブの再試行・破棄か保存中ジョブの完了待ちを案内する。[コントローラー](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ui/ArbToolWindowController.kt)・[端末と音声](SPEC-07-device-capture-audio-input.md)
 
 **アラートバナー。** `ArbSoftBanner` の左アクセント線は折返し・展開後も本文高さに追従する。音声の理由が短ければそのまま表示し、長文・scrcpy stderr は要約を表示する。「詳細を表示」で受信した原文を展開し、「詳細をコピー」で原文を取得する。同じバナー内容をポーリングで受信しても展開を維持する。原因そのものが変わった場合は新しいバナーとして扱える。[共通バナー](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ui/ArbJewelTheme.kt)・[音声詳細の表示](../../ide-plugin/src/main/kotlin/io/github/shinma06/arb/ui/ArbToolWindowContent.kt)
 

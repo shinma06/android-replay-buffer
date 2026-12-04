@@ -1212,6 +1212,7 @@ mod tests {
             discontinuities: 0,
             static_hold_events: 0,
             storage_pressure_stopped: false,
+            ring_pin_pressure_secs: None,
             jobs,
             bundles,
             capture_enabled: None,

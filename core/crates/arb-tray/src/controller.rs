@@ -176,6 +176,10 @@ pub struct TrayViewState {
     pub static_hold_events: usize,
     /// `true` when capture stopped due to host storage pressure.
     pub storage_pressure_stopped: bool,
+    /// Pinned seconds while save pins fill the ring time window (`system.status`
+    /// `ring_pin_pressure`); `None` without pressure or from an older `arbd`.
+    #[serde(default)]
+    pub ring_pin_pressure_secs: Option<u64>,
     /// All tracked save jobs (non-terminal and terminal), most recent first.
     pub jobs: Vec<SaveJobSummary>,
     /// Catalog bundle entries returned by `bundle.list`.
@@ -232,6 +236,7 @@ impl TrayViewState {
             discontinuities: 0,
             static_hold_events: 0,
             storage_pressure_stopped: false,
+            ring_pin_pressure_secs: None,
             jobs: Vec::new(),
             bundles: Vec::new(),
             capture_enabled: None,
@@ -343,11 +348,28 @@ impl TrayViewState {
         if self.static_hold_events > 0 {
             let _ = write!(line, " · 静止 {} 回", self.static_hold_events);
         }
+        if let Some(secs) = self.ring_pin_pressure_secs {
+            let _ = write!(
+                line,
+                " · 保存のピン留めが保持時間を占有（{secs}s） · 保存の完了待ち、失敗時は再試行または破棄"
+            );
+        }
         for error in &self.section_errors {
             let _ = write!(line, " · {error}");
         }
         line
     }
+}
+
+/// Pinned seconds while `system.status` reports `ring_pin_pressure`; `None` otherwise or when an
+/// older `arbd` omits the field.
+fn ring_pin_pressure_secs(status: &Value) -> Option<u64> {
+    (status.get("ring_pin_pressure") == Some(&Value::Bool(true))).then(|| {
+        status
+            .get("ring_pinned_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    })
 }
 
 /// Derives [`TrayBadge`] from a successfully fetched [`TrayViewState`] (daemon known online).
@@ -992,6 +1014,7 @@ fn build_view_state(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let ring_pin_pressure_secs = ring_pin_pressure_secs(status);
     let (jobs, section_errors) = parse_jobs(jobs_response);
 
     let bundles: Vec<RecentBundleSummary> = bundles_response
@@ -1026,6 +1049,7 @@ fn build_view_state(
         discontinuities,
         static_hold_events,
         storage_pressure_stopped,
+        ring_pin_pressure_secs,
         jobs,
         bundles,
         capture_enabled,
@@ -1243,6 +1267,7 @@ mod tests {
             discontinuities: 0,
             static_hold_events: 0,
             storage_pressure_stopped: false,
+            ring_pin_pressure_secs: None,
             jobs: Vec::new(),
             bundles: Vec::new(),
             capture_enabled: None,
@@ -1821,6 +1846,47 @@ mod tests {
                     path.display()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn status_line_reports_ring_pin_pressure_only_while_pins_fill_the_window() {
+        let config = json!({ "config": { "save_window_secs": 300, "video_max_fps": 30 } });
+        let view = |status: Value| {
+            super::build_view_state(
+                &status,
+                &config,
+                &json!({ "devices": [] }),
+                &json!({ "jobs": [] }),
+                &json!({ "bundles": [] }),
+            )
+        };
+        let capture = json!({ "active": true, "connected": true, "serial": "emu-1" });
+        let hot = view(json!({ "buffered_secs": 1, "capture": capture,
+            "ring_pinned_secs": 12, "ring_unpinned_secs": 1, "ring_pin_pressure": true }));
+        assert_eq!(hot.ring_pin_pressure_secs, Some(12));
+        assert!(
+            hot.status_line()
+                .contains("保存のピン留めが保持時間を占有（12s）"),
+            "{}",
+            hot.status_line()
+        );
+        assert!(
+            hot.status_line()
+                .contains("保存の完了待ち、失敗時は再試行または破棄")
+        );
+        for calm in [
+            json!({ "buffered_secs": 1, "capture": capture,
+                "ring_pinned_secs": 4, "ring_pin_pressure": false }),
+            json!({ "buffered_secs": 1, "capture": capture }),
+        ] {
+            let state = view(calm);
+            assert_eq!(state.ring_pin_pressure_secs, None);
+            assert!(
+                !state.status_line().contains("ピン留め"),
+                "{}",
+                state.status_line()
+            );
         }
     }
 

@@ -581,6 +581,7 @@ internal fun CaptureAlertBanner(
         CaptureBannerKind.CONNECTION_LOST,
         CaptureBannerKind.STREAM_GAP,
         CaptureBannerKind.CONFIG_WARNING,
+        CaptureBannerKind.RING_PIN_PRESSURE,
         -> ArbJewelPalette.warningAmberSoft() to ArbJewelPalette.warningAmber()
         CaptureBannerKind.STATIC_HOLD -> ArbJewelPalette.infoCyanSoft() to ArbJewelPalette.infoCyan()
     }

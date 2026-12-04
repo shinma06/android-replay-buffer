@@ -341,6 +341,16 @@ pub struct SystemStatusResponse {
     /// Honest real elapsed duration currently retained in the Zone-1 ring buffer in seconds.
     #[serde(default)]
     pub buffered_secs: u64,
+    /// Whole seconds of ring media held by save pins (active or failed save jobs).
+    #[serde(default)]
+    pub ring_pinned_secs: u64,
+    /// Whole seconds of ring media not held by any pin.
+    #[serde(default)]
+    pub ring_unpinned_secs: u64,
+    /// Pins fill the ring time budget, so each newly closed unpinned chunk is evicted at the
+    /// next write and recent history cannot accumulate (INTENT-001 eviction is unchanged).
+    #[serde(default)]
+    pub ring_pin_pressure: bool,
     /// Number of currently open SHM viewports.
     pub active_viewports: usize,
     /// Number of non-terminal save jobs in the catalog.

@@ -1333,6 +1333,12 @@ impl CapturePipeline {
         &self.ring
     }
 
+    /// Test-only mutable access to the Zone-1 ring for daemon-level scenarios.
+    #[cfg(test)]
+    pub(crate) const fn ring_store_mut(&mut self) -> &mut RingStore<SharedDiskSpaceProvider> {
+        &mut self.ring
+    }
+
     /// Returns the most recent discontinuities recorded in the live capture session
     /// (bounded to the last 256 events).
     #[must_use]
@@ -7185,6 +7191,12 @@ mod tests {
         pipeline
             .ingest_event(video_event(10_000_000_000, vec![0, 0, 0, 1, 0x65]))
             .expect("ingest start");
+        assert_eq!(
+            pipeline.ring.stats().unwrap().chunk_count,
+            0,
+            "active batch is still open"
+        );
+        assert_eq!(pipeline.ring.stats().unwrap().unpinned_duration_ns(), 0);
         pipeline.flush_pending_chunk().expect("flush start");
         pipeline
             .ingest_event(video_event(22_000_000_000, vec![0, 0, 0, 1, 0x41]))

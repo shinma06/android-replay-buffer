@@ -679,27 +679,16 @@ impl DaemonState {
     }
 
     fn handle_system_status(&self) -> Result<Value, DaemonError> {
-        let (
-            cfg,
-            capture_view,
-            ring_chunks,
-            ring_bytes,
-            ring_pinned,
-            buffered_secs,
-            post_roll_until_utc,
-            clock,
-        ) = {
+        let (cfg, capture_view, ring, duration_cap, buffered_secs, post_roll_until_utc, clock) = {
             // Keep the configured preference stable until the capture snapshot is taken.
             let _guard = self.lock(&self.config_update_lock, "config update")?;
             let config = self.lock(&self.user_config, "user config")?.clone();
             let cap = self.lock_capture()?;
-            let (chunks, bytes, pinned) = cap.ring_stats()?;
             (
                 config,
                 cap.status_view(),
-                chunks,
-                bytes,
-                pinned,
+                cap.ring_store().stats()?,
+                cap.ring_store().policy().max_ring_duration_ns,
                 cap.buffered_secs(),
                 cap.post_roll_until_utc(),
                 cap.device_clock_offset(),
@@ -728,10 +717,13 @@ impl DaemonState {
             pid: std::process::id(),
             uptime_ms,
             capture: capture_view,
-            ring_chunk_count: ring_chunks,
-            ring_total_bytes: ring_bytes,
-            ring_pinned_chunk_count: ring_pinned,
+            ring_chunk_count: ring.chunk_count,
+            ring_total_bytes: ring.total_bytes,
+            ring_pinned_chunk_count: ring.journaled_pin_count,
             buffered_secs,
+            ring_pinned_secs: ring.pinned_secs,
+            ring_unpinned_secs: ring.unpinned_secs,
+            ring_pin_pressure: ring.pin_duration_pressure(duration_cap),
             active_viewports,
             active_save_jobs: jobs.active,
             failed_save_jobs: jobs.failed,
@@ -3580,6 +3572,134 @@ mod supervisor_hardening_tests {
         assert_eq!(handover(), true);
         assert!(state.dispatch("save.trigger", json!({})).is_err());
         server.shutdown();
+    }
+
+    /// Hunter 1 through `system.status`: D = 10 s, two 6 s pinned chunks, then 1 s writes.
+    #[test]
+    fn system_status_reports_ring_pin_pressure_until_pins_release() {
+        use arb_storage::ring::RingChunkKind;
+        const SEC: u64 = 1_000_000_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let free = Arc::new(AtomicU64::new(100 * 1024 * 1024 * 1024));
+        let server = DaemonServer::start(
+            DaemonConfig::new(test_paths(&tmp))
+                .with_ring_policy(RingBudgetPolicy {
+                    max_ring_bytes: 1024 * 1024,
+                    max_ring_duration_ns: 10 * SEC,
+                    min_free_disk_bytes: 1024,
+                })
+                .with_disk_provider(SharedDiskSpaceProvider::new(Arc::new(ConfigurableDisk(
+                    Arc::clone(&free),
+                )))),
+        )
+        .unwrap();
+        let status = || server.state.dispatch("system.status", json!({})).unwrap();
+        let fresh = status();
+        assert_eq!(
+            fresh["ring_pin_pressure"], false,
+            "empty ring has no pressure"
+        );
+        assert_eq!(fresh["ring_pinned_secs"], 0);
+        assert_eq!(fresh["ring_unpinned_secs"], 0);
+
+        let write = |id: &str, at_secs: u64, secs: u64| {
+            let mut cap = server.state.lock_capture().unwrap();
+            let at = i64::try_from(at_secs * SEC).unwrap();
+            cap.ring_store_mut()
+                .write_closed_chunk(id, RingChunkKind::Video, at, secs * SEC, &[1u8; 8])
+                .unwrap();
+        };
+        write("p1", 0, 6);
+        write("p2", 6, 6);
+        server
+            .state
+            .lock_capture()
+            .unwrap()
+            .ring_store()
+            .pin_chunks(
+                "job-failed",
+                tmp.path().join("dest"),
+                vec!["p1".to_owned(), "p2".to_owned()],
+                "2026-12-04T00:00:00Z",
+            )
+            .unwrap();
+        for step in 0..3 {
+            write(&format!("u{step}"), 12 + step, 1);
+            let st = status();
+            assert_eq!(st["ring_pin_pressure"], true, "12 s pinned > D = 10 s");
+            assert_eq!(st["ring_pinned_secs"], 12);
+            assert_eq!(
+                st["ring_unpinned_secs"], 1,
+                "only the newest 1 s chunk survives"
+            );
+            assert_eq!(st["ring_pinned_chunk_count"], 2);
+        }
+
+        assert!(
+            server
+                .state
+                .lock_capture()
+                .unwrap()
+                .ring_store()
+                .unpin_job("job-failed")
+                .unwrap()
+        );
+        let released = status();
+        assert_eq!(
+            released["ring_pin_pressure"], false,
+            "pressure clears with the pins"
+        );
+        assert_eq!(released["ring_pinned_secs"], 0);
+        assert_eq!(released["ring_unpinned_secs"], 13);
+        server.shutdown();
+    }
+
+    #[test]
+    fn status_compares_exact_pin_time_and_reports_whole_seconds_separately() {
+        use arb_storage::ring::RingChunkKind;
+        const SEC: u64 = 1_000_000_000;
+        for (duration, cap, pressure) in [
+            (0, 0, false),
+            (SEC, 0, false),
+            (SEC - 1, SEC, false),
+            (SEC, SEC, true),
+            (SEC + 1, SEC, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let server = DaemonServer::start(DaemonConfig::new(test_paths(&tmp)).with_ring_policy(
+                RingBudgetPolicy {
+                    max_ring_duration_ns: cap,
+                    min_free_disk_bytes: 0,
+                    ..RingBudgetPolicy::default()
+                },
+            ))
+            .unwrap();
+            {
+                let mut capture = server.state.lock_capture().unwrap();
+                let ring = capture.ring_store_mut();
+                ring.write_closed_chunk("p", RingChunkKind::Video, 0, duration, &[1])
+                    .unwrap();
+                ring.pin_chunks("job", tmp.path(), vec!["p".into()], "now")
+                    .unwrap();
+                for id in ["zero1", "zero2"] {
+                    ring.write_closed_chunk(id, RingChunkKind::Video, 0, 0, &[1])
+                        .unwrap();
+                }
+                ring.write_closed_chunk("u", RingChunkKind::Video, 2_000_000_000, SEC - 1, &[2])
+                    .unwrap();
+                if duration == cap {
+                    assert!(
+                        ring.descriptor("zero1").is_some() && ring.descriptor("zero2").is_some()
+                    );
+                }
+            }
+            let status = server.state.dispatch("system.status", json!({})).unwrap();
+            assert_eq!(status["ring_pin_pressure"], pressure);
+            assert_eq!(status["ring_pinned_secs"], duration / SEC);
+            assert_eq!(status["ring_unpinned_secs"], 0);
+            assert_eq!(status["buffered_secs"], if cap == 0 { 2 } else { 1 });
+            server.shutdown();
+        }
     }
 
     #[test]

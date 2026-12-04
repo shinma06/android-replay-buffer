@@ -1,3 +1,10 @@
+/**
+ * Kotlin mirrors of the `arbd` JSON-RPC wire DTOs (SPEC-03).
+ *
+ * Wire-mirrored request/response fields are intentionally kept in step with the `arbd`
+ * SPEC-03 contracts even when the IDE UI does not surface them yet. Gson uses these
+ * declared properties when reading or writing the corresponding messages.
+ */
 package io.github.shinma06.arb.model
 
 import com.google.gson.JsonObject
@@ -6,12 +13,6 @@ const val IPC_PROTOCOL_VERSION: Int = 1
 const val JSONRPC_VERSION: String = "2.0"
 
 // ---------------- JSON-RPC 2.0 Envelope ----------------
-
-data class RpcErrorObject(
-    val code: Int,
-    val message: String,
-    val data: Any? = null,
-)
 
 data class RpcErrorDetails(
     val errorCode: String? = null,
@@ -203,6 +204,15 @@ data class SystemStatusResponse(
     val serialMismatch: Boolean = false,
     val failedSaveJobs: Long = 0,
     val oldestFailedJobId: String? = null,
+    /** Whole seconds of ring media held by save pins. Older `arbd` builds omit it (`0`). */
+    val ringPinnedSecs: Long = 0,
+    /** Whole seconds of ring media not held by any pin. Older `arbd` builds omit it (`0`). */
+    val ringUnpinnedSecs: Long = 0,
+    /**
+     * Save pins fill the ring time window, so newly recorded unpinned history is evicted at the
+     * next write. Older `arbd` builds omit it, which reads as `false`.
+     */
+    val ringPinPressure: Boolean = false,
 )
 
 data class ShutdownResponse(
@@ -245,7 +255,6 @@ data class ArbConfig(
     val crashAutosavePostRollMs: Long = DEFAULT_CRASH_AUTOSAVE_POST_ROLL_MS,
 ) {
     companion object {
-        const val CONFIG_SCHEMA_VERSION: Int = 1
         const val DEFAULT_SAVE_WINDOW_SECS: Int = 300
         const val MIN_SAVE_WINDOW_SECS: Int = 5
         const val MAX_SAVE_WINDOW_SECS: Int = 600
@@ -395,9 +404,6 @@ enum class SaveJobState(val wire: String) {
     COMPLETED("completed"),
     DISCARDED("discarded");
 
-    val isTerminal: Boolean
-        get() = this == COMPLETED || this == DISCARDED
-
     companion object {
         fun fromWire(value: String): SaveJobState =
             entries.firstOrNull { it.wire == value }
@@ -476,9 +482,6 @@ data class ScreenshotResult(
     val capturedAtUnixMs: Long,
     val serial: String,
 )
-
-typealias SaveScreenshotResponse = ScreenshotResult
-typealias SaveLogsResult = SaveOutcomeResponse
 
 data class SaveJobView(
     val jobId: String,
