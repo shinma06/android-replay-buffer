@@ -280,8 +280,18 @@ object LogTimelineSearch {
     fun findMatchRanges(text: String, compiledQuery: CompiledLogQuery): List<IntRange> =
         compiledQuery.matchRanges(text)
 
+    /**
+     * Whether [row] matches [compiled]. Never throws: a regex that overflows the stack or exceeds the
+     * read budget is treated as "no match" (the same safe outcome [matchRanges] has).
+     */
     fun rowMatches(row: SyncedEventRow, compiled: CompiledLogQuery): Boolean =
-        rowMatches(row, compiled) { }
+        try {
+            rowMatches(row, compiled) { }
+        } catch (_: RegexTooComplexException) {
+            false
+        } catch (_: StackOverflowError) {
+            false
+        }
 
     private fun rowMatches(row: SyncedEventRow, compiled: CompiledLogQuery, checkCancel: () -> Unit): Boolean =
         compiled.matches(row.title, checkCancel) ||

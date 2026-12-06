@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -56,6 +57,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import io.github.shinma06.arb.ipc.HostOs
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -122,16 +131,71 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal fun ArbStudioController.handleStudioKey(key: Key, textFieldHasFocus: Boolean): Boolean {
-    if (textFieldHasFocus) return false
+private const val SEARCH_DEBOUNCE_MS = 120L
+
+/**
+ * Studio-wide keyboard handling (called from the root's preview key handler, so it sees every key
+ * before any child). Returns `true` when the key was consumed.
+ *
+ * @param primary the platform's primary shortcut modifier is down (`Cmd` on macOS, `Ctrl` elsewhere)
+ */
+internal fun ArbStudioController.handleStudioKey(
+    key: Key,
+    textFieldHasFocus: Boolean,
+    primary: Boolean = false,
+    shift: Boolean = false,
+): Boolean {
+    // The source candidate list is modal: it owns the arrow keys, Enter and Escape until it closes.
+    if (sourceChoices != null) {
+        when (key) {
+            Key.DirectionUp -> moveSourceChoice(-1)
+            Key.DirectionDown -> moveSourceChoice(1)
+            Key.Enter, Key.NumPadEnter -> chooseSourceCandidate()
+            Key.Escape -> dismissSourceChoices()
+            else -> return textFieldHasFocus.not()
+        }
+        return true
+    }
+    if (key == Key.Escape && appPopoverOpen) {
+        appPopoverOpen = false
+        return true
+    }
+    if (primary && key == Key.F && activeTab == StudioRightTab.EVENTS_AND_LOGS) {
+        requestSearchFocus()
+        return true
+    }
+    if (textFieldHasFocus) {
+        return when (key) {
+            // Leaving the search field keeps its text; the next Escape (from the timeline) clears it.
+            Key.Escape -> {
+                requestRootFocus()
+                true
+            }
+            Key.Enter, Key.NumPadEnter -> {
+                if (shift) previousHit() else nextHit()
+                true
+            }
+            else -> false
+        }
+    }
     if (gestureActive || trimPreview != null) {
         if (key == Key.Escape) cancelGesture()
         return true
     }
+    val logsTab = activeTab == StudioRightTab.EVENTS_AND_LOGS
     when (key) {
         Key.Spacebar -> togglePlayPause()
         Key.DirectionLeft -> stepFrame(-1)
         Key.DirectionRight -> stepFrame(1)
+        Key.DirectionUp -> if (logsTab) selectRelativeRow(-1) else return false
+        Key.DirectionDown -> if (logsTab) selectRelativeRow(1) else return false
+        Key.Enter, Key.NumPadEnter, Key.F4 -> {
+            if (!logsTab || selectedRowIndex == null) return false
+            jumpToSourceOfSelectedRow()
+        }
+        Key.Escape -> {
+            if (logsTab && logQuery.text.isNotEmpty()) clearSearch() else return false
+        }
         Key.I -> markInAtPlayhead()
         Key.O -> markOutAtPlayhead()
         else -> return false
@@ -150,8 +214,6 @@ internal fun ArbStudioController.handleStudioKey(key: Key, textFieldHasFocus: Bo
 @Composable
 fun ArbStudioContent(controller: ArbStudioController) {
     val state = controller.viewerState
-    val focusRequester = remember { FocusRequester() }
-    var searchHasFocus by remember { mutableStateOf(false) }
     var splitFraction by remember { mutableFloatStateOf(0.58f) }
 
     LaunchedEffect(controller, controller.isPlaying, controller.trimPreview != null) {
@@ -161,25 +223,8 @@ fun ArbStudioContent(controller: ArbStudioController) {
             controller.sampleClock()
         }
     }
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    LaunchedEffect(controller.searchFieldState) {
-        snapshotFlow { controller.searchFieldState.text.toString() }.collect { q ->
-            controller.updateSearchQuery(q)
-        }
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ArbJewelPalette.panelBackground())
-            .focusRequester(focusRequester)
-            .onPreviewKeyEvent { event ->
-                event.type == KeyEventType.KeyDown &&
-                    !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
-                    controller.handleStudioKey(event.key, searchHasFocus)
-            }
-            .focusable(),
-    ) {
+    StudioKeyboardHost(controller, Modifier.fillMaxSize()) { focusRequester, onSearchFocusChanged ->
         // 1. Clean single-row Studio Header (~38dp)
         StudioHeaderBar(controller = controller, state = state)
 
@@ -259,20 +304,6 @@ fun ArbStudioContent(controller: ArbStudioController) {
                 )
             }
         }
-        controller.logLimitNotice?.let { notice ->
-            ArbSoftBanner(
-                background = ArbJewelPalette.warningAmberSoft(),
-                accent = ArbJewelPalette.warningAmber(),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = notice,
-                    style = ArbJewelPalette.bodyStyle(sizeSp = 11.5f, color = ArbJewelPalette.primaryText()),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
         // 2. Resizable Horizontal Main Split (Video Stage | Synchronized Event & Log Stream)
         BoxWithConstraints(
             modifier = Modifier
@@ -337,7 +368,8 @@ fun ArbStudioContent(controller: ArbStudioController) {
                 RightEventsAndLogsPane(
                     controller = controller,
                     state = state,
-                    onSearchFocusChanged = { searchHasFocus = it },
+                    onSearchFocusChanged = onSearchFocusChanged,
+                    rootFocusRequester = focusRequester,
                     modifier = Modifier
                         .weight((1f - splitFraction).coerceIn(0.22f, 0.70f))
                         .fillMaxHeight(),
@@ -353,6 +385,61 @@ fun ArbStudioContent(controller: ArbStudioController) {
 
         // 3. Full-Width Bottom Multi-Track Timeline & Trim Dock
         BottomMultiTrackDock(controller = controller, state = state)
+    }
+}
+
+/**
+ * The Studio's keyboard root: owns the root focus requester (Space / arrows / `I` / `O` work whenever
+ * it is focused), reacts to focus-return requests, debounces the log search field and routes every key
+ * through [handleStudioKey] before any child sees it.
+ */
+@Composable
+internal fun StudioKeyboardHost(
+    controller: ArbStudioController,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.(focusRequester: FocusRequester, onSearchFocusChanged: (Boolean) -> Unit) -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val primaryIsCommand = remember { HostOs.detect().usesCommandAsPrimaryModifier }
+    var searchHasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    // Anything that wants Space / arrows to work again (a selection change, a vanished row, Escape in the
+    // search field) bumps this id; focus then returns to the Studio root.
+    LaunchedEffect(controller.rootFocusRequestId) {
+        if (controller.rootFocusRequestId > 0L) runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(controller.searchFieldState) {
+        @OptIn(FlowPreview::class)
+        snapshotFlow { controller.searchFieldState.text.toString() }
+            .debounce(SEARCH_DEBOUNCE_MS)
+            .collect { q ->
+                // A newer keystroke is already in the field: its own emission follows, do not overwrite it.
+                if (controller.searchFieldState.text.toString() == q) controller.updateSearchQuery(q)
+            }
+    }
+
+    Column(
+        modifier = modifier
+            .background(ArbJewelPalette.panelBackground())
+            .focusRequester(focusRequester)
+            .onPreviewKeyEvent { event ->
+                val primary = if (primaryIsCommand) event.isMetaPressed else event.isCtrlPressed
+                val foreign = event.isAltPressed || (if (primaryIsCommand) event.isCtrlPressed else event.isMetaPressed)
+                when {
+                    foreign -> false
+                    // Space: KeyDown toggles playback, KeyUp is consumed too so no focused child ever sees
+                    // half a keystroke (which would click the last-focused button).
+                    event.key == Key.Spacebar && !searchHasFocus && !primary ->
+                        if (event.type == KeyEventType.KeyDown) controller.handleStudioKey(event.key, false) else true
+                    event.type != KeyEventType.KeyDown -> false
+                    primary -> controller.handleStudioKey(event.key, searchHasFocus, primary = true, shift = event.isShiftPressed)
+                    else -> controller.handleStudioKey(event.key, searchHasFocus, shift = event.isShiftPressed)
+                }
+            }
+            .focusable(),
+    ) {
+        content(focusRequester) { searchHasFocus = it }
     }
 }
 
@@ -793,13 +880,35 @@ private fun PlaybackTimecode(controller: ArbStudioController) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RightEventsAndLogsPane(
+internal fun RightEventsAndLogsPane(
     controller: ArbStudioController,
     state: TimelineViewerState?,
     onSearchFocusChanged: (Boolean) -> Unit,
+    rootFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.background(ArbJewelPalette.panelBackground())) {
+    var paneCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var searchBounds by remember { mutableStateOf<Rect?>(null) }
+    Column(
+        modifier = modifier
+            .background(ArbJewelPalette.panelBackground())
+            .onGloballyPositioned { paneCoordinates = it }
+            // Pressing or wheel-scrolling anywhere in the pane except the search field hands keyboard focus
+            // back to the Studio root, so Space keeps toggling playback instead of re-activating a control.
+            // Final pass: it runs after any child that grabbed focus during the same gesture.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        if (event.type == PointerEventType.Press || event.type == PointerEventType.Scroll) {
+                            val position = event.changes.firstOrNull()?.position
+                            val inSearch = position != null && searchBounds?.contains(position) == true
+                            if (!inSearch) runCatching { rootFocusRequester.requestFocus() }
+                        }
+                    }
+                }
+            },
+    ) {
         // Tab strip: 操作＆ログ / 時刻不明 (N) / 詳細
         Row(
             modifier = Modifier
@@ -845,102 +954,12 @@ private fun RightEventsAndLogsPane(
 
         when (controller.activeTab) {
             StudioRightTab.EVENTS_AND_LOGS -> {
-                // Filter pills + search TextField
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for (filter in EventStreamFilter.entries) {
-                        ArbFilterTab(
-                            label = filter.label,
-                            selected = controller.eventFilter == filter,
-                            onClick = { controller.selectEventFilter(filter) },
-                        )
-                    }
-                    TextField(
-                        state = controller.searchFieldState,
-                        placeholder = { Text("検索...", style = ArbJewelPalette.bodyStyle(11f, color = ArbJewelPalette.mutedText())) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .onFocusChanged { onSearchFocusChanged(it.hasFocus) },
-                    )
-                }
-
-                // Per-app extracted log filter (`app-logs/<package>.jsonl`); hidden for legacy
-                // bundles and bundles without foreground/crashed app extraction.
-                if (controller.isAppPackageFilterVisible) {
-                    AppPackageFilterRow(controller)
-                }
-
-                Divider(
-                    orientation = Orientation.Horizontal,
-                    modifier = Modifier.fillMaxWidth(),
-                    color = ArbJewelPalette.hairlineDivider(),
+                StudioLogPane(
+                    controller = controller,
+                    onSearchFocusChanged = onSearchFocusChanged,
+                    onSearchBoundsChanged = { local -> searchBounds = paneCoordinates?.let { pane -> pane.localBoundingBoxOf(local, clipBounds = false) } },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
-
-                val rows = controller.syncedRows
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (rows.isEmpty()) {
-                        Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "該当する操作・ログがありません",
-                                style = ArbJewelPalette.bodyStyle(11.5f, color = ArbJewelPalette.mutedText()),
-                            )
-                        }
-                    } else {
-                        val listState = rememberLazyListState()
-                        val jewelSb = JewelTheme.scrollbarStyle
-                        val rowKeys = remember(rows) { ArbStudioController.uniqueKeys(rows, ArbStudioController::syncedRowKey) }
-                        val activeIndex = controller.activeTimelineItemIndex
-                        val activeRowKey = activeIndex?.let { rowKeys.getOrNull(it) }
-                        val followPlayhead = controller.followPlayhead
-
-                        // Key on `(followPlayhead, activeIndex, activeRowKey)` rather than `rows`
-                        // so trim membership changes do not cancel and
-                        // restart `animateScrollToItem` while the active row itself hasn't changed.
-                        LaunchedEffect(followPlayhead, activeIndex, activeRowKey) {
-                            if (followPlayhead && activeIndex != null && activeIndex in rows.indices) {
-                                // Small upper-third offset keeps a bit of recent context above the
-                                // active row while still showing upcoming entries below it.
-                                val viewportHeight = listState.layoutInfo.viewportSize.height
-                                val offsetPx = -(viewportHeight / 3)
-                                listState.animateScrollToItem(activeIndex, scrollOffset = offsetPx)
-                            }
-                        }
-
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            items(rows.size, key = { rowKeys[it] }) { rowIndex ->
-                                val row = rows[rowIndex]
-                                SyncedEventItemRow(
-                                    row = row,
-                                    isAutoFollowActive = followPlayhead && rowIndex == activeIndex,
-                                    playheadTimeNs = controller.playheadTimeNs,
-                                    onSeek = { row.mediaTimeNs?.let { controller.seekTime(it) } },
-                                    onSnapIn = { row.frameIndex?.let { controller.applyInFrame(it, settled = true) } },
-                                    onSnapOut = { row.frameIndex?.let { controller.applyOutFrame(it, settled = true) } },
-                                    onSourceJump = { row.sourceJumpTarget?.let(controller::jumpToSource) },
-                                )
-                            }
-                        }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(listState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-                            style = defaultScrollbarStyle().copy(
-                                thickness = jewelSb.scrollbarVisibility.trackThickness,
-                                shape = RoundedCornerShape(jewelSb.metrics.thumbCornerSize),
-                                unhoverColor = jewelSb.colors.thumbOpaqueBackground.copy(alpha = 0.45f),
-                                hoverColor = jewelSb.colors.thumbBackgroundActive,
-                            ),
-                        )
-                    }
-                }
             }
 
             StudioRightTab.UNANCHORED -> {
@@ -982,172 +1001,6 @@ private fun RightEventsAndLogsPane(
             StudioRightTab.DETAILS -> {
                 Tier3DetailsTab(state = state)
             }
-        }
-    }
-}
-
-@Composable
-private fun AppPackageFilterRow(controller: ArbStudioController) {
-    val options = controller.appPackageFilterOptions
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 10.dp, end = 8.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = "アプリ",
-            style = ArbJewelPalette.bodyStyle(sizeSp = 11f, color = ArbJewelPalette.mutedText()),
-        )
-        val labels = options.map { it.label }
-        val selectedIdx = controller.selectedAppPackageIndex
-        key(labels, selectedIdx) {
-            ListComboBox(
-                items = labels,
-                selectedIndex = selectedIdx,
-                onSelectedItemChange = { controller.selectAppPackageByIndex(it) },
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics { contentDescription = "アプリ別ログフィルタ" },
-            )
-        }
-        if (controller.appPackageFilterLoading) {
-            Text(
-                text = "読み込み中...",
-                style = ArbJewelPalette.bodyStyle(sizeSp = 10.5f, color = ArbJewelPalette.mutedText()),
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SyncedEventItemRow(
-    row: SyncedEventRow,
-    playheadTimeNs: Long,
-    onSeek: () -> Unit,
-    onSnapIn: () -> Unit,
-    onSnapOut: () -> Unit,
-    onSourceJump: () -> Unit,
-    isAutoFollowActive: Boolean = false,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val hovered by interactionSource.collectIsHoveredAsState()
-    val isCorrelatedLog = row.kind == SyncedEventKind.LOG && row.correlatedTapIndex != null
-
-    // Owner trial feedback T-6H item 4: the auto-follow active row gets its own wider accent bar
-    // between discrete event times.
-    val stripeColor = when {
-        isAutoFollowActive -> ArbJewelPalette.accent()
-        row.kind == SyncedEventKind.CRASH -> ArbJewelPalette.recRed()
-        isCorrelatedLog && row.isInTrimRange -> ArbJewelPalette.infoCyan()
-        row.isInTrimRange -> ArbJewelPalette.accent()
-        else -> Color.Transparent
-    }
-    val stripeWidth = if (isAutoFollowActive) 3.5.dp else 2.5.dp
-    val rowBg = when {
-        isAutoFollowActive -> ArbJewelPalette.accentSoft()
-        row.mediaTimeNs != null && row.mediaTimeNs == playheadTimeNs -> ArbJewelPalette.accentSoft()
-        hovered -> ArbJewelPalette.subtleHoverFill()
-        isCorrelatedLog && row.isInTrimRange -> ArbJewelPalette.infoCyanSoft().copy(alpha = 0.45f)
-        else -> Color.Transparent
-    }
-    val primaryColor = if (row.isInTrimRange) ArbJewelPalette.primaryText() else ArbJewelPalette.dimmedText()
-    val secondaryColor = if (row.isInTrimRange) ArbJewelPalette.mutedText() else ArbJewelPalette.dimmedText()
-    val shape = RoundedCornerShape(5.dp)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(rowBg, shape)
-            .hoverable(interactionSource)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onSeek,
-            )
-            .padding(start = if (isCorrelatedLog) 10.dp else 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // Subtle vertical trim-range / crash / auto-follow-active indicator bar
-        Box(
-            Modifier
-                .width(stripeWidth)
-                .height(24.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(stripeColor),
-        )
-
-        Text(
-            text = row.mediaTimeNs?.div(1_000_000L)?.let(ArbFormatters::formatTimecode) ?: "未同期",
-            style = ArbJewelPalette.tabularMonoStyle(sizeSp = 10f, color = secondaryColor),
-            maxLines = 1,
-            softWrap = false,
-        )
-
-        val (badgeText, badgeBg, badgeFg) = when (row.kind) {
-            SyncedEventKind.TAP -> Triple("TAP", ArbJewelPalette.infoCyanSoft(), ArbJewelPalette.infoCyan())
-            SyncedEventKind.CRASH -> Triple("CRASH", ArbJewelPalette.recRedSoft(), ArbJewelPalette.recRed())
-            SyncedEventKind.SCREEN_TRANSITION -> Triple("SCR", ArbJewelPalette.accentSoft(), ArbJewelPalette.accent())
-            SyncedEventKind.LOG -> {
-                val lvl = row.level?.uppercase()
-                when (lvl) {
-                    "E", "F" -> Triple(lvl, ArbJewelPalette.recRedSoft(), ArbJewelPalette.recRed())
-                    "W" -> Triple("W", ArbJewelPalette.warningAmberSoft(), ArbJewelPalette.warningAmber())
-                    else -> Triple(lvl ?: "I", ArbJewelPalette.subtleTrackFill(), secondaryColor)
-                }
-            }
-        }
-        ArbSemanticPill(
-            label = badgeText,
-            background = badgeBg,
-            foreground = if (row.isInTrimRange) badgeFg else ArbJewelPalette.dimmedText(),
-        )
-
-        if (isCorrelatedLog) {
-            ArbSemanticPill(
-                label = "Tap #${row.correlatedTapIndex}",
-                background = ArbJewelPalette.infoCyanSoft(),
-                foreground = if (row.isInTrimRange) ArbJewelPalette.infoCyan() else ArbJewelPalette.dimmedText(),
-            )
-        }
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = row.title,
-                style = ArbJewelPalette.bodyStyle(sizeSp = 11.5f, bold = row.kind != SyncedEventKind.LOG, color = primaryColor),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (row.detail.isNotBlank()) {
-                Text(
-                    text = row.detail,
-                    style = ArbJewelPalette.tabularMonoStyle(sizeSp = 10.5f, color = secondaryColor),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        // Clickable PSI Source Jump chip
-        row.sourceJumpTarget?.let { target ->
-            ArbSemanticPill(
-                label = target.displayLabel,
-                background = ArbJewelPalette.accentSoft(),
-                foreground = ArbJewelPalette.accent(),
-                tooltip = "Android Studio で該当ソースへジャンプ (${target.displayLabel})",
-                onClick = onSourceJump,
-            )
-        }
-
-        // Hover [In] / [Out] snap buttons
-        if (hovered && row.frameIndex != null) {
-            ArbSubtleAction(label = "[In]", compact = true, tooltip = "このイベントを開始点 (In) に設定", onClick = onSnapIn)
-            ArbSubtleAction(label = "[Out]", compact = true, tooltip = "このイベントを終了点 (Out) に設定", onClick = onSnapOut)
         }
     }
 }
@@ -1592,6 +1445,27 @@ private fun TimelineTracks(
                 for (i in 0..ticks) {
                     val tx = g.tick(i, ticks)
                     drawLine(hairline, Offset(tx, rulerHeightPx - 5.dp.toPx()), Offset(tx, rulerHeightPx), strokeWidth = 1f)
+                }
+            }
+
+            // 1b. Search/error buckets of the log timeline: red = errors (E/F/crash), cyan = search hits.
+            // Pure O(buckets) paint over the precomputed boolean arrays; hidden rows never mark the scrubber.
+            if (s.frameCount > 0L) {
+                val result = controller.searchResult
+                val bucketCount = result.scrubberErrorBuckets.size
+                val duration = s.axis.endNs
+                if (bucketCount > 0 && duration > 0L) {
+                    val tickW = 2.dp.toPx()
+                    fun markBuckets(flags: BooleanArray, color: Color, top: Float, height: Float) {
+                        for (i in flags.indices) {
+                            if (!flags[i]) continue
+                            val cx = g.at(((i + 0.5) * duration / flags.size).toLong())
+                            if (!g.visible(cx)) continue
+                            drawRect(color, Offset(cx - tickW / 2f, top), Size(tickW, height))
+                        }
+                    }
+                    markBuckets(result.scrubberHitBuckets, cyan, 9.dp.toPx(), 5.dp.toPx())
+                    markBuckets(result.scrubberErrorBuckets, red, 2.dp.toPx(), 6.dp.toPx())
                 }
             }
 

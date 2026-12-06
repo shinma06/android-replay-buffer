@@ -1,4 +1,11 @@
 <idea-plugin>
+    <!-- The project's applicationIds keep "your app" in front in the Studio log timeline. Android plugin API
+         is confined to AndroidPluginTargetAppProvider, which only this optional descriptor registers. -->
+    <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceInterface="io.github.shinma06.arb.ide.AndroidTargetAppProvider"
+                        serviceImplementation="io.github.shinma06.arb.ide.AndroidPluginTargetAppProvider"/>
+    </extensions>
+
     <!-- Loaded only when org.jetbrains.android (Android Studio) is present: StreamingToolbarSecondary is
          rendered on both the Embedded Emulator and the Physical Device Mirroring panels. -->
     <actions>

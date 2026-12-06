@@ -463,4 +463,16 @@ class LogTimelineSearchTest {
         assertEquals(1, eval(rows, "  NullPointer").hitCount)
         assertEquals(0, eval(rows, "NullPointer ", regex = true).hitCount, "regex text is used verbatim")
     }
+
+    @Test
+    fun publicRowMatchesNeverLeaksRegexOverflow() {
+        val long = row(1, 1, level = "I", detail = "a".repeat(200_000), layer = LogLayer.APP, tag = "T")
+        val compiled = LogTimelineSearch.compile(LogSearchQuery(text = "(a|b)*c", regex = true))
+        assertTrue(compiled.isActive)
+        // Neither RegexTooComplexException nor StackOverflowError may escape the public API.
+        assertFalse(LogTimelineSearch.rowMatches(long, compiled))
+        // A normal match still works.
+        val ok = row(2, 2, level = "I", detail = "needle", layer = LogLayer.APP, tag = "T")
+        assertTrue(LogTimelineSearch.rowMatches(ok, LogTimelineSearch.compile(LogSearchQuery(text = "need.e", regex = true))))
+    }
 }

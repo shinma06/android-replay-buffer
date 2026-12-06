@@ -595,20 +595,13 @@ class ArbUiComponentsTest {
     fun integratedStudioWiresSnapButtonsPresetsSourceJumpLegacyGuardAndExportToast() {
         var lastRange: Triple<Long, Long, Long>? = null
         val jumpedTargets = mutableListOf<SourceJumpTarget>()
-        val fakeResolver = object : SourceJumpResolver {
-            override fun resolveAndNavigate(target: SourceJumpTarget): Boolean {
-                jumpedTargets.add(target)
-                return true
-            }
-        }
-
         val studio = ArbStudioController(
             onScrub = {},
             onSeekExact = {},
             onTrimExport = { _, _ -> },
             onPngExport = {},
             onRangeChanged = { i, o, p -> lastRange = Triple(i, o, p) },
-            onSourceJump = { fakeResolver.resolveAndNavigate(it) },
+            onSourceJump = { request -> request.target?.let(jumpedTargets::add) },
         )
 
         val base = 10_000_000_000L
@@ -655,7 +648,7 @@ class ArbUiComponentsTest {
                 TapRecord(1L, pcIngestContNs = base + 2_000_000_000L, alignment = TimeAlignment.Anchored("boot-1", base + 2_000_000_000L, 1L, TimestampSemantics.INPUT_EVENT_TIME), bucket = RecordBucket.MAIN, action = "DOWN", x = 120.0, y = 240.0),
             ),
             mainLogs = listOf(
-                LogRecord(2L, pcIngestContNs = base + 2_100_000_000L, alignment = TimeAlignment.Anchored("boot-1", base + 2_100_000_000L, 1L, TimestampSemantics.LOGCAT_DEVICE_READ_BOOTTIME), bucket = RecordBucket.MAIN, level = "E", tag = "Shop", message = "at com.example.app.Checkout.run(Checkout.kt:84)"),
+                LogRecord(2L, pcIngestContNs = base + 2_100_000_000L, alignment = TimeAlignment.Anchored("boot-1", base + 2_100_000_000L, 1L, TimestampSemantics.LOGCAT_DEVICE_READ_BOOTTIME), bucket = RecordBucket.MAIN, level = "E", tag = "Shop", message = "at com.example.app.Checkout.run(Checkout.kt:84)", packageName = "com.example.app"),
             ),
             exportCompletion = ExportCompletionInfo(
                 summaryText = "トリムを書き出しました: b-trimmed",
