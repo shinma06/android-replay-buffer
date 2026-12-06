@@ -11,10 +11,17 @@
 //!    schema 3/4 folders bypass the cache,
 //! 4. the measured time per page (printed with `--nocapture`).
 //!
+//! It also pins when a cached bundle lets go of its `timeline.sqlite` handle (a directory with an
+//! open file cannot be deleted or renamed on Windows): the periodic [`IdleReaper`] after the idle
+//! time with no access, files that vanished (S1), the GC pause guard (S2), and the real daemon
+//! path `timeline.query_logs` → `bundle.close` / `bundle.trash` / `bundle.forget` / `bundle.gc`
+//! (S3, S4), which runs on Linux, macOS and Windows alike.
+//!
 //! The cache counters are process-wide, so every scenario holds `SERIAL`.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,14 +32,19 @@ use arb_core::bundle::{
     VideoStreamMeta,
 };
 use arb_core::time::{TimeAlignment, TimestampSemantics, UncertaintyReason};
+use arb_os::ipc::{DEFAULT_MAX_IPC_LINE_BYTES, LocalIpcStream, read_frame_line, write_frame_line};
+use arb_os::paths::ArbPaths;
 use arb_storage::bundle_io::{
     BundleReader, MediaPayload, V2BundleDraft, V2BundleWriter, open_bundle,
 };
 use arbd::inspect_export::{
-    MAX_OPENED_BUNDLES, OpenedBundleCacheStats, open_bundle_cached, opened_bundle_cache_stats,
-    query_log_response, release_opened_bundles,
+    IDLE_RELEASE, IdleReaper, MAX_OPENED_BUNDLES, OpenedBundleCache, OpenedBundleCacheStats,
+    open_bundle_cached, opened_bundle_cache_len, opened_bundle_cache_stats, query_log_response,
+    release_opened_bundles,
 };
 use arbd::protocol::{TimelineLogsResponse, TimelineQueryParams};
+use arbd::{DaemonConfig, DaemonServer};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const ROWS: u64 = 50_000;
@@ -531,4 +543,419 @@ fn the_cache_is_bounded_and_legacy_bundles_bypass_it() {
     assert_eq!(delta(before), OpenedBundleCacheStats::default());
 
     release_opened_bundles();
+}
+
+// ---------------------------------------------------------------------------------------------
+// When does a cached bundle let go of its files?
+// ---------------------------------------------------------------------------------------------
+
+/// Polls `done` until it holds or `within` elapses.
+fn wait_until(within: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + within;
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    done()
+}
+
+/// A dedicated cache so a short idle time never disturbs the daemon-wide one.
+fn short_lived_cache(idle: Duration) -> Arc<OpenedBundleCache> {
+    Arc::new(OpenedBundleCache::new(idle))
+}
+
+#[test]
+fn idle_release_follows_an_injected_clock() {
+    let _serial = serial();
+    let tmp = TempDir::new().expect("tempdir");
+    let dir = bundle_dir(&tmp, "idle");
+    write_bundle(&dir, "idle", 200, 10);
+    let cache = OpenedBundleCache::new(IDLE_RELEASE);
+
+    let before_open = Instant::now();
+    drop(cache.open(&dir).expect("open"));
+    assert_eq!(cache.len(), 1);
+
+    let almost = before_open + IDLE_RELEASE.saturating_sub(Duration::from_secs(1));
+    assert_eq!(cache.release_idle(almost), 0, "not idle long enough yet");
+    assert_eq!(cache.len(), 1);
+    let past = Instant::now() + IDLE_RELEASE;
+    assert_eq!(cache.release_idle(past), 1, "idle for the full time");
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn the_reaper_releases_an_idle_bundle_without_any_request() {
+    let _serial = serial();
+    let tmp = TempDir::new().expect("tempdir");
+    let dir = bundle_dir(&tmp, "reaped");
+    write_bundle(&dir, "reaped", 200, 10);
+    let cache = short_lived_cache(Duration::from_millis(150));
+    let sweeper = IdleReaper::spawn(Arc::clone(&cache), Duration::from_millis(20)).expect("spawn");
+
+    let reader = cache.open(&dir).expect("open");
+    let weak = Arc::downgrade(&reader);
+    drop(reader);
+    assert_eq!(cache.len(), 1);
+    assert!(weak.upgrade().is_some(), "the cache keeps the bundle open");
+
+    // No further access: only the sweeper thread can drop it.
+    assert!(
+        wait_until(Duration::from_secs(10), || cache.is_empty()),
+        "an idle entry must be released by the sweeper without another request"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), || weak.upgrade().is_none()),
+        "the SQLite connection must be closed with the entry"
+    );
+    // Windows refuses this while `timeline.sqlite` is still open.
+    fs::remove_dir_all(&dir)
+        .expect("an idle bundle must be deletable without release_opened_bundles");
+    sweeper.stop();
+}
+
+#[test]
+fn stopping_the_reaper_is_immediate_and_leaves_no_thread_behind() {
+    let _serial = serial();
+    let cache = short_lived_cache(IDLE_RELEASE);
+    let sweeper = IdleReaper::spawn(Arc::clone(&cache), Duration::from_secs(3_600)).expect("spawn");
+    assert_eq!(Arc::strong_count(&cache), 2, "the thread holds the cache");
+    let started = Instant::now();
+    sweeper.stop();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "stop must wake the sleeping thread, not wait out the interval"
+    );
+    assert_eq!(
+        Arc::strong_count(&cache),
+        1,
+        "the thread has exited and dropped the cache"
+    );
+
+    // Dropping the handle stops it as well.
+    let sweeper = IdleReaper::spawn(Arc::clone(&cache), Duration::from_secs(3_600)).expect("spawn");
+    drop(sweeper);
+    assert_eq!(Arc::strong_count(&cache), 1);
+}
+
+#[test]
+fn an_entry_whose_files_vanished_is_dropped_by_the_reaper_and_by_the_next_open() {
+    let _serial = serial();
+    let tmp = TempDir::new().expect("tempdir");
+    let dir = bundle_dir(&tmp, "vanishing");
+    write_bundle(&dir, "vanishing", 200, 10);
+    let cache = short_lived_cache(IDLE_RELEASE);
+    let sweeper = IdleReaper::spawn(Arc::clone(&cache), Duration::from_millis(20)).expect("spawn");
+
+    let reader = cache.open(&dir).expect("open");
+    let weak = Arc::downgrade(&reader);
+    drop(reader);
+    assert_eq!(cache.len(), 1);
+
+    // `manifest.json` is not held open, so this works on every OS: the entry no longer matches
+    // the files on disk and the sweeper drops it long before the idle time.
+    fs::remove_file(dir.join("manifest.json")).expect("remove manifest");
+    assert!(
+        wait_until(Duration::from_secs(10), || cache.is_empty()),
+        "a vanished bundle must not keep its handle"
+    );
+    assert!(wait_until(Duration::from_secs(5), || weak
+        .upgrade()
+        .is_none()));
+    sweeper.stop();
+    assert!(
+        cache.open(&dir).is_err(),
+        "the bundle is gone, like a fresh open"
+    );
+}
+
+/// Deleting a directory whose `timeline.sqlite` is open is only possible on POSIX; on Windows
+/// the handle must be released first (the tests above and the daemon tests below).
+#[cfg(unix)]
+#[test]
+fn a_directory_deleted_or_renamed_from_outside_is_released() {
+    let _serial = serial();
+    let tmp = TempDir::new().expect("tempdir");
+    let cache = short_lived_cache(IDLE_RELEASE);
+
+    // Deleted: the next open (any spelling of the path) drops the entry although the path can no
+    // longer be canonicalised.
+    let gone = bundle_dir(&tmp, "gone");
+    write_bundle(&gone, "gone", 200, 10);
+    let reader = cache.open(&gone).expect("open");
+    let weak = Arc::downgrade(&reader);
+    drop(reader);
+    assert_eq!(cache.len(), 1);
+    fs::remove_dir_all(&gone).expect("delete behind the cache");
+    assert!(cache.open(&gone).is_err());
+    assert!(
+        cache.is_empty(),
+        "the dead entry must be dropped, not kept open"
+    );
+    assert!(weak.upgrade().is_none(), "its connection must be closed");
+
+    // Renamed: an unrelated request for another bundle notices the old path vanished.
+    let moved = bundle_dir(&tmp, "moved");
+    let other = bundle_dir(&tmp, "other");
+    write_bundle(&moved, "moved", 200, 10);
+    write_bundle(&other, "other", 200, 10);
+    drop(cache.open(&moved).expect("open moved"));
+    fs::rename(&moved, bundle_dir(&tmp, "renamed")).expect("rename behind the cache");
+    assert!(cache.open(&moved).is_err());
+    assert!(cache.is_empty());
+
+    // Deleted and nobody asks again: the sweeper alone releases it.
+    let lone = bundle_dir(&tmp, "lone");
+    write_bundle(&lone, "lone", 200, 10);
+    let sweeper = IdleReaper::spawn(Arc::clone(&cache), Duration::from_millis(20)).expect("spawn");
+    drop(cache.open(&lone).expect("open lone"));
+    assert_eq!(cache.len(), 1);
+    fs::remove_dir_all(&lone).expect("delete lone");
+    assert!(wait_until(Duration::from_secs(10), || cache.is_empty()));
+    sweeper.stop();
+}
+
+#[test]
+fn release_path_drops_only_that_bundle() {
+    let _serial = serial();
+    let tmp = TempDir::new().expect("tempdir");
+    let (a, b) = (bundle_dir(&tmp, "a"), bundle_dir(&tmp, "b"));
+    write_bundle(&a, "a", 200, 10);
+    write_bundle(&b, "b", 200, 10);
+    let cache = short_lived_cache(IDLE_RELEASE);
+    drop(cache.open(&a).expect("open a"));
+    drop(cache.open(&b).expect("open b"));
+    assert_eq!(cache.len(), 2);
+    cache.release_path(&a);
+    assert_eq!(cache.len(), 1);
+    let before = opened_bundle_cache_stats();
+    drop(cache.open(&b).expect("b is still cached"));
+    assert_eq!(delta(before).hits, 1);
+    cache.release_path(&b);
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn a_gc_pause_keeps_the_cache_empty_and_nests() {
+    let _serial = serial();
+    let tmp = TempDir::new().expect("tempdir");
+    let dir = bundle_dir(&tmp, "gc");
+    write_bundle(&dir, "gc", 600, 10);
+    let cache = short_lived_cache(IDLE_RELEASE);
+    drop(cache.open(&dir).expect("open"));
+    assert_eq!(cache.len(), 1);
+
+    let outer = cache.pause_for_gc();
+    assert!(cache.is_empty(), "taking the guard releases everything");
+    let inner = cache.pause_for_gc();
+
+    // A trashed bundle can still be queried while GC runs: it is answered without being cached,
+    // with exactly the rows a fresh reader returns.
+    let reader = cache.open(&dir).expect("uncached read while paused");
+    let page = query_log_response(reader.as_ref(), None, &params(&dir, None), PAGE).expect("page");
+    let fresh = query_log_response(open_fresh(&dir).as_ref(), None, &params(&dir, None), PAGE)
+        .expect("fresh page");
+    assert_eq!(page, fresh);
+    let weak = Arc::downgrade(&reader);
+    drop(reader);
+    assert!(cache.is_empty(), "nothing may be inserted while paused");
+    assert!(
+        weak.upgrade().is_none(),
+        "the uncached reader holds no handle after the request"
+    );
+
+    drop(outer);
+    drop(cache.open(&dir).expect("still paused by the inner guard"));
+    assert!(cache.is_empty(), "guards nest: one live guard is enough");
+    drop(inner);
+    drop(cache.open(&dir).expect("open after every guard dropped"));
+    assert_eq!(
+        cache.len(),
+        1,
+        "caching resumes once the last guard is gone"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Real daemon path (S3, S4): runs on every OS, no skip.
+// ---------------------------------------------------------------------------------------------
+
+struct Rpc {
+    reader: BufReader<LocalIpcStream>,
+    writer: LocalIpcStream,
+    next_id: u64,
+}
+
+impl Rpc {
+    fn connect(endpoint: &Path) -> Self {
+        let stream = LocalIpcStream::connect(endpoint).expect("IPC connect");
+        let writer = stream.try_clone().expect("IPC try_clone");
+        Self {
+            reader: BufReader::new(stream),
+            writer,
+            next_id: 1,
+        }
+    }
+
+    fn call(&mut self, method: &str, params: &Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+        }))
+        .expect("serialize request");
+        write_frame_line(&mut self.writer, &line, DEFAULT_MAX_IPC_LINE_BYTES).expect("write");
+        self.writer.drain().expect("drain");
+        let raw = read_frame_line(&mut self.reader, DEFAULT_MAX_IPC_LINE_BYTES)
+            .expect("read")
+            .expect("response line");
+        let resp: Value = serde_json::from_str(&raw).expect("parse response");
+        assert!(resp.get("error").is_none(), "`{method}` failed: {resp}");
+        resp.get("result").cloned().unwrap_or(Value::Null)
+    }
+
+    fn query_logs(&mut self, bundle_id: &str) -> Value {
+        self.call(
+            "timeline.query_logs",
+            &json!({ "bundle_id_or_path": bundle_id, "limit": 100 }),
+        )
+    }
+
+    /// Registers the managed bundle and returns `(bundle_id, lease_id)`.
+    fn open(&mut self, dir: &Path) -> (String, String) {
+        let opened = self.call(
+            "bundle.open",
+            &json!({
+                "bundle_id_or_path": dir.to_string_lossy(),
+                "holder_kind": "cli",
+                "holder_pid": std::process::id(),
+            }),
+        );
+        (
+            opened["bundle_id"].as_str().expect("bundle_id").to_owned(),
+            opened["lease_id"].as_str().expect("lease_id").to_owned(),
+        )
+    }
+}
+
+fn start_daemon(tmp: &TempDir) -> (DaemonServer, PathBuf) {
+    let paths = ArbPaths {
+        data_dir: tmp.path().join("data"),
+        cache_dir: tmp.path().join("cache"),
+        runtime_dir: tmp.path().join("run"),
+    };
+    let managed = paths.data_dir.join("bundles");
+    let server = DaemonServer::start(DaemonConfig::new(paths)).expect("start arbd");
+    (server, managed)
+}
+
+#[test]
+fn closing_a_viewer_releases_the_bundle_so_it_can_be_deleted_and_forgotten() {
+    let _serial = serial();
+    release_opened_bundles();
+    let tmp = TempDir::new().expect("tempdir");
+    let (server, managed) = start_daemon(&tmp);
+    let dir = managed.join("closed-w1");
+    write_bundle(&dir, "closed-w1", 400, 20);
+    let mut rpc = Rpc::connect(server.endpoint());
+    let (bundle_id, lease_id) = rpc.open(&dir);
+
+    assert_eq!(rpc.query_logs(&bundle_id)["total_matched"], 400);
+    assert_eq!(opened_bundle_cache_len(), 1, "the query cached the bundle");
+
+    // Studio closes the bundle: the handle goes at once, no idle wait.
+    rpc.call("bundle.close", &json!({ "lease_id": lease_id }));
+    assert_eq!(
+        opened_bundle_cache_len(),
+        0,
+        "bundle.close releases its entry"
+    );
+
+    // The documented manual procedure: delete the files, then forget the catalog row. On Windows
+    // this fails with a sharing violation while the handle is still open.
+    fs::remove_dir_all(&dir).expect("a closed bundle must be deletable");
+    let forgot = rpc.call("bundle.forget", &json!({ "bundle_id": bundle_id }));
+    assert_eq!(forgot["forgotten_bundle_ids"], json!([bundle_id]));
+    server.shutdown();
+}
+
+#[test]
+fn trash_then_gc_purges_a_bundle_that_was_just_queried_through_the_cache() {
+    let _serial = serial();
+    release_opened_bundles();
+    let tmp = TempDir::new().expect("tempdir");
+    let (server, managed) = start_daemon(&tmp);
+    let dir = managed.join("purged-w1");
+    write_bundle(&dir, "purged-w1", 400, 20);
+    let mut rpc = Rpc::connect(server.endpoint());
+    let (bundle_id, lease_id) = rpc.open(&dir);
+    rpc.call("bundle.close", &json!({ "lease_id": lease_id }));
+
+    // 1. query -> cached -> trash releases it.
+    assert_eq!(rpc.query_logs(&bundle_id)["total_matched"], 400);
+    assert_eq!(opened_bundle_cache_len(), 1);
+    rpc.call("bundle.trash", &json!({ "bundle_id": bundle_id }));
+    assert_eq!(
+        opened_bundle_cache_len(),
+        0,
+        "bundle.trash releases its entry"
+    );
+
+    // 2. a trashed bundle can still be queried: this refills the cache right before GC.
+    assert_eq!(rpc.query_logs(&bundle_id)["total_matched"], 400);
+    assert_eq!(opened_bundle_cache_len(), 1);
+
+    // 3. GC must delete the directory, handle or not (Windows would fail the rename/delete).
+    let gc = rpc.call("bundle.gc", &json!({ "ignore_grace": true }));
+    assert_eq!(gc["purged_bundle_ids"], json!([bundle_id]), "{gc}");
+    assert_eq!(gc["failed"], json!([]), "{gc}");
+    assert!(!dir.exists(), "the purged bundle directory must be gone");
+    assert_eq!(opened_bundle_cache_len(), 0);
+
+    // 4. the pause ended with the request: caching works for the next bundle.
+    let next = managed.join("after-gc-w1");
+    write_bundle(&next, "after-gc-w1", 100, 5);
+    let (next_id, next_lease) = rpc.open(&next);
+    assert_eq!(rpc.query_logs(&next_id)["total_matched"], 100);
+    assert_eq!(
+        opened_bundle_cache_len(),
+        1,
+        "GC must not leave the cache paused"
+    );
+    rpc.call("bundle.close", &json!({ "lease_id": next_lease }));
+    server.shutdown();
+    assert_eq!(
+        opened_bundle_cache_len(),
+        0,
+        "a stopped daemon holds no bundle open"
+    );
+}
+
+/// Deleting a cached directory from outside is POSIX-only (Windows would refuse it).
+#[cfg(unix)]
+#[test]
+fn forgetting_a_missing_bundle_releases_its_cached_handle() {
+    let _serial = serial();
+    release_opened_bundles();
+    let tmp = TempDir::new().expect("tempdir");
+    let (server, managed) = start_daemon(&tmp);
+    let dir = managed.join("forgotten-w1");
+    write_bundle(&dir, "forgotten-w1", 300, 10);
+    let mut rpc = Rpc::connect(server.endpoint());
+    let (bundle_id, lease_id) = rpc.open(&dir);
+    rpc.call("bundle.close", &json!({ "lease_id": lease_id }));
+    assert_eq!(rpc.query_logs(&bundle_id)["total_matched"], 300);
+    assert_eq!(opened_bundle_cache_len(), 1);
+
+    fs::remove_dir_all(&dir).expect("delete behind the daemon");
+    let forgot = rpc.call("bundle.forget", &json!({ "all_missing": true }));
+    assert_eq!(forgot["forgotten_bundle_ids"], json!([bundle_id]));
+    assert_eq!(
+        opened_bundle_cache_len(),
+        0,
+        "bundle.forget releases its entry"
+    );
+    server.shutdown();
 }

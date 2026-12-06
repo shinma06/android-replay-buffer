@@ -11,11 +11,21 @@
 //! size and modification time of `manifest.json` and `timeline.sqlite`. Any change, removal or
 //! replacement drops the entry and the next request re-reads from disk. Legacy schema 3/4
 //! bundles are read-only snapshots with their own in-memory reader and bypass this cache.
+//!
+//! An open `timeline.sqlite` keeps a directory from being renamed or removed on Windows, so an
+//! entry never outlives its usefulness:
+//! - [`IdleReaper`] (one thread per daemon, every [`IDLE_REAP_INTERVAL`]) drops entries unused for
+//!   [`IDLE_RELEASE`] and entries whose files disappeared, with no request needed;
+//! - `bundle.close`, `bundle.trash`, `bundle.forget` and `bundle.gc` release the affected entries
+//!   at once ([`release_opened_bundle`], [`release_opened_bundles`]);
+//! - [`GcCachePauseGuard`] keeps the cache empty while a garbage collection deletes directories.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use arb_core::analytics::{CrashMarker, ScreenSpan};
@@ -30,10 +40,13 @@ use arb_storage::bundle_io::{
 /// Maximum number of committed bundles kept open at once.
 pub const MAX_OPENED_BUNDLES: usize = 8;
 
-/// An entry unused for this long releases its SQLite handle on the next cache access, so an idle
-/// bundle does not keep its files open (a directory with an open file cannot be renamed or
-/// removed on Windows).
-const IDLE_RELEASE: Duration = Duration::from_secs(120);
+/// An entry unused for this long is released by [`IdleReaper`] (or by the next cache access,
+/// whichever comes first), so an idle bundle does not keep its files open.
+pub const IDLE_RELEASE: Duration = Duration::from_secs(30);
+
+/// How often [`IdleReaper`] sweeps the shared cache. An idle entry is therefore released after
+/// at most `IDLE_RELEASE + IDLE_REAP_INTERVAL`.
+pub const IDLE_REAP_INTERVAL: Duration = Duration::from_secs(10);
 
 const MANIFEST_FILE: &str = "manifest.json";
 const TIMELINE_FILE: &str = "timeline.sqlite";
@@ -44,7 +57,7 @@ static FRAME_LOADS: AtomicU64 = AtomicU64::new(0);
 static COUNT_QUERIES: AtomicU64 = AtomicU64::new(0);
 static INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Process-wide counters of [`OpenedBundleCache`] activity, for tests and diagnostics.
+/// Process-wide counters of `OpenedBundleCache` activity, for tests and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OpenedBundleCacheStats {
     /// Requests answered from an entry that was still valid.
@@ -183,6 +196,16 @@ impl BundleReader for OpenedBundle {
         self.reader.count_logs(bucket, range)
     }
 
+    fn query_logs(
+        &self,
+        bucket: Option<RecordBucket>,
+        range: TimeRange,
+        limit: Option<usize>,
+    ) -> Result<Vec<LogRecord>, StorageError> {
+        // Whole-bundle scans use the reader's temporary connection, not the shared one.
+        self.reader.query_logs(bucket, range, limit)
+    }
+
     fn query_logs_after(
         &self,
         bucket: Option<RecordBucket>,
@@ -234,106 +257,351 @@ struct Slot {
     last_used: Instant,
 }
 
-/// LRU of [`OpenedBundle`]s, least recently used first.
 #[derive(Default)]
-struct OpenedBundleCache {
+struct CacheState {
+    /// Least recently used first.
     slots: Vec<Slot>,
+    /// Live [`GcCachePauseGuard`]s; while non-zero nothing is inserted.
+    gc_pauses: usize,
+}
+
+/// Bounded LRU of opened committed bundles with idle release.
+///
+/// The daemon uses one process-wide instance through [`open_bundle_cached`] and friends; tests
+/// build their own with a short idle time and drive it with [`IdleReaper`] or an injected clock.
+#[derive(Debug)]
+pub struct OpenedBundleCache {
+    idle_release: Duration,
+    state: Mutex<CacheState>,
+}
+
+impl fmt::Debug for CacheState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CacheState")
+            .field("entries", &self.slots.len())
+            .field("gc_pauses", &self.gc_pauses)
+            .finish()
+    }
 }
 
 impl OpenedBundleCache {
-    fn release_idle(&mut self, now: Instant) {
-        self.slots
-            .retain(|slot| now.duration_since(slot.last_used) < IDLE_RELEASE);
+    /// An empty cache whose entries are idle-released after `idle_release`.
+    #[must_use]
+    pub const fn new(idle_release: Duration) -> Self {
+        Self {
+            idle_release,
+            state: Mutex::new(CacheState {
+                slots: Vec::new(),
+                gc_pauses: 0,
+            }),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, CacheState> {
+        // A poisoned lock only means another request panicked; the entries are still immutable.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Number of bundles currently held open.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.state().slots.len()
+    }
+
+    /// `true` when no bundle (and so no `timeline.sqlite` handle) is held open.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Drops every entry that was last used at least `idle_release` before `now`; returns how
+    /// many were dropped. `now` is injected so the idle rule is testable without waiting.
+    pub fn release_idle(&self, now: Instant) -> usize {
+        let mut state = self.state();
+        let before = state.slots.len();
+        let idle = self.idle_release;
+        state
+            .slots
+            .retain(|slot| now.saturating_duration_since(slot.last_used) < idle);
+        before - state.slots.len()
+    }
+
+    /// Drops every entry whose directory or one of its two files is gone or changed on disk;
+    /// returns how many were dropped. A deleted or renamed bundle must not keep a handle.
+    pub fn release_vanished(&self) -> usize {
+        // Stat outside the lock: a slow disk must not stall readers of other bundles.
+        let snapshot: Vec<OpenedBundleKey> = self
+            .state()
+            .slots
+            .iter()
+            .map(|slot| slot.key.clone())
+            .collect();
+        let changed: Vec<OpenedBundleKey> = snapshot
+            .into_iter()
+            .filter(|key| key_for(&key.dir).as_ref() != Some(key))
+            .collect();
+        if changed.is_empty() {
+            return 0;
+        }
+        let mut guard = self.state();
+        let before = guard.slots.len();
+        guard.slots.retain(|slot| !changed.contains(&slot.key));
+        let dropped = before - guard.slots.len();
+        INVALIDATIONS.fetch_add(
+            u64::try_from(dropped).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        dropped
+    }
+
+    /// One reaper sweep: idle entries plus vanished or changed ones.
+    pub fn reap(&self, now: Instant) -> usize {
+        self.release_idle(now) + self.release_vanished()
+    }
+
+    /// Drops every entry and with it every open `timeline.sqlite` handle.
+    pub fn release_all(&self) {
+        self.state().slots.clear();
+    }
+
+    /// Drops the entry for `bundle_dir` (as given or canonical) plus every entry whose files have
+    /// vanished, so a bundle that was just deleted or renamed is released even though
+    /// `bundle_dir` can no longer be resolved.
+    pub fn release_path(&self, bundle_dir: &Path) {
+        let canonical = fs::canonicalize(bundle_dir).ok();
+        self.state()
+            .slots
+            .retain(|slot| slot.key.dir != bundle_dir && Some(&slot.key.dir) != canonical.as_ref());
+        self.release_vanished();
+    }
+
+    /// Empties the cache and keeps it empty until the returned guard is dropped: requests are
+    /// answered by uncached reads, so garbage collection can delete and rename directories
+    /// without a reader re-opening them in between. Guards nest and may overlap.
+    pub fn pause_for_gc(self: &Arc<Self>) -> GcCachePauseGuard {
+        let mut state = self.state();
+        state.gc_pauses += 1;
+        state.slots.clear();
+        drop(state);
+        GcCachePauseGuard {
+            cache: Arc::clone(self),
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.state().gc_pauses > 0
     }
 
     /// Returns the entry for `key.dir` when it is still valid; a stale entry is dropped.
-    fn get(&mut self, key: &OpenedBundleKey, now: Instant) -> Option<Arc<OpenedBundle>> {
-        let pos = self.slots.iter().position(|s| s.key.dir == key.dir)?;
-        if self.slots[pos].key != *key {
-            drop(self.slots.remove(pos));
+    fn get(&self, key: &OpenedBundleKey, now: Instant) -> Option<Arc<OpenedBundle>> {
+        let mut state = self.state();
+        let pos = state.slots.iter().position(|s| s.key.dir == key.dir)?;
+        if state.slots[pos].key != *key {
+            drop(state.slots.remove(pos));
             INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
             return None;
         }
-        let mut slot = self.slots.remove(pos);
+        let mut slot = state.slots.remove(pos);
         slot.last_used = now;
         let bundle = Arc::clone(&slot.bundle);
-        self.slots.push(slot);
+        state.slots.push(slot);
         Some(bundle)
     }
 
-    fn insert(&mut self, key: OpenedBundleKey, bundle: Arc<OpenedBundle>, now: Instant) {
-        self.slots.retain(|s| s.key.dir != key.dir);
-        while self.slots.len() >= MAX_OPENED_BUNDLES {
-            drop(self.slots.remove(0));
+    fn insert(&self, key: OpenedBundleKey, bundle: Arc<OpenedBundle>, now: Instant) {
+        let mut state = self.state();
+        if state.gc_pauses > 0 {
+            return;
         }
-        self.slots.push(Slot {
+        state.slots.retain(|s| s.key.dir != key.dir);
+        while state.slots.len() >= MAX_OPENED_BUNDLES {
+            drop(state.slots.remove(0));
+        }
+        state.slots.push(Slot {
             key,
             bundle,
             last_used: now,
         });
     }
+
+    /// Opens `bundle_dir` for paged log queries.
+    ///
+    /// A committed v2 bundle is served from the bounded WORM cache (manifest, read-only
+    /// connection, column probe, display frames and unfiltered counts resolved once). Legacy
+    /// schema 3/4 folders, anything that cannot be stamped, and every request while a
+    /// [`GcCachePauseGuard`] is alive fall back to [`open_bundle`], so errors and results are
+    /// exactly those of a fresh reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`StorageError`] as [`open_bundle`].
+    pub fn open(&self, bundle_dir: &Path) -> Result<Arc<dyn BundleReader>, StorageError> {
+        let uncached = || open_bundle(bundle_dir).map(Arc::<dyn BundleReader>::from);
+        if self.is_paused() {
+            return uncached();
+        }
+        let Ok(dir) = fs::canonicalize(bundle_dir) else {
+            // Deleted or renamed from outside: release it (and any other vanished entry) now,
+            // whatever spelling the caller used.
+            self.release_path(bundle_dir);
+            return uncached();
+        };
+        let Some(key) = key_for(&dir) else {
+            // No `manifest.json` + `timeline.sqlite` pair: legacy folder, or a bundle that is gone.
+            let mut state = self.state();
+            let before = state.slots.len();
+            state.slots.retain(|s| s.key.dir != dir);
+            if state.slots.len() != before {
+                INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+            }
+            drop(state);
+            return uncached();
+        };
+
+        let now = Instant::now();
+        self.release_idle(now);
+        if let Some(hit) = self.get(&key, now) {
+            HITS.fetch_add(1, Ordering::Relaxed);
+            return Ok(hit);
+        }
+
+        // Load outside the lock so a slow first page never blocks other bundles.
+        let loaded = Arc::new(OpenedBundle::load(&dir)?);
+        // A change while loading would cache rows that match neither version; serve them once.
+        if key_for(&dir).as_ref() == Some(&key) {
+            if let Some(winner) = self.get(&key, Instant::now()) {
+                return Ok(winner);
+            }
+            self.insert(key, Arc::clone(&loaded), Instant::now());
+        }
+        Ok(loaded)
+    }
 }
 
-fn cache() -> MutexGuard<'static, OpenedBundleCache> {
-    static CACHE: Mutex<OpenedBundleCache> = Mutex::new(OpenedBundleCache { slots: Vec::new() });
-    // A poisoned lock only means another request panicked; the entries are still immutable.
-    CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Drops every cached bundle and with it every open `timeline.sqlite` handle. Call before an
-/// operation that deletes or renames committed bundle directories.
-pub fn release_opened_bundles() {
-    cache().slots.clear();
-}
-
-/// Opens `bundle_dir` for paged log queries.
+/// Keeps an [`OpenedBundleCache`] empty while garbage collection deletes bundle directories.
 ///
-/// A committed v2 bundle is served from the bounded WORM cache (manifest, read-only connection,
-/// column probe, display frames and unfiltered counts resolved once). Legacy schema 3/4 folders
-/// and anything that cannot be stamped fall back to [`open_bundle`], so errors and results are
-/// exactly those of a fresh reader.
+/// Created by [`OpenedBundleCache::pause_for_gc`]; dropping the last guard lets the cache fill
+/// again.
+#[derive(Debug)]
+#[must_use = "the cache is only paused while the guard is alive"]
+pub struct GcCachePauseGuard {
+    cache: Arc<OpenedBundleCache>,
+}
+
+impl Drop for GcCachePauseGuard {
+    fn drop(&mut self) {
+        let mut state = self.cache.state();
+        state.gc_pauses = state.gc_pauses.saturating_sub(1);
+    }
+}
+
+/// Background thread that sweeps an [`OpenedBundleCache`] every `interval` so idle entries and
+/// entries of deleted bundles release their file handles without waiting for another request.
+///
+/// Dropping (or [`IdleReaper::stop`]) wakes the thread at once and joins it: it never outlives
+/// its owner.
+#[derive(Debug)]
+pub struct IdleReaper {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl IdleReaper {
+    /// Starts the sweeper thread (`arbd-bundle-cache-reaper`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error when the thread cannot be spawned.
+    pub fn spawn(cache: Arc<OpenedBundleCache>, interval: Duration) -> std::io::Result<Self> {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("arbd-bundle-cache-reaper".to_owned())
+            .spawn(move || {
+                let (flag, wake) = &*signal;
+                loop {
+                    let guard = flag.lock().unwrap_or_else(PoisonError::into_inner);
+                    let (guard, _) = wake
+                        .wait_timeout_while(guard, interval, |stopped| !*stopped)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if *guard {
+                        return;
+                    }
+                    drop(guard);
+                    cache.reap(Instant::now());
+                }
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// Stops the sweeper and waits for the thread to exit.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        let (flag, wake) = &*self.stop;
+        *flag.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for IdleReaper {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// The daemon-wide cache.
+#[must_use]
+pub fn shared_opened_bundle_cache() -> &'static Arc<OpenedBundleCache> {
+    static SHARED: OnceLock<Arc<OpenedBundleCache>> = OnceLock::new();
+    SHARED.get_or_init(|| Arc::new(OpenedBundleCache::new(IDLE_RELEASE)))
+}
+
+/// Starts the sweeper of the daemon-wide cache ([`IDLE_REAP_INTERVAL`]).
+///
+/// # Errors
+///
+/// Returns the OS error when the thread cannot be spawned.
+pub fn spawn_opened_bundle_reaper() -> std::io::Result<IdleReaper> {
+    IdleReaper::spawn(Arc::clone(shared_opened_bundle_cache()), IDLE_REAP_INTERVAL)
+}
+
+/// Number of bundles the daemon-wide cache holds open.
+#[must_use]
+pub fn opened_bundle_cache_len() -> usize {
+    shared_opened_bundle_cache().len()
+}
+
+/// Drops every cached bundle and with it every open `timeline.sqlite` handle.
+pub fn release_opened_bundles() {
+    shared_opened_bundle_cache().release_all();
+}
+
+/// Drops the cached entry of `bundle_dir` (and any entry whose files vanished). Call when a
+/// bundle is closed, trashed or forgotten so its files can be deleted or moved at once.
+pub fn release_opened_bundle(bundle_dir: &Path) {
+    shared_opened_bundle_cache().release_path(bundle_dir);
+}
+
+/// Empties the daemon-wide cache until the guard is dropped. Hold it around
+/// `Catalog::collect_garbage`.
+pub fn pause_opened_bundle_cache_for_gc() -> GcCachePauseGuard {
+    shared_opened_bundle_cache().pause_for_gc()
+}
+
+/// Opens `bundle_dir` through the daemon-wide cache; see [`OpenedBundleCache::open`].
 ///
 /// # Errors
 ///
 /// Returns the same [`StorageError`] as [`open_bundle`].
 pub fn open_bundle_cached(bundle_dir: &Path) -> Result<Arc<dyn BundleReader>, StorageError> {
-    let uncached = || open_bundle(bundle_dir).map(Arc::<dyn BundleReader>::from);
-    let Ok(dir) = fs::canonicalize(bundle_dir) else {
-        return uncached();
-    };
-    let Some(key) = key_for(&dir) else {
-        // No `manifest.json` + `timeline.sqlite` pair: legacy folder, or a bundle that is gone.
-        let mut guard = cache();
-        let before = guard.slots.len();
-        guard.slots.retain(|s| s.key.dir != dir);
-        if guard.slots.len() != before {
-            INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        drop(guard);
-        return uncached();
-    };
-
-    let now = Instant::now();
-    {
-        let mut guard = cache();
-        guard.release_idle(now);
-        if let Some(hit) = guard.get(&key, now) {
-            HITS.fetch_add(1, Ordering::Relaxed);
-            return Ok(hit);
-        }
-    }
-
-    // Load outside the lock so a slow first page never blocks other bundles.
-    let loaded = Arc::new(OpenedBundle::load(&dir)?);
-    // A change while loading would cache rows that match neither version; serve them once.
-    if key_for(&dir).as_ref() == Some(&key) {
-        let mut guard = cache();
-        if let Some(winner) = guard.get(&key, Instant::now()) {
-            return Ok(winner);
-        }
-        guard.insert(key, Arc::clone(&loaded), Instant::now());
-    }
-    Ok(loaded)
+    shared_opened_bundle_cache().open(bundle_dir)
 }

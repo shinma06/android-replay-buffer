@@ -974,6 +974,26 @@ impl Catalog {
         Ok(())
     }
 
+    /// Returns the active lease `lease_id`, or `None` when it was already released or reaped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::Sqlite`] or [`StorageError::CorruptData`].
+    pub fn lease(&self, lease_id: &str) -> Result<Option<LeaseRecord>, StorageError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT lease_id, bundle_id, holder_kind, holder_pid, last_heartbeat_utc
+             FROM leases
+             WHERE lease_id = ?1",
+            params![lease_id],
+            read_lease_sql_row,
+        )
+        .optional()
+        .map_err(|source| StorageError::sqlite("query_lease", source))?
+        .map(decode_lease_row)
+        .transpose()
+    }
+
     /// Releases an active lease by `lease_id`.
     ///
     /// Returns `Ok(true)` if the lease existed and was removed, `Ok(false)` if already gone.

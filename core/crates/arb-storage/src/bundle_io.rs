@@ -1653,10 +1653,13 @@ impl PersistentV2BundleReader {
         matches!(self.columns, LogColumns::WithPackage)
     }
 
-    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, StorageError> {
-        self.conn.lock().map_err(|_| StorageError::CorruptData {
-            reason: "persistent timeline sqlite mutex poisoned".to_owned(),
-        })
+    /// Locks the shared read-only connection. The connection never writes, so a panic in an
+    /// earlier request that poisoned the lock leaves nothing to repair: recover the guard
+    /// instead of reporting a healthy bundle as corrupt.
+    fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -1670,7 +1673,7 @@ impl BundleReader for PersistentV2BundleReader {
     }
 
     fn frames(&self) -> Result<Vec<FrameRecord>, StorageError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_conn();
         frames_on_conn(&conn)
     }
 
@@ -1687,7 +1690,7 @@ impl BundleReader for PersistentV2BundleReader {
         bucket: Option<RecordBucket>,
         range: TimeRange,
     ) -> Result<usize, StorageError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_conn();
         count_logs_on_conn(&conn, bucket, range)
     }
 
@@ -1698,8 +1701,19 @@ impl BundleReader for PersistentV2BundleReader {
         after_seq: Option<u64>,
         limit: Option<usize>,
     ) -> Result<Vec<LogRecord>, StorageError> {
-        let conn = self.lock_conn()?;
+        let conn = self.lock_conn();
         query_logs_after_on_conn(&conn, self.columns, bucket, range, after_seq, limit)
+    }
+
+    /// Whole-bundle scans (package resolver, digests) read through a temporary connection so a
+    /// long scan never holds the shared connection that serves concurrent paged queries.
+    fn query_logs(
+        &self,
+        bucket: Option<RecordBucket>,
+        range: TimeRange,
+        limit: Option<usize>,
+    ) -> Result<Vec<LogRecord>, StorageError> {
+        self.inner.query_logs(bucket, range, limit)
     }
 
     fn query_taps(
@@ -4320,6 +4334,53 @@ mod tests {
             assert!(plan.contains("INTEGER PRIMARY KEY"), "got plan: {plan}");
             assert!(!plan.contains("TEMP B-TREE"), "got plan: {plan}");
         }
+    }
+
+    #[test]
+    fn persistent_reader_recovers_from_a_poisoned_connection_lock() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, logs) = write_count_plan_bundle(&tmp);
+        let reader = super::PersistentV2BundleReader::open(&dest).expect("open persistent");
+        let expected = reader
+            .query_logs_after(None, TimeRange::all(), None, None)
+            .expect("rows before poisoning");
+        assert_eq!(expected.len(), logs.len());
+
+        // A request that panics while holding the read-only connection poisons its lock.
+        let panicked = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _held = reader.conn.lock().expect("first lock");
+                    panic!("simulated request panic while holding the connection");
+                })
+                .join()
+        });
+        assert!(panicked.is_err(), "the helper thread must have panicked");
+        assert!(reader.conn.is_poisoned(), "the lock must be poisoned");
+
+        assert_eq!(
+            reader
+                .query_logs_after(None, TimeRange::all(), None, None)
+                .expect("a poisoned read-only connection is reused, not reported as corrupt"),
+            expected
+        );
+        assert_eq!(
+            reader.count_logs(None, TimeRange::all()).expect("count"),
+            logs.len()
+        );
+    }
+
+    #[test]
+    fn whole_bundle_scans_do_not_wait_for_the_shared_connection() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, logs) = write_count_plan_bundle(&tmp);
+        let reader = super::PersistentV2BundleReader::open(&dest).expect("open persistent");
+        // A paged query is mid-flight on the shared connection; a full scan must not queue.
+        let _paged_query_in_flight = reader.conn.lock().expect("shared connection");
+        let scanned = reader
+            .query_logs(None, TimeRange::all(), None)
+            .expect("full scan through its own connection");
+        assert_eq!(scanned.len(), logs.len());
     }
 
     fn expected_count(logs: &[LogRecord], bucket: Option<RecordBucket>, range: TimeRange) -> usize {

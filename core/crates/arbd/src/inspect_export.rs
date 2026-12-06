@@ -48,8 +48,10 @@ mod opened_bundle_cache;
 mod overview_rows;
 
 pub use opened_bundle_cache::{
-    MAX_OPENED_BUNDLES, OpenedBundleCacheStats, open_bundle_cached, opened_bundle_cache_stats,
-    release_opened_bundles,
+    GcCachePauseGuard, IDLE_REAP_INTERVAL, IDLE_RELEASE, IdleReaper, MAX_OPENED_BUNDLES,
+    OpenedBundleCache, OpenedBundleCacheStats, open_bundle_cached, opened_bundle_cache_len,
+    opened_bundle_cache_stats, pause_opened_bundle_cache_for_gc, release_opened_bundle,
+    release_opened_bundles, shared_opened_bundle_cache, spawn_opened_bundle_reaper,
 };
 
 /// Maximum cached WAV files retained under `<cache_dir>/audio-pcm/`.
