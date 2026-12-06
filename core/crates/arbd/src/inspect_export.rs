@@ -44,7 +44,13 @@ use crate::protocol::{
 };
 use crate::time_util::next_id;
 
+mod opened_bundle_cache;
 mod overview_rows;
+
+pub use opened_bundle_cache::{
+    MAX_OPENED_BUNDLES, OpenedBundleCacheStats, open_bundle_cached, opened_bundle_cache_stats,
+    release_opened_bundles,
+};
 
 /// Maximum cached WAV files retained under `<cache_dir>/audio-pcm/`.
 /// Cache entries younger than this are never evicted by [`prune_cache_dir`].
@@ -1059,14 +1065,23 @@ fn jpeg_tile(png: &[u8]) -> Result<InspectJpegTile, DaemonError> {
     })
 }
 
-pub(super) fn query_log_response(
+/// Builds one `timeline.query_logs` / `bundle.query_logs` response page from `reader`.
+///
+/// The daemon passes a reader from [`open_bundle_cached`]; any [`BundleReader`] yields the same
+/// response fields, so a cached and a freshly opened reader are interchangeable.
+///
+/// # Errors
+///
+/// Returns [`DaemonError::InvalidParams`] for an invalid filter or range, or a storage error
+/// when the timeline cannot be read.
+pub fn query_log_response(
     reader: &dyn BundleReader,
     bucket: Option<RecordBucket>,
     params: &TimelineQueryParams,
     limit: usize,
 ) -> Result<crate::protocol::TimelineLogsResponse, DaemonError> {
     let page = query_logs_with_total(reader, bucket, params, limit)?;
-    let records = reader.display_frames()?;
+    let records = reader.display_frames_shared()?;
     let coordinates = LogCoordinates::new(&records, &reader.manifest_summary().epochs);
     let logs = page
         .logs
@@ -1399,7 +1414,7 @@ fn resolve_log_query_time_range(
     if params.start_frame.is_none() && params.end_frame.is_none() {
         return Ok(range);
     }
-    let frames = reader.display_frames()?;
+    let frames = reader.display_frames_shared()?;
     if frames.is_empty() {
         return Err(DaemonError::InvalidParams(
             "cannot filter by start_frame/end_frame on a bundle with 0 video frames".to_owned(),
@@ -1545,7 +1560,7 @@ fn scan_logs(
     let coordinates = if offset_bounds == (None, None) {
         None
     } else {
-        records = reader.display_frames()?;
+        records = reader.display_frames_shared()?;
         Some(LogCoordinates::new(
             &records,
             &reader.manifest_summary().epochs,

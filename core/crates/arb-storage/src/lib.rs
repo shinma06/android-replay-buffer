@@ -38,6 +38,7 @@ const _: () = {
     assert_send_sync::<ring::RingStore>();
     assert_send_sync::<bundle_io::V2BundleWriter>();
     assert_send_sync::<bundle_io::V2BundleReader>();
+    assert_send_sync::<bundle_io::PersistentV2BundleReader>();
     assert_send_sync::<bundle_io::LegacyBundleReader>();
     assert_send_sync::<catalog::Catalog>();
     assert_send_sync::<catalog::BundleDiskState>();

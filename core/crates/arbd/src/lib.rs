@@ -1882,6 +1882,11 @@ impl DaemonState {
         } else {
             self.lock(&self.user_config, "user config")?.gc_grace_secs
         };
+        // Purging renames and deletes bundle directories; a cached read-only handle would block
+        // that on Windows, so release every cached bundle first. Readers reopen on demand.
+        if !parsed.dry_run {
+            inspect_export::release_opened_bundles();
+        }
         let report = self.catalog.collect_garbage(
             cutoff,
             grace,
@@ -1999,7 +2004,7 @@ impl DaemonState {
             })?);
         }
         let (path, _) = self.resolve_bundle_path(&parsed.bundle_id_or_path)?;
-        let reader = open_bundle(&path)?;
+        let reader = inspect_export::open_bundle_cached(&path)?;
         let bucket = match parsed.bucket.unwrap_or(QueryBucket::All) {
             QueryBucket::Main => Some(RecordBucket::Main),
             QueryBucket::Unanchored => Some(RecordBucket::Unanchored),
