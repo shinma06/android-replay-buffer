@@ -679,11 +679,6 @@ data class TimelineViewerState(
     val outTimeNs: Long = axis.endNs,
     /** Per-stream load status; a stream absent from the map has not been requested ([StreamLoadState.Pending]). */
     val auxStreams: Map<AuxStream, StreamLoadState> = emptyMap(),
-    /** `true` when the MAIN log bucket hit the display limit and rows were dropped. */
-    val mainLogsLimited: Boolean = false,
-    /** `true` when the UNANCHORED log bucket hit the display limit and rows were dropped. */
-    val unanchoredLogsLimited: Boolean = false,
-    val logLimitUnknown: Boolean = false,
 ) {
     val minSelectionNs get() = minOf(1_000_000L, axis.endNs)
     val inFrameIndex get() = axis.frameAt(inTimeNs)
@@ -699,16 +694,6 @@ data class TimelineViewerState(
     val failedAuxStreams: List<AuxStreamFailure>
         get() = AuxStream.entries.mapNotNull { stream ->
             (auxStreams[stream] as? StreamLoadState.Failed)?.let { AuxStreamFailure(stream, it.reason) }
-        }
-
-    /** The log display-limit notice, or `null` when no bucket was cut. */
-    val logLimitNotice: String?
-        get() = if (mainLogsLimited || unanchoredLogsLimited) {
-            StudioLoadMessages.logLimitNotice(LOG_DISPLAY_LIMIT)
-        } else if (logLimitUnknown) {
-            "ログは表示上限の 5,000 行です。続きの有無を確認できませんでした。"
-        } else {
-            null
         }
 
     /**
@@ -1306,19 +1291,22 @@ object TimelineViewerReducer {
         unanchoredLogs: List<LogRecord>,
         mainTaps: List<TapRecord>,
         unanchoredTaps: List<TapRecord>,
-        mainLogsLimited: Boolean = state.mainLogsLimited,
-        unanchoredLogsLimited: Boolean = state.unanchoredLogsLimited,
-        logLimitUnknown: Boolean = state.logLimitUnknown,
     ): TimelineViewerState = state.copy(
-        mainLogsLimited = mainLogsLimited,
-        unanchoredLogsLimited = unanchoredLogsLimited,
-        logLimitUnknown = logLimitUnknown,
-        // Enforce strict separation: never mix unanchored records into main!
-        mainLogs = mainLogs.filter { it.bucket == RecordBucket.MAIN },
-        unanchoredLogs = unanchoredLogs.filter { it.bucket == RecordBucket.UNANCHORED },
-        mainTaps = mainTaps.filter { it.bucket == RecordBucket.MAIN },
-        unanchoredTaps = unanchoredTaps.filter { it.bucket == RecordBucket.UNANCHORED },
+        // Enforce strict separation: never mix unanchored records into main! A list that is already
+        // the state's own, or that is entirely in its bucket, keeps its identity so downstream
+        // consumers (the Studio's structure key) do not see a phantom change on every publish.
+        mainLogs = bucketed(mainLogs, state.mainLogs) { it.bucket == RecordBucket.MAIN },
+        unanchoredLogs = bucketed(unanchoredLogs, state.unanchoredLogs) { it.bucket == RecordBucket.UNANCHORED },
+        mainTaps = bucketed(mainTaps, state.mainTaps) { it.bucket == RecordBucket.MAIN },
+        unanchoredTaps = bucketed(unanchoredTaps, state.unanchoredTaps) { it.bucket == RecordBucket.UNANCHORED },
     )
+
+    private inline fun <T> bucketed(next: List<T>, current: List<T>, inBucket: (T) -> Boolean): List<T> =
+        when {
+            next === current -> current
+            next.all(inBucket) -> next
+            else -> next.filter(inBucket)
+        }
 }
 
 // ---------------- Honest Provenance & Discontinuity Formatters ----------------

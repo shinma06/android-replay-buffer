@@ -252,34 +252,23 @@ class ArbStudioSilentFailureTest {
         assertEquals(0, daemon.transport.count("edit.update_session"))
     }
 
-    // ---------------- A06 (UI side): the 5,000-row display limit is stated ----------------
+    // ---------------- A06 (UI side): no display limit; honesty comes from the bundle ----------------
 
     @Test
-    fun logBucketCutAtTheDisplayLimitShowsTheNoticeAndExactlyFullDoesNot(@TempDir tmp: Path) {
-        val expected = "ログは表示上限（5,000 行）に達したため一部省略しています。上限は区分ごとに適用され、キーワード検索は「操作＆ログ」の取得済み行が対象です。"
-        // 5,003 rows exist: 5,000 are shown, three are cut -> notice.
-        val cut = Daemon(java.nio.file.Files.createDirectory(tmp.resolve("cut")), mainLogCount = 5_003)
-        val cutEditor = openStudioEditor(cut)
+    fun logBucketsBeyondTheOldDisplayLimitLoadInFullWithoutCapOrBanner(@TempDir tmp: Path) {
+        val daemon = Daemon(java.nio.file.Files.createDirectory(tmp.resolve("big")), mainLogCount = 6_003)
+        val editor = openStudioEditor(daemon)
         try {
-            cutEditor.awaitReady()
-            awaitTrue({ "logs never loaded" }) { cutEditor.studioController.viewerState?.mainLogs?.size == 5_000 }
-            val state = assertNotNull(cutEditor.studioController.viewerState)
-            assertTrue(state.mainLogsLimited)
-            assertEquals(expected, cutEditor.studioController.logLimitNotice)
+            editor.awaitReady()
+            awaitTrue({ "logs never loaded" }) { editor.studioController.viewerState?.mainLogs?.size == 6_003 }
+            val controller = editor.studioController
+            assertTrue(controller.timelineWarnings.none { it.contains("上限") || it.contains("省略") }, controller.timelineWarnings.toString())
+            awaitTrue({ "progress never cleared" }) { controller.logLoadProgress == null }
+            // Every loaded row is shown or hidden by a layer chip, never silently cut.
+            awaitTrue({ "rows never classified" }) { controller.logBase.totalRowCount >= 6_003 }
+            assertTrue(controller.shownOfTotalText.contains("全"), controller.shownOfTotalText)
         } finally {
-            cutEditor.dispose()
-        }
-        // Exactly 5,000 rows: nothing is hidden, so no notice.
-        val exact = Daemon(java.nio.file.Files.createDirectory(tmp.resolve("exact")), mainLogCount = 5_000)
-        val exactEditor = openStudioEditor(exact)
-        try {
-            exactEditor.awaitReady()
-            awaitTrue({ "logs never loaded" }) { exactEditor.studioController.viewerState?.mainLogs?.size == 5_000 }
-            awaitTrue({ "probe never ran" }) { exact.transport.calls.count { it.isLimitProbe() } >= 1 }
-            assertTrue(!exactEditor.studioController.viewerState!!.mainLogsLimited)
-            assertNull(exactEditor.studioController.logLimitNotice)
-        } finally {
-            exactEditor.dispose()
+            editor.dispose()
         }
     }
 
@@ -364,7 +353,4 @@ class ArbStudioSilentFailureTest {
             editor.dispose()
         }
     }
-
-    private fun RecordedRpc.isLimitProbe(): Boolean =
-        method == "timeline.query_logs" && params.get("limit")?.asInt == 1
 }

@@ -581,67 +581,45 @@ class ArbT6dUiGlueAuditTest {
     }
 
     @Test
-    fun studioPerAppPackageFilterQueriesSelectedPackageAndIgnoresStaleResults() {
-        val requested = mutableListOf<String?>()
-        val studio = ArbStudioController(
-            onScrub = {},
-            onSeekExact = {},
-            onTrimExport = { _, _ -> },
-            onPngExport = {},
-            onAppPackageFilterChanged = { requested += it },
-        )
+    fun studioLayerChipsReflowLocallyWithoutRequeryingTheDaemon() {
+        val studio = ArbStudioController(onScrub = {}, onSeekExact = {}, onTrimExport = { _, _ -> }, onPngExport = {})
         val apps = listOf(
             AppLogSummary("com.example.app", "app-logs/com.example.app.jsonl", 1_234L, 1L, "aa"),
             AppLogSummary("com.other", "app-logs/com.other.jsonl", 10L, 0L, "bb"),
         )
         studio.renderState(studioState(apps), image = null)
-        assertTrue(studio.isAppPackageFilterVisible)
-        assertEquals(
-            listOf("全アプリ", "com.example.app · 1234 行 · クラッシュ 1", "com.other · 10 行"),
-            studio.appPackageFilterOptions.map { it.label },
-        )
-        assertEquals(0, studio.selectedAppPackageIndex)
-        assertEquals(3, studio.mainLogRowCount)
-
-        studio.selectAppPackageByIndex(1)
-        assertEquals(listOf<String?>("com.example.app"), requested)
-        assertEquals("com.example.app", studio.selectedAppPackage)
-        assertTrue(studio.appPackageFilterLoading)
-        assertEquals(1, studio.selectedAppPackageIndex)
-
-        // Re-selecting the same package does not re-query; unknown packages are rejected.
-        studio.selectAppPackage("com.example.app")
-        studio.selectAppPackage("com.not.listed")
-        assertEquals(1, requested.size)
-
-        val filtered = studioState(apps).mainLogs.filter { it.packageName == "com.example.app" }
-        studio.applyAppPackageLogs("com.other", filtered, emptyList()) // stale -> ignored
-        assertEquals(3, studio.mainLogRowCount)
-        assertTrue(studio.appPackageFilterLoading)
-
-        studio.applyAppPackageLogs("com.example.app", filtered, emptyList())
-        assertFalse(studio.appPackageFilterLoading)
-        assertEquals(2, studio.mainLogRowCount)
-        assertTrue(studio.syncedRows.filter { it.kind == SyncedEventKind.LOG }.all { it.detail in setOf("m1", "m3") })
-
-        studio.selectAppPackageByIndex(0)
-        assertEquals(listOf<String?>("com.example.app", null), requested)
-        assertNull(studio.selectedAppPackage)
+        // Every row of the bundle is classified; nothing is dropped, only shown or hidden.
+        assertEquals(3, studio.logBase.totalRowCount)
+        assertEquals(3, studio.layerCounts.total)
+        assertTrue(studio.shownOfTotalText.endsWith("全 3 行"), studio.shownOfTotalText)
+        val before = studio.syncedRows.size
+        studio.setLayerVisible(io.github.shinma06.arb.state.LogLayer.OS, true)
+        studio.setLayerVisible(io.github.shinma06.arb.state.LogLayer.OTHER_APP, true)
+        assertEquals(3, studio.syncedRows.size, "all layers on shows every row (was $before)")
+        studio.setLayerVisible(io.github.shinma06.arb.state.LogLayer.OS, false)
+        studio.setLayerVisible(io.github.shinma06.arb.state.LogLayer.OTHER_APP, false)
+        studio.setLayerVisible(io.github.shinma06.arb.state.LogLayer.APP, false)
+        studio.setLayerVisible(io.github.shinma06.arb.state.LogLayer.INTERACTION, false)
+        assertEquals(0, studio.syncedRows.size)
+        assertEquals(3, studio.logBase.totalRowCount, "hiding layers never drops rows from the base")
     }
 
     @Test
-    fun studioPerAppFilterHiddenForLegacyAndBundlesWithoutAppLogs() {
+    fun studioTargetAppChoiceReclassifiesLocallyAndIsOfferedOnlyAmongKnownApps() {
         val studio = ArbStudioController(onScrub = {}, onSeekExact = {}, onTrimExport = { _, _ -> }, onPngExport = {})
-        studio.renderState(studioState(emptyList()), image = null)
-        assertFalse(studio.isAppPackageFilterVisible)
-        assertTrue(studio.appPackageFilterOptions.isEmpty())
-
-        val legacy = ArbStudioController(onScrub = {}, onSeekExact = {}, onTrimExport = { _, _ -> }, onPngExport = {})
-        legacy.renderState(
-            studioState(listOf(AppLogSummary("com.example.app", "app-logs/x.jsonl", 1L, 0L, "aa")), legacy = true),
-            image = null,
+        val apps = listOf(
+            AppLogSummary("com.example.app", "app-logs/com.example.app.jsonl", 1_234L, 1L, "aa"),
+            AppLogSummary("com.other", "app-logs/com.other.jsonl", 10L, 0L, "bb"),
         )
-        assertFalse(legacy.isAppPackageFilterVisible, "legacy (RO) bundles have no app-logs sidecars")
+        studio.renderState(studioState(apps), image = null)
+        val offered = studio.targetAppOptions.map { it.packageName }
+        assertTrue("com.example.app" in offered && "com.other" in offered, offered.toString())
+        studio.selectTargetApp("com.other")
+        assertEquals(listOf("com.other"), studio.targetAppOptions.filter { it.selected }.map { it.packageName })
+        assertEquals(3, studio.logBase.totalRowCount)
+        // An unknown package is ignored instead of emptying the timeline.
+        studio.selectTargetApp("com.not.listed")
+        assertEquals(3, studio.logBase.totalRowCount)
     }
 
     // ---------------- Part 2 audit regressions ----------------

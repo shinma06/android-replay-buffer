@@ -32,8 +32,8 @@ import io.github.shinma06.arb.playback.WavFilePcmSource
 import io.github.shinma06.arb.shm.ShmFrameMeta
 import io.github.shinma06.arb.shm.ShmFrame
 import io.github.shinma06.arb.state.AuxStream
+import io.github.shinma06.arb.ui.StudioRightTab
 import io.github.shinma06.arb.state.ExportCompletionInfo
-import io.github.shinma06.arb.state.LOG_DISPLAY_LIMIT
 import io.github.shinma06.arb.state.StreamLoadState
 import io.github.shinma06.arb.state.streamFailureReason
 import io.github.shinma06.arb.state.TimelineViewerReducer
@@ -138,6 +138,11 @@ class ArbBundleFileEditor internal constructor(
     private val timelineWorker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "arb-studio-timeline-$displayTitle").apply { isDaemon = true }
     }
+    // Row building, layer classification and search run here, never on the EDT.
+    private val logComputeWorker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "arb-studio-log-compute-$displayTitle").apply { isDaemon = true }
+    }
+    private val targetAppProvider: AndroidTargetAppProvider = AndroidTargetAppProvider.forProject(project)
     private val audioDecodeWorker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "arb-audio-decode-$displayTitle").apply { isDaemon = true }
     }
@@ -206,22 +211,33 @@ class ArbBundleFileEditor internal constructor(
                 }
             }
         },
-        onSourceJump = { target ->
-            // PSI / FilenameIndex lookups are slow operations: never resolve them on the EDT
-            // (Compose click handlers run there). Navigation itself hops back to the EDT.
-            runOffEdt {
-                val jumped = runCatching { sourceJumpResolver.resolveAndNavigate(target) }.getOrDefault(false)
-                if (!jumped && !disposed) {
-                    publishEdt {
-                        studioController.showError("プロジェクト内に該当ソースが見つかりませんでした: ${target.displayLabel}")
-                    }
-                }
+        onSourceJump = { request ->
+            // The resolver never blocks the caller: PSI work runs in a non-blocking smart-mode read
+            // action and every step (waiting for indexing, opened, several candidates, not found)
+            // comes back here, then hops to the EDT.
+            sourceJumpResolver.resolve(request) { outcome ->
+                publishEdt { if (!disposed) studioController.onSourceJumpOutcome(outcome) }
+            }
+        },
+        onOpenSourceCandidate = { candidate ->
+            if (!sourceJumpResolver.open(candidate)) {
+                studioController.showError("ソースを開けませんでした: ${candidate.fileName}")
             }
         },
         onTimeRangeExport = { range, format ->
             performExport(range, format)
         },
-        onAppPackageFilterChanged = { packageName -> performAppPackageFilter(packageName) },
+        projectApplicationIds = { targetAppProvider.projectApplicationIds() },
+        computeExecutor = { task ->
+            submitGuarded(logComputeWorker) {
+                try {
+                    task()
+                } catch (t: Throwable) {
+                    logger.warn("ARB log timeline recompute failed", t)
+                }
+            }
+        },
+        publishUi = publishEdt,
         onRetryAuxStream = { stream -> retryAuxStream(stream) },
         onRetryEditSave = { retryEditSave() },
         initialBurnTapsOnExport = ArbLocalSettingsState.getInstanceOrNull()?.burnTapsOnExport ?: true,
@@ -522,12 +538,18 @@ class ArbBundleFileEditor internal constructor(
                 updateViewerState { load.applyTo(it) }
             }
             fun loadTaps(bucket: QueryBucket) = runCatching {
-                daemonService.withClient { it.timelineQueryTaps(bundleId, bucket = bucket, limit = LOG_QUERY_LIMIT).taps }
+                daemonService.withClient { it.timelineQueryTaps(bundleId, bucket = bucket, limit = TAP_QUERY_LIMIT).taps }
             }.onFailure {
                 publishEdt {
                     if (!disposed) studioController.showTimelineWarning("タップを取得できませんでした（${bucket.wire}）。映像再生は継続できます。")
                 }
-            }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList()).also { taps ->
+                if (taps.size >= TAP_QUERY_LIMIT) {
+                    publishEdt {
+                        if (!disposed) studioController.showTimelineWarning("タップがプロトコル上限（${TAP_QUERY_LIMIT}件）に達しました。以降のタップは取得できていません。")
+                    }
+                }
+            }
             val mainTaps = loadTaps(QueryBucket.MAIN)
             val unanchoredTaps = loadTaps(QueryBucket.UNANCHORED)
 
@@ -542,37 +564,54 @@ class ArbBundleFileEditor internal constructor(
                 )
             }
 
-            try {
-                val mainLogs = queryLogsPagedWithLimit(
-                    bundleId = bundleId,
-                    bucket = QueryBucket.MAIN,
-                    maxLogs = LOG_QUERY_LIMIT,
-                )
-                if (disposed) return@submitGuarded
-                val unanchoredLogs = queryLogsPagedWithLimit(
-                    bundleId = bundleId,
-                    bucket = QueryBucket.UNANCHORED,
-                    maxLogs = LOG_QUERY_LIMIT,
-                )
-                if (disposed) return@submitGuarded
-
+            // Logs stream in progressively: the first page is on screen at once, the rest of MAIN follows
+            // in the background (throttled), then UNANCHORED (first when its tab is already open).
+            val mainTotal = viewerState?.summary?.logMainCount ?: 0
+            val unanchoredFirst = studioController.activeTab == StudioRightTab.UNANCHORED
+            var mainRows: List<LogRecord> = emptyList()
+            var unanchoredRows: List<LogRecord> = emptyList()
+            fun publishLogs() {
+                val main = mainRows
+                val unanchored = unanchoredRows
                 updateViewerState {
                     TimelineViewerReducer.withBucketedRecords(
                         state = it,
-                        mainLogs = mainLogs.rows,
-                        unanchoredLogs = unanchoredLogs.rows,
+                        mainLogs = main,
+                        unanchoredLogs = unanchored,
                         mainTaps = it.mainTaps,
                         unanchoredTaps = it.unanchoredTaps,
-                        mainLogsLimited = mainLogs.limited,
-                        unanchoredLogsLimited = unanchoredLogs.limited,
-                        logLimitUnknown = mainLogs.limitUnknown || unanchoredLogs.limitUnknown,
                     )
+                }
+            }
+            fun streamMain() {
+                streamBucketLogs(bundleId, QueryBucket.MAIN) { rows, complete ->
+                    mainRows = rows
+                    publishLogs()
+                    publishEdt { if (!disposed) studioController.setLogLoadProgress(rows.size, mainTotal, complete) }
+                }
+            }
+            fun streamUnanchored() {
+                streamBucketLogs(bundleId, QueryBucket.UNANCHORED) { rows, _ ->
+                    unanchoredRows = rows
+                    publishLogs()
+                }
+            }
+            try {
+                if (unanchoredFirst) {
+                    streamUnanchored()
+                    if (disposed) return@submitGuarded
+                    streamMain()
+                } else {
+                    streamMain()
+                    if (disposed) return@submitGuarded
+                    streamUnanchored()
                 }
             } catch (t: Throwable) {
                 if (disposed) return@submitGuarded
                 logger.warn("ARB paged log load failed for $bundleId (video remains active)", t)
                 publishEdt {
                     if (!disposed) {
+                        studioController.setLogLoadProgress(0, 0, complete = true)
                         studioController.showTimelineWarning("ログの読み込みに失敗しました（映像再生は継続できます）: ${t.message}")
                     }
                 }
@@ -643,79 +682,96 @@ class ArbBundleFileEditor internal constructor(
         }
     }
 
-    /** Rows of one log bucket and whether more rows exist beyond the display [LOG_QUERY_LIMIT]. */
-    internal class PagedLogs(val rows: List<LogRecord>, val limited: Boolean, val limitUnknown: Boolean = false)
-
-    /** Follows the same sequence order and limit as a single timeline.query_logs request. */
-    internal fun queryLogsPaged(
-        bundleId: String,
-        bucket: QueryBucket,
-        maxLogs: Int = LOG_QUERY_LIMIT,
-        packageName: String? = null,
-    ): List<LogRecord> = queryLogsPagedWithLimit(bundleId, bucket, maxLogs, packageName).rows
-
     /**
-     * [queryLogsPaged] plus an honest "rows were cut" flag: once [maxLogs] rows were read, one more
-     * row is probed after the last `seq`. An inconclusive probe (error, or an old daemon that
-     * ignores `after_seq`) counts as limited, because the bucket may well be longer.
+     * Reads every row of [bucket] in `after_seq` pages (the page grows from [initialLogPageSize] up to
+     * [LOG_PAGE_MAX], and halves again on a 4 MiB `-32010` response-too-large) and reports the rows read
+     * so far through [onRows]: the first page at once, later ones at most every [LOG_PUBLISH_INTERVAL_MS],
+     * and the final state with `complete = true`. There is no row limit; completeness honesty (gaps,
+     * dropped counts) comes from the bundle itself, not from a client-side cut.
      */
-    internal fun queryLogsPagedWithLimit(
+    internal fun streamBucketLogs(
         bundleId: String,
         bucket: QueryBucket,
-        maxLogs: Int = LOG_QUERY_LIMIT,
-        packageName: String? = null,
-    ): PagedLogs {
-        val rows = queryLogsPagedRows(bundleId, bucket, maxLogs, packageName)
-        if (disposed || rows.size < maxLogs) return PagedLogs(rows, limited = false)
-        val lastSeq = rows.lastOrNull()?.seq ?: return PagedLogs(rows, limited = false)
-        val more = runCatching {
-            daemonService.withClient {
-                it.timelineQueryLogs(bundleId, bucket, limit = 1, packageName = packageName, afterSeq = lastSeq).logs
-            }
-        }.getOrNull()
-        val confirmedExtra = more?.any { it.seq > lastSeq } == true
-        val unknown = more == null || (more.isNotEmpty() && !confirmedExtra)
-        return PagedLogs(rows, limited = confirmedExtra, limitUnknown = unknown)
-    }
-
-    private fun queryLogsPagedRows(
-        bundleId: String,
-        bucket: QueryBucket,
-        maxLogs: Int,
-        packageName: String?,
+        onRows: (rows: List<LogRecord>, complete: Boolean) -> Unit,
     ): List<LogRecord> {
-        val rows = mutableListOf<LogRecord>()
+        val rows = ArrayList<LogRecord>()
         var pageSize = initialLogPageSize.coerceAtLeast(1)
-        var legacy = false
-        while (rows.size < maxLogs && !disposed) {
-            val cursor = if (legacy) null else rows.lastOrNull()?.seq
-            val limit = if (legacy) pageSize else minOf(pageSize, maxLogs - rows.size)
+        var pageCap = LOG_PAGE_MAX.coerceAtLeast(pageSize)
+        var lastPublishNs = 0L
+        var published = false
+        while (!disposed) {
+            val cursor = rows.lastOrNull()?.seq
+            val limit = pageSize
             val page = try {
                 daemonService.withClient {
-                    it.timelineQueryLogs(bundleId, bucket, limit = limit, packageName = packageName, afterSeq = cursor).logs
+                    it.timelineQueryLogs(bundleId, bucket, limit = limit, afterSeq = cursor).logs
                 }
             } catch (e: ArbdRpcException) {
                 if (!isResponseTooLargeError(e) || limit <= 1) throw e
                 pageSize = (limit / 2).coerceAtLeast(1)
+                pageCap = pageSize
                 continue
-            }
-            if (legacy) {
-                if (page.size == limit && limit < maxLogs) {
-                    publishEdt {
-                        if (!disposed) studioController.showTimelineWarning("旧デーモンの応答上限によりログの先頭 ${page.size} 件を表示しています。")
-                    }
-                }
-                return if (page.size >= rows.size) page else rows
             }
             if (cursor != null && page.firstOrNull()?.let { it.seq <= cursor } == true) {
-                // Older daemons ignore after_seq. Request the original bounded result in one call.
-                legacy = true
-                pageSize = maxLogs
-                continue
+                // A daemon that predates `after_seq` repeats its first page. Never duplicate rows: take one
+                // large page from the start instead (it already contains everything read so far).
+                return readLogsFromLegacyDaemon(bundleId, bucket, rows, onRows)
             }
             rows.addAll(page)
-            if (page.size < limit) break
+            val complete = page.size < limit
+            val now = System.nanoTime()
+            if (complete || !published || now - lastPublishNs >= LOG_PUBLISH_INTERVAL_MS * 1_000_000L) {
+                onRows(ArrayList(rows), complete)
+                published = true
+                lastPublishNs = now
+            }
+            if (complete) return rows
+            pageSize = (pageSize * 2).coerceAtMost(pageCap)
         }
+        return rows
+    }
+
+    /**
+     * A daemon that ignores `after_seq` can only serve the head of the bucket, so ask for the largest page it
+     * allows ([LEGACY_DAEMON_LOG_LIMIT], halved on a 4 MiB `-32010`) once, replace [rows] with it when it is
+     * longer, and say honestly how many rows were obtained.
+     */
+    private fun readLogsFromLegacyDaemon(
+        bundleId: String,
+        bucket: QueryBucket,
+        rows: MutableList<LogRecord>,
+        onRows: (rows: List<LogRecord>, complete: Boolean) -> Unit,
+    ): List<LogRecord> {
+        var limit = LEGACY_DAEMON_LOG_LIMIT
+        var page: List<LogRecord>
+        while (true) {
+            try {
+                val size = limit
+                page = daemonService.withClient { it.timelineQueryLogs(bundleId, bucket, limit = size, afterSeq = null).logs }
+                break
+            } catch (e: ArbdRpcException) {
+                if (!isResponseTooLargeError(e) || limit <= 1) throw e
+                limit /= 2
+            }
+        }
+        if (page.size > rows.size) {
+            rows.clear()
+            rows.addAll(page)
+        }
+        val complete = page.size < limit
+        val count = rows.size
+        publishEdt {
+            if (!disposed) {
+                studioController.showTimelineWarning(
+                    if (complete) {
+                        "旧デーモンに接続しているため、ログ ${count} 件を一括で読み込みました。デーモンを更新してください。"
+                    } else {
+                        "旧デーモンのためログの先頭 ${count} 件のみ読み込めました。デーモンを更新してください。"
+                    },
+                )
+            }
+        }
+        onRows(ArrayList(rows), true)
         return rows
     }
 
@@ -855,49 +911,6 @@ class ArbBundleFileEditor internal constructor(
                 if (disposed) return@publishEdt
                 val latest = pendingFrame.take() ?: return@publishEdt
                 studioController.applyFramePublished(latest.meta, latest.bitmap, latest.width, latest.height)
-            }
-        }
-    }
-
-    private fun performAppPackageFilter(packageName: String?) {
-        val current = viewerState ?: return
-        submitGuarded(timelineWorker) {
-            if (disposed) return@submitGuarded
-            try {
-                val mainLogs = queryLogsPagedWithLimit(
-                    bundleId = current.bundleId,
-                    bucket = QueryBucket.MAIN,
-                    maxLogs = LOG_QUERY_LIMIT,
-                    packageName = packageName,
-                )
-                if (disposed) return@submitGuarded
-                val unanchoredLogs = queryLogsPagedWithLimit(
-                    bundleId = current.bundleId,
-                    bucket = QueryBucket.UNANCHORED,
-                    maxLogs = LOG_QUERY_LIMIT,
-                    packageName = packageName,
-                )
-                if (disposed) return@submitGuarded
-                publishEdt {
-                    if (!disposed) {
-                        studioController.applyAppPackageLogs(
-                            packageName,
-                            mainLogs.rows,
-                            unanchoredLogs.rows,
-                            mainLimited = mainLogs.limited,
-                            unanchoredLimited = unanchoredLogs.limited,
-                            limitUnknown = mainLogs.limitUnknown || unanchoredLogs.limitUnknown,
-                        )
-                    }
-                }
-            } catch (t: Throwable) {
-                if (disposed) return@submitGuarded
-                logger.warn("ARB timeline.query_logs(package=$packageName) failed", t)
-                publishEdt {
-                    if (!disposed) {
-                        studioController.appPackageFilterFailed(packageName, "アプリ別ログの取得に失敗しました: ${t.message}")
-                    }
-                }
             }
         }
     }
@@ -1139,6 +1152,9 @@ class ArbBundleFileEditor internal constructor(
 
     override fun deselectNotify() = studioController.cancelGesture()
 
+    /** Switching back to this tab returns keyboard focus to the Studio root so Space / arrows work at once. */
+    override fun selectNotify() = studioController.requestRootFocus()
+
     override fun dispose() {
         studioController.cancelGesture()
         val ctrl: PlaybackController?
@@ -1156,7 +1172,9 @@ class ArbBundleFileEditor internal constructor(
         // Queued tasks bail out on `disposed` (see [submitWork]).
         worker.shutdown()
         timelineWorker.shutdown()
+        logComputeWorker.shutdown()
         audioDecodeWorker.shutdown()
+        (sourceJumpResolver as? com.intellij.openapi.Disposable)?.let { runCatching { com.intellij.openapi.util.Disposer.dispose(it) } }
 
         runOffEdt {
             runCatching { ctrl?.close() }
@@ -1211,8 +1229,19 @@ class ArbBundleFileEditor internal constructor(
             }
 
 
-        const val LOG_QUERY_LIMIT: Int = LOG_DISPLAY_LIMIT
         const val INITIAL_LOG_PAGE_SIZE: Int = 500
+
+        /** Largest log page; pages grow from [INITIAL_LOG_PAGE_SIZE] toward it while the first rows are already shown. */
+        const val LOG_PAGE_MAX: Int = 2_500
+
+        /** The daemon's `MAX_QUERY_LIMIT` for taps (there is no tap cursor). */
+        const val TAP_QUERY_LIMIT: Int = 100_000
+
+        /** The daemon's `MAX_QUERY_LIMIT` for logs: the one big page asked of a daemon that ignores `after_seq`. */
+        const val LEGACY_DAEMON_LOG_LIMIT: Int = 100_000
+
+        /** Streamed log pages reach the UI at most this often. */
+        const val LOG_PUBLISH_INTERVAL_MS: Long = 150L
         // Matches `arbd`'s `RPC_ERR_RESPONSE_TOO_LARGE` structured error code (-32010).
         const val RPC_ERR_RESPONSE_TOO_LARGE: Int = -32010
 

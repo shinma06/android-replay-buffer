@@ -119,7 +119,10 @@ class StudioDaemon(
 }
 
 private val noopJump = object : SourceJumpResolver {
-    override fun resolveAndNavigate(target: io.github.shinma06.arb.state.SourceJumpTarget): Boolean = false
+    override fun resolve(
+        request: io.github.shinma06.arb.state.SourceJumpRequest,
+        onOutcome: (io.github.shinma06.arb.state.SourceJumpOutcome) -> Unit,
+    ) = onOutcome(io.github.shinma06.arb.state.SourceJumpOutcome.NotFound(request.label))
 }
 
 /** Opens a Studio editor against [daemon]; [publishEdt] defaults to running inline (deterministic). */

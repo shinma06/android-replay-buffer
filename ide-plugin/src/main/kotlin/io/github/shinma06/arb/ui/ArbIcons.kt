@@ -39,7 +39,23 @@ enum class ArbIcons(val swing: Icon) {
     NextFrame(AllIcons.Actions.Forward),
     Loop(AllIcons.Actions.Refresh),
     Export(AllIcons.Actions.Upload),
-    OpenImage(AllIcons.FileTypes.Image);
+    OpenImage(AllIcons.FileTypes.Image),
+
+    // Log timeline (Studio right pane). One entry per meaning, shared by every surface.
+    /** Jump from a log line to its source code. */
+    JumpToSource(AllIcons.Actions.EditSource),
+
+    /** Return the log list to the line of the current video time. */
+    ReturnToPlayhead(AllIcons.General.Locate),
+    Search(AllIcons.Actions.Find),
+    SearchNext(AllIcons.Actions.NextOccurence),
+    SearchPrevious(AllIcons.Actions.PreviousOccurence),
+
+    /** Layer / severity filtering of the log list. */
+    FilterLayer(AllIcons.General.Filter),
+    CopyLog(AllIcons.Actions.Copy),
+    Expand(AllIcons.General.ArrowDown),
+    Collapse(AllIcons.General.ArrowUp);
 
     val key: IconKey by lazy { IntelliJIconKey.fromPlatformIcon(swing, AllIcons::class.java) }
 

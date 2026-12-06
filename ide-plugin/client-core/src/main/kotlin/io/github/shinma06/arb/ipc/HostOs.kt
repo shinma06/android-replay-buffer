@@ -4,10 +4,19 @@ package io.github.shinma06.arb.ipc
  * Single OS and CPU architecture detection point for `ide-plugin`.
  * Callers select per-OS path/IPC implementations through [HostOs] instead of branching ad hoc.
  */
-enum class HostOs(val bundleSlug: String, val executableExtension: String, val usesExecuteBit: Boolean) {
-    MACOS("macos", "", usesExecuteBit = true),
+enum class HostOs(
+    val bundleSlug: String,
+    val executableExtension: String,
+    val usesExecuteBit: Boolean,
+    /** `true` when the platform's primary shortcut modifier is Command (`Cmd+F`, `Cmd+Click`), else Control. */
+    val usesCommandAsPrimaryModifier: Boolean = false,
+) {
+    MACOS("macos", "", usesExecuteBit = true, usesCommandAsPrimaryModifier = true),
     LINUX("linux", "", usesExecuteBit = true),
     WINDOWS("windows", ".exe", usesExecuteBit = false);
+
+    /** Label of the platform's primary shortcut modifier as shown in tooltips (`Cmd` / `Ctrl`). */
+    val primaryModifierLabel: String get() = if (usesCommandAsPrimaryModifier) "Cmd" else "Ctrl"
 
     /** Host file name of the executable [base] (`arbd` -> `arbd.exe` on Windows). */
     fun executableName(base: String): String = "$base$executableExtension"

@@ -312,20 +312,27 @@ class LogLayerClassifierTest {
 
     @Test
     fun reusedPidCrashesDoNotStealEachOthersContext() {
+        // Context lines carry NO package, and the crash rows carry none either: the owner of pid 700
+        // is decided purely by where each CrashMarker is seeded. If the markers were both seeded at
+        // position 0 again ("last one wins"), the lines before the first crash would flip to
+        // OTHER_APP and the second crash's context would leak into APP.
         val rows = listOf(
-            log(1, pid = 700, pkg = app),
-            crashRow(2, 20, pid = 700, pkg = app),
-            log(3, pid = 700, pkg = other),
-            crashRow(4, 40, pid = 700, pkg = other),
+            log(1, pid = 700),
+            crashRow(2, 20, pid = 700, pkg = null),
+            log(3, pid = 700),
+            crashRow(4, 40, pid = 700, pkg = null),
         )
         val crashes = listOf(
             CrashMarker(boottimeNs = 20, processName = app, packageName = app, pid = 700, exceptionClass = "E", message = "m", sourceLogSeq = 2),
             CrashMarker(boottimeNs = 40, processName = other, packageName = other, pid = 700, exceptionClass = "E", message = "m", sourceLogSeq = 4),
         )
-        assertEquals(
-            listOf(LogLayer.APP, LogLayer.APP, LogLayer.OTHER_APP, LogLayer.OTHER_APP),
-            layersOf(classify(rows, crashes = crashes)),
-        )
+        val layers = layersOf(classify(rows, crashes = crashes))
+        // The target app's own crash and the context line before it stay APP (not hidden in OTHER_APP);
+        // the other app's crash is attributed to the other app.
+        assertEquals(LogLayer.APP, layers[0], "context before the target app's crash")
+        assertEquals(LogLayer.APP, layers[1], "the target app's crash")
+        assertEquals(LogLayer.APP, layers[2], "the context between the crashes still belongs to the first owner")
+        assertEquals(LogLayer.OTHER_APP, layers[3], "the other app's crash")
     }
 
     @Test
