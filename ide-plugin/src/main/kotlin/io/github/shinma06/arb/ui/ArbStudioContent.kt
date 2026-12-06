@@ -42,6 +42,8 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -51,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,16 +148,30 @@ internal fun ArbStudioController.handleStudioKey(
     primary: Boolean = false,
     shift: Boolean = false,
 ): Boolean {
-    // The source candidate list is modal: it owns the arrow keys, Enter and Escape until it closes.
-    if (sourceChoices != null) {
-        when (key) {
-            Key.DirectionUp -> moveSourceChoice(-1)
-            Key.DirectionDown -> moveSourceChoice(1)
-            Key.Enter, Key.NumPadEnter -> chooseSourceCandidate()
-            Key.Escape -> dismissSourceChoices()
-            else -> return textFieldHasFocus.not()
+    // A trim handle / playhead gesture (or an uncommitted trim preview) outranks every other key, popovers
+    // and the search shortcut included: `Escape` cancels it (and the popovers with it), the rest is swallowed
+    // so nothing can interleave with the gesture (Stateright S7).
+    if (!textFieldHasFocus && (gestureActive || trimPreview != null)) {
+        if (key == Key.Escape) {
+            cancelGesture()
+            dismissSourceChoices()
+            appPopoverOpen = false
         }
         return true
+    }
+    // The source candidate list is modal: it owns the arrow keys, Enter and Escape until it closes.
+    if (sourceChoices != null) {
+        when {
+            key == Key.DirectionUp -> moveSourceChoice(-1)
+            key == Key.DirectionDown -> moveSourceChoice(1)
+            key == Key.Enter || key == Key.NumPadEnter -> chooseSourceCandidate()
+            key == Key.Escape -> dismissSourceChoices()
+            // Space is not the popover's key: it closes the list and toggles playback like everywhere else.
+            key == Key.Spacebar && !primary && !textFieldHasFocus -> dismissSourceChoices()
+            key == Key.Spacebar -> return false
+            else -> return textFieldHasFocus.not()
+        }
+        if (key != Key.Spacebar) return true
     }
     if (key == Key.Escape && appPopoverOpen) {
         appPopoverOpen = false
@@ -178,13 +195,10 @@ internal fun ArbStudioController.handleStudioKey(
             else -> false
         }
     }
-    if (gestureActive || trimPreview != null) {
-        if (key == Key.Escape) cancelGesture()
-        return true
-    }
     val logsTab = activeTab == StudioRightTab.EVENTS_AND_LOGS
     when (key) {
-        Key.Spacebar -> togglePlayPause()
+        // `Ctrl+Space` is the IDE's completion shortcut on Windows/Linux: never a playback toggle.
+        Key.Spacebar -> if (primary) return false else togglePlayPause()
         Key.DirectionLeft -> stepFrame(-1)
         Key.DirectionRight -> stepFrame(1)
         Key.DirectionUp -> if (logsTab) selectRelativeRow(-1) else return false
@@ -224,7 +238,7 @@ fun ArbStudioContent(controller: ArbStudioController) {
         }
     }
 
-    StudioKeyboardHost(controller, Modifier.fillMaxSize()) { focusRequester, onSearchFocusChanged ->
+    StudioKeyboardHost(controller, Modifier.fillMaxSize()) { onSearchFocusChanged ->
         // 1. Clean single-row Studio Header (~38dp)
         StudioHeaderBar(controller = controller, state = state)
 
@@ -316,16 +330,7 @@ fun ArbStudioContent(controller: ArbStudioController) {
                 Column(
                     modifier = Modifier
                         .weight(splitFraction.coerceIn(0.30f, 0.78f))
-                        .fillMaxHeight()
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    if (awaitPointerEvent().type == PointerEventType.Press) {
-                                        runCatching { focusRequester.requestFocus() }
-                                    }
-                                }
-                            }
-                        },
+                        .fillMaxHeight(),
                 ) {
                     VideoStageViewport(
                         controller = controller,
@@ -369,7 +374,6 @@ fun ArbStudioContent(controller: ArbStudioController) {
                     controller = controller,
                     state = state,
                     onSearchFocusChanged = onSearchFocusChanged,
-                    rootFocusRequester = focusRequester,
                     modifier = Modifier
                         .weight((1f - splitFraction).coerceIn(0.22f, 0.70f))
                         .fillMaxHeight(),
@@ -389,19 +393,65 @@ fun ArbStudioContent(controller: ArbStudioController) {
 }
 
 /**
+ * Regions of the Studio that keep keyboard focus (and the pointer gesture) to themselves: the search field,
+ * the candidate popover and the expanded row's selectable text. A press anywhere else in the Studio hands
+ * focus back to the root (see [StudioKeyboardHost]).
+ */
+internal class StudioFocusZones {
+    private val zones = HashMap<String, LayoutCoordinates>()
+
+    fun update(id: String, coordinates: LayoutCoordinates) {
+        zones[id] = coordinates
+    }
+
+    fun remove(id: String) {
+        zones.remove(id)
+    }
+
+    /** Whether [position] (in [root]'s coordinates) lies inside the zone [only], or inside any zone but [except]. */
+    fun contains(root: LayoutCoordinates, position: Offset, only: String? = null, except: String? = null): Boolean =
+        zones.entries.any { (zoneId, zone) ->
+            (only == null || only == zoneId) && zoneId != except && zone.isAttached && root.isAttached &&
+                root.localBoundingBoxOf(zone, clipBounds = false).contains(position)
+        }
+}
+
+internal val LocalStudioFocusZones = staticCompositionLocalOf<StudioFocusZones?> { null }
+
+internal const val ZONE_SEARCH = "search"
+internal const val ZONE_SOURCE_CHOICES = "source-choices"
+internal const val ZONE_EXPANDED_TEXT = "expanded-text"
+private const val ZONE_COMBO = "combo"
+
+/** Marks this node as a [StudioFocusZones] region named [id]. */
+@Composable
+internal fun Modifier.studioFocusZone(id: String): Modifier {
+    val zones = LocalStudioFocusZones.current ?: return this
+    DisposableEffect(zones, id) { onDispose { zones.remove(id) } }
+    return onGloballyPositioned { zones.update(id, it) }
+}
+
+/**
  * The Studio's keyboard root: owns the root focus requester (Space / arrows / `I` / `O` work whenever
  * it is focused), reacts to focus-return requests, debounces the log search field and routes every key
  * through [handleStudioKey] before any child sees it.
+ *
+ * Its pointer handler (Final pass, so it runs after any child that grabbed focus during the same
+ * gesture) covers the whole Studio, header and bottom dock included: a press or wheel anywhere outside
+ * the [StudioFocusZones] hands focus back to the root, so Space keeps toggling playback instead of typing
+ * into the search field or re-activating a control. A press outside the candidate popover also closes it.
  */
 @Composable
 internal fun StudioKeyboardHost(
     controller: ArbStudioController,
     modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.(focusRequester: FocusRequester, onSearchFocusChanged: (Boolean) -> Unit) -> Unit,
+    content: @Composable ColumnScope.(onSearchFocusChanged: (Boolean) -> Unit) -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
     val primaryIsCommand = remember { HostOs.detect().usesCommandAsPrimaryModifier }
     var searchHasFocus by remember { mutableStateOf(false) }
+    val zones = remember { StudioFocusZones() }
+    var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     // Anything that wants Space / arrows to work again (a selection change, a vanished row, Escape in the
@@ -422,6 +472,7 @@ internal fun StudioKeyboardHost(
     Column(
         modifier = modifier
             .background(ArbJewelPalette.panelBackground())
+            .onGloballyPositioned { rootCoordinates = it }
             .focusRequester(focusRequester)
             .onPreviewKeyEvent { event ->
                 val primary = if (primaryIsCommand) event.isMetaPressed else event.isCtrlPressed
@@ -429,7 +480,8 @@ internal fun StudioKeyboardHost(
                 when {
                     foreign -> false
                     // Space: KeyDown toggles playback, KeyUp is consumed too so no focused child ever sees
-                    // half a keystroke (which would click the last-focused button).
+                    // half a keystroke (which would click the last-focused button). Ctrl+Space (the IDE's
+                    // completion shortcut off macOS) is left alone.
                     event.key == Key.Spacebar && !searchHasFocus && !primary ->
                         if (event.type == KeyEventType.KeyDown) controller.handleStudioKey(event.key, false) else true
                     event.type != KeyEventType.KeyDown -> false
@@ -437,9 +489,31 @@ internal fun StudioKeyboardHost(
                     else -> controller.handleStudioKey(event.key, searchHasFocus, shift = event.isShiftPressed)
                 }
             }
+            .pointerInput(controller) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        if (event.type != PointerEventType.Press && event.type != PointerEventType.Scroll) continue
+                        val root = rootCoordinates ?: continue
+                        val position = event.changes.firstOrNull()?.position ?: continue
+                        if (event.type == PointerEventType.Press && controller.sourceChoices != null &&
+                            !zones.contains(root, position, only = ZONE_SOURCE_CHOICES)
+                        ) {
+                            controller.dismissSourceChoices(restoreFocus = false)
+                        }
+                        // The candidate popover only matters for dismissal: clicking one of its entries closes it,
+                        // so keyboard focus must come back to the root like after any other click.
+                        if (!zones.contains(root, position, except = ZONE_SOURCE_CHOICES)) {
+                            runCatching { focusRequester.requestFocus() }
+                        }
+                    }
+                }
+            }
             .focusable(),
     ) {
-        content(focusRequester) { searchHasFocus = it }
+        CompositionLocalProvider(LocalStudioFocusZones provides zones) {
+            content { searchHasFocus = it }
+        }
     }
 }
 
@@ -533,7 +607,7 @@ private fun StudioHeaderBar(
                     selectedIndex = formats.indexOf(controller.selectedExportFormat).coerceAtLeast(0),
                     onSelectedItemChange = { controller.selectExportFormat(formats[it]) },
                     enabled = controller.hasVideo && !controller.isExporting,
-                    modifier = Modifier.width(114.dp),
+                    modifier = Modifier.width(114.dp).studioFocusZone(ZONE_COMBO),
                 )
             }
             DefaultButton(
@@ -884,30 +958,10 @@ internal fun RightEventsAndLogsPane(
     controller: ArbStudioController,
     state: TimelineViewerState?,
     onSearchFocusChanged: (Boolean) -> Unit,
-    rootFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
-    var paneCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var searchBounds by remember { mutableStateOf<Rect?>(null) }
     Column(
-        modifier = modifier
-            .background(ArbJewelPalette.panelBackground())
-            .onGloballyPositioned { paneCoordinates = it }
-            // Pressing or wheel-scrolling anywhere in the pane except the search field hands keyboard focus
-            // back to the Studio root, so Space keeps toggling playback instead of re-activating a control.
-            // Final pass: it runs after any child that grabbed focus during the same gesture.
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
-                        if (event.type == PointerEventType.Press || event.type == PointerEventType.Scroll) {
-                            val position = event.changes.firstOrNull()?.position
-                            val inSearch = position != null && searchBounds?.contains(position) == true
-                            if (!inSearch) runCatching { rootFocusRequester.requestFocus() }
-                        }
-                    }
-                }
-            },
+        modifier = modifier.background(ArbJewelPalette.panelBackground()),
     ) {
         // Tab strip: 操作＆ログ / 時刻不明 (N) / 詳細
         Row(
@@ -957,7 +1011,6 @@ internal fun RightEventsAndLogsPane(
                 StudioLogPane(
                     controller = controller,
                     onSearchFocusChanged = onSearchFocusChanged,
-                    onSearchBoundsChanged = { local -> searchBounds = paneCoordinates?.let { pane -> pane.localBoundingBoxOf(local, clipBounds = false) } },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             }
@@ -1136,7 +1189,7 @@ private fun DiscontinuityPill(event: DiscontinuityEvent) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BottomMultiTrackDock(
+internal fun BottomMultiTrackDock(
     controller: ArbStudioController,
     state: TimelineViewerState?,
 ) {

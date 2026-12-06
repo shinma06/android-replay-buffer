@@ -1292,12 +1292,21 @@ object TimelineViewerReducer {
         mainTaps: List<TapRecord>,
         unanchoredTaps: List<TapRecord>,
     ): TimelineViewerState = state.copy(
-        // Enforce strict separation: never mix unanchored records into main!
-        mainLogs = mainLogs.filter { it.bucket == RecordBucket.MAIN },
-        unanchoredLogs = unanchoredLogs.filter { it.bucket == RecordBucket.UNANCHORED },
-        mainTaps = mainTaps.filter { it.bucket == RecordBucket.MAIN },
-        unanchoredTaps = unanchoredTaps.filter { it.bucket == RecordBucket.UNANCHORED },
+        // Enforce strict separation: never mix unanchored records into main! A list that is already
+        // the state's own, or that is entirely in its bucket, keeps its identity so downstream
+        // consumers (the Studio's structure key) do not see a phantom change on every publish.
+        mainLogs = bucketed(mainLogs, state.mainLogs) { it.bucket == RecordBucket.MAIN },
+        unanchoredLogs = bucketed(unanchoredLogs, state.unanchoredLogs) { it.bucket == RecordBucket.UNANCHORED },
+        mainTaps = bucketed(mainTaps, state.mainTaps) { it.bucket == RecordBucket.MAIN },
+        unanchoredTaps = bucketed(unanchoredTaps, state.unanchoredTaps) { it.bucket == RecordBucket.UNANCHORED },
     )
+
+    private inline fun <T> bucketed(next: List<T>, current: List<T>, inBucket: (T) -> Boolean): List<T> =
+        when {
+            next === current -> current
+            next.all(inBucket) -> next
+            else -> next.filter(inBucket)
+        }
 }
 
 // ---------------- Honest Provenance & Discontinuity Formatters ----------------

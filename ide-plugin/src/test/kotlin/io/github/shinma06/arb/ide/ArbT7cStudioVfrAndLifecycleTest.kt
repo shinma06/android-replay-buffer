@@ -853,10 +853,20 @@ class ArbT7cStudioVfrAndLifecycleTest {
             assertTrue(requestedLimits.any { it <= 17 }, "adaptively halved page size after frame-cap error: $requestedLimits")
 
             legacy.set(true)
+            // A daemon that ignores `after_seq` is asked once for the largest page it can answer (halved on the
+            // 4 MiB cap) instead of stopping at the 500-row first page; the notice reports the real count.
+            requestedLimits.clear()
             val partial = editor.streamBucketLogs("huge-lines", io.github.shinma06.arb.model.QueryBucket.MAIN) { _, _ -> }
-            assertTrue(partial.size in 1..39)
+            assertTrue(partial.size in 1..40)
             assertEquals((1L..partial.size.toLong()).toList(), partial.map { it.seq })
-            assertTrue(editor.studioController.timelineWarnings.any { it.contains("旧デーモン") })
+            assertTrue(
+                requestedLimits.any { it >= ArbBundleFileEditor.LEGACY_DAEMON_LOG_LIMIT / 2 },
+                "one big page was asked of the legacy daemon: $requestedLimits",
+            )
+            assertTrue(
+                editor.studioController.timelineWarnings.any { it.contains("旧デーモン") && it.contains("${partial.size} 件") },
+                editor.studioController.timelineWarnings.toString(),
+            )
         } finally {
             editor.dispose()
             rpc.close()
@@ -933,10 +943,11 @@ class ArbT7cStudioVfrAndLifecycleTest {
             assertEquals(16, published.first(), "the first page is published immediately")
             assertEquals(300, published.last())
 
-            // A daemon that ignores `after_seq` repeats its first page: stop with that page, never duplicate rows.
+            // A daemon that ignores `after_seq` repeats its first page: one big page replaces the paging (no
+            // 16-row stop, no duplicate rows); the notice (publishEdt is dropped here) is asserted above.
             legacy.set(true)
             val legacyRows = editor.streamBucketLogs("reversed", io.github.shinma06.arb.model.QueryBucket.MAIN) { _, _ -> }
-            assertEquals((1L..16L).toList(), legacyRows.map { it.seq })
+            assertEquals((1L..300L).toList(), legacyRows.map { it.seq })
             legacy.set(false)
         } finally {
             editor.dispose()

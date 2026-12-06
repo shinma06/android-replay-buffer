@@ -54,6 +54,14 @@ class ArbStudioControllerOrderingTest {
                 io.github.shinma06.arb.state.AuxStream.entries.all { s.streamState(it) !is io.github.shinma06.arb.state.StreamLoadState.Pending }
             } == true
         }
+        // The paged log stream posts its own EDT work (rows, progress); let it finish so a later
+        // `edt.pending` assertion only sees what the test itself caused.
+        awaitTrue({ "log stream never finished" }) {
+            edt.drain()
+            editor.studioController.viewerState?.let { it.mainLogs.size >= it.summary.logMainCount } == true
+        }
+        Thread.sleep(100)
+        edt.drain()
         return editor to daemon
     }
 

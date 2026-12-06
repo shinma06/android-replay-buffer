@@ -713,12 +713,9 @@ class ArbBundleFileEditor internal constructor(
                 continue
             }
             if (cursor != null && page.firstOrNull()?.let { it.seq <= cursor } == true) {
-                // A daemon that predates `after_seq` repeats its first page: stop instead of duplicating rows.
-                publishEdt {
-                    if (!disposed) studioController.showTimelineWarning("旧デーモンのためログの先頭 ${rows.size} 件のみ読み込めました。デーモンを更新してください。")
-                }
-                onRows(ArrayList(rows), true)
-                return rows
+                // A daemon that predates `after_seq` repeats its first page. Never duplicate rows: take one
+                // large page from the start instead (it already contains everything read so far).
+                return readLogsFromLegacyDaemon(bundleId, bucket, rows, onRows)
             }
             rows.addAll(page)
             val complete = page.size < limit
@@ -731,6 +728,50 @@ class ArbBundleFileEditor internal constructor(
             if (complete) return rows
             pageSize = (pageSize * 2).coerceAtMost(pageCap)
         }
+        return rows
+    }
+
+    /**
+     * A daemon that ignores `after_seq` can only serve the head of the bucket, so ask for the largest page it
+     * allows ([LEGACY_DAEMON_LOG_LIMIT], halved on a 4 MiB `-32010`) once, replace [rows] with it when it is
+     * longer, and say honestly how many rows were obtained.
+     */
+    private fun readLogsFromLegacyDaemon(
+        bundleId: String,
+        bucket: QueryBucket,
+        rows: MutableList<LogRecord>,
+        onRows: (rows: List<LogRecord>, complete: Boolean) -> Unit,
+    ): List<LogRecord> {
+        var limit = LEGACY_DAEMON_LOG_LIMIT
+        var page: List<LogRecord>
+        while (true) {
+            try {
+                val size = limit
+                page = daemonService.withClient { it.timelineQueryLogs(bundleId, bucket, limit = size, afterSeq = null).logs }
+                break
+            } catch (e: ArbdRpcException) {
+                if (!isResponseTooLargeError(e) || limit <= 1) throw e
+                limit /= 2
+            }
+        }
+        if (page.size > rows.size) {
+            rows.clear()
+            rows.addAll(page)
+        }
+        val complete = page.size < limit
+        val count = rows.size
+        publishEdt {
+            if (!disposed) {
+                studioController.showTimelineWarning(
+                    if (complete) {
+                        "旧デーモンに接続しているため、ログ ${count} 件を一括で読み込みました。デーモンを更新してください。"
+                    } else {
+                        "旧デーモンのためログの先頭 ${count} 件のみ読み込めました。デーモンを更新してください。"
+                    },
+                )
+            }
+        }
+        onRows(ArrayList(rows), true)
         return rows
     }
 
@@ -1195,6 +1236,9 @@ class ArbBundleFileEditor internal constructor(
 
         /** The daemon's `MAX_QUERY_LIMIT` for taps (there is no tap cursor). */
         const val TAP_QUERY_LIMIT: Int = 100_000
+
+        /** The daemon's `MAX_QUERY_LIMIT` for logs: the one big page asked of a daemon that ignores `after_seq`. */
+        const val LEGACY_DAEMON_LOG_LIMIT: Int = 100_000
 
         /** Streamed log pages reach the UI at most this often. */
         const val LOG_PUBLISH_INTERVAL_MS: Long = 150L

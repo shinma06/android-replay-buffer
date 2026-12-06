@@ -331,6 +331,7 @@ class LogLayerClassifierTest {
         // the other app's crash is attributed to the other app.
         assertEquals(LogLayer.APP, layers[0], "context before the target app's crash")
         assertEquals(LogLayer.APP, layers[1], "the target app's crash")
+        assertEquals(LogLayer.APP, layers[2], "the context between the crashes still belongs to the first owner")
         assertEquals(LogLayer.OTHER_APP, layers[3], "the other app's crash")
     }
 

@@ -25,6 +25,7 @@ import io.github.shinma06.arb.state.SourceJumpRequest
 import io.github.shinma06.arb.state.SyncFollowMode
 import io.github.shinma06.arb.state.SyncedEventKind
 import io.github.shinma06.arb.state.TimelineViewerState
+import io.github.shinma06.arb.state.TrimEdge
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -303,5 +304,130 @@ class ArbStudioLogTimelineControllerTest {
         c.copyRowText(c.syncedRows.first { it.detail == "line 3" })
         val copied = assertNotNull(calls.copied)
         assertTrue(copied.contains("Shop") && copied.endsWith(": line 3"), copied)
+    }
+
+    // ---- M1: a rebase superseded by a search / layer / level change must never lose rows ----------
+
+    /** A compute executor that only queues work, so a test decides when the background pass runs. */
+    private class QueuedCompute {
+        private val queue = ArrayDeque<() -> Unit>()
+        val executor: (() -> Unit) -> Unit = { queue.addLast(it) }
+        fun drain() {
+            while (queue.isNotEmpty()) queue.removeFirst()()
+        }
+    }
+
+    private fun queuedController(queue: QueuedCompute) = ArbStudioController(
+        onScrub = {}, onSeekExact = {}, onTrimExport = { _, _ -> }, onPngExport = {},
+        computeExecutor = queue.executor,
+    )
+
+    private val firstPage = (1..10).map { log(it, "line $it") }
+    private val finalPage = (1..30).map { log(it, "line $it") }
+
+    /** First page applied; the final page has arrived but its background rebase has not run yet. */
+    private fun streamingMidRebase(queue: QueuedCompute): ArbStudioController {
+        val c = queuedController(queue)
+        c.renderState(state(firstPage), image = null)
+        queue.drain()
+        assertEquals(10, c.logBase.rows.count { it.kind == SyncedEventKind.LOG })
+        c.renderState(state(finalPage), image = null)
+        return c
+    }
+
+    private fun assertEveryLoadedRowIsInTheBase(c: ArbStudioController) {
+        assertEquals(30, c.logBase.rows.count { it.kind == SyncedEventKind.LOG }, "all 30 loaded lines are classified")
+        assertTrue(c.shownOfTotalText.contains("全 ${c.logBase.totalRowCount} 行"), c.shownOfTotalText)
+        assertEquals(31, c.logBase.totalRowCount, "30 lines + the one screen row")
+    }
+
+    @Test
+    fun aSearchTypedWhileTheFinalPageIsBeingClassifiedKeepsEveryRow() {
+        val queue = QueuedCompute()
+        val c = streamingMidRebase(queue)
+        c.updateSearchQuery("line")
+        queue.drain()
+        assertEveryLoadedRowIsInTheBase(c)
+        assertEquals(30, c.searchResult.hitCount)
+    }
+
+    @Test
+    fun aLayerToggleDuringTheFinalPageRebaseKeepsEveryRow() {
+        val queue = QueuedCompute()
+        val c = streamingMidRebase(queue)
+        c.setLayerVisible(LogLayer.OS, true)
+        queue.drain()
+        assertEveryLoadedRowIsInTheBase(c)
+        assertTrue(c.layerVisibility.os)
+    }
+
+    @Test
+    fun aSeverityChangeDuringTheFinalPageRebaseKeepsEveryRow() {
+        val queue = QueuedCompute()
+        val c = streamingMidRebase(queue)
+        c.selectMinLevel(LogSeverityFloor.WARN)
+        queue.drain()
+        assertEveryLoadedRowIsInTheBase(c)
+        c.selectMinLevel(LogSeverityFloor.VERBOSE)
+        queue.drain()
+        assertEveryLoadedRowIsInTheBase(c)
+    }
+
+    // ---- S3: a gesture outranks popovers and the search shortcut; N8: Ctrl+Space is the IDE's -----
+
+    private val twoCandidates = listOf(SourceCandidate("/p/A.kt", 3, "x", "a.b"), SourceCandidate("/p/B.kt", 9, "y", "c.d"))
+
+    @Test
+    fun aRunningGestureSwallowsPopoverAndSearchKeysAndEscapeCancelsItAndThePopover() {
+        val calls = Calls()
+        val c = controller(calls)
+        c.renderState(state(mixed), image = null)
+        c.onSourceJumpOutcome(SourceJumpOutcome.Ambiguous(twoCandidates))
+        c.seekTime(3_000_000_000L, settled = false)
+        assertTrue(c.gestureActive)
+        val searchRequests = c.searchFocusRequestId
+
+        assertTrue(c.handleStudioKey(Key.DirectionDown, textFieldHasFocus = false))
+        assertEquals(0, c.sourceChoiceIndex, "the candidate list does not move during a gesture")
+        assertTrue(c.handleStudioKey(Key.Enter, textFieldHasFocus = false))
+        assertTrue(calls.opened.isEmpty(), "no candidate is opened mid-gesture")
+        assertTrue(c.handleStudioKey(Key.F, textFieldHasFocus = false, primary = true))
+        assertEquals(searchRequests, c.searchFocusRequestId, "Cmd/Ctrl+F does not interleave with the gesture")
+        assertTrue(c.handleStudioKey(Key.Spacebar, textFieldHasFocus = false))
+        assertEquals(0, calls.playPause, "Space is suppressed too")
+        assertNotNull(c.sourceChoices)
+
+        assertTrue(c.handleStudioKey(Key.Escape, textFieldHasFocus = false))
+        assertFalse(c.gestureActive, "Escape cancels the gesture")
+        assertNull(c.sourceChoices, "and closes the popover with it")
+    }
+
+    @Test
+    fun escapeDuringATrimPreviewCancelsItEvenWithTheAppPopoverOpen() {
+        val c = controller()
+        c.renderState(state(mixed), image = null)
+        c.dragTrim(TrimEdge.IN, 3_000_000_000L, settled = false)
+        assertNotNull(c.trimPreview)
+        c.appPopoverOpen = true
+        assertTrue(c.handleStudioKey(Key.Escape, textFieldHasFocus = false))
+        assertNull(c.trimPreview)
+        assertFalse(c.appPopoverOpen)
+    }
+
+    @Test
+    fun spaceClosesTheCandidateListAndPlaysButCtrlSpaceBelongsToTheIde() {
+        val calls = Calls()
+        val c = controller(calls)
+        c.renderState(state(mixed), image = null)
+        c.onSourceJumpOutcome(SourceJumpOutcome.Ambiguous(twoCandidates))
+        assertTrue(c.handleStudioKey(Key.Spacebar, textFieldHasFocus = false))
+        assertNull(c.sourceChoices)
+        assertEquals(1, calls.playPause)
+
+        assertFalse(c.handleStudioKey(Key.Spacebar, textFieldHasFocus = false, primary = true), "Ctrl/Cmd+Space is never ours")
+        assertEquals(1, calls.playPause)
+        c.onSourceJumpOutcome(SourceJumpOutcome.Ambiguous(twoCandidates))
+        assertFalse(c.handleStudioKey(Key.Spacebar, textFieldHasFocus = true), "Space typed in the search field is text")
+        assertNotNull(c.sourceChoices)
     }
 }

@@ -41,6 +41,7 @@ import io.github.shinma06.arb.testsupport.HeadlessJewelTheme
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -66,9 +67,10 @@ class ArbStudioLogTimelineComposeTest {
     )
 
     /** 60 app lines (every tenth a stack trace), plus OS lines carrying `OSWORD`. */
-    private fun state(extraOs: Int = 0): TimelineViewerState {
+    private fun state(extraOs: Int = 0, hugeMessage: String? = null): TimelineViewerState {
         val appLines = (1..60).map { i ->
             when {
+                hugeMessage != null && i == 6 -> appLog(i, hugeMessage, level = "E")
                 i == 5 -> appLog(i, "boom\nat com.example.app.Checkout.run(Checkout.kt:84)\nat com.example.app.Main.go(Main.kt:12)", level = "E")
                 else -> appLog(i)
             }
@@ -96,6 +98,7 @@ class ArbStudioLogTimelineComposeTest {
         val seeks = mutableListOf<Long>()
         val jumps = mutableListOf<String>()
         val opened = mutableListOf<SourceCandidate>()
+        var copied: String? = null
     }
 
     private fun controller(rec: Recorded, playheadNs: () -> Long? = { null }) = ArbStudioController(
@@ -105,23 +108,32 @@ class ArbStudioLogTimelineComposeTest {
         onSourceJump = { request -> rec.jumps += request.label },
         onOpenSourceCandidate = { rec.opened += it },
         displayPositionNs = playheadNs,
+        clipboardWriter = { rec.copied = it },
     )
 
-    private class Harness(val controller: ArbStudioController, width: Int = 760, height: Int = 560) {
+    private class Harness(
+        val controller: ArbStudioController,
+        private val width: Int = 760,
+        private val height: Int = 560,
+        withDock: Boolean = false,
+    ) {
         private var nanos = 0L
         val scene = ImageComposeScene(width, height) {
             HeadlessJewelTheme {
-                StudioKeyboardHost(controller, Modifier.fillMaxSize()) { focus, onSearchFocus ->
+                StudioKeyboardHost(controller, Modifier.fillMaxSize()) { onSearchFocus ->
                     RightEventsAndLogsPane(
                         controller = controller,
                         state = controller.viewerState,
                         onSearchFocusChanged = onSearchFocus,
-                        rootFocusRequester = focus,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
+                    if (withDock) BottomMultiTrackDock(controller, controller.viewerState)
                 }
             }
         }
+
+        /** A point in the blank right end of the bottom dock's control strip (outside every button). */
+        fun dockBlankPoint() = Offset(width - 6f, height - 6f)
 
         fun frame() {
             nanos += 16_000_000L
@@ -319,6 +331,98 @@ class ArbStudioLogTimelineComposeTest {
             assertEquals(LogLayer.OS, controller.syncedRows.first { it.tag == "ActivityManager" }.layer)
         } finally {
             h.close()
+        }
+    }
+
+    private val candidates = listOf(SourceCandidate("/p/A.kt", 3, "x", "a.b"), SourceCandidate("/p/B.kt", 9, "y", "c.d"))
+
+    @Test
+    fun clickingOutsideTheCandidatePopoverClosesItAndSpaceThenPlaysInsteadOfBeingSwallowed() {
+        val rec = Recorded()
+        val controller = controller(rec)
+        controller.renderState(state(), image = null)
+        val h = Harness(controller)
+        try {
+            h.settle(8)
+            controller.onSourceJumpOutcome(SourceJumpOutcome.Ambiguous(candidates))
+            h.settle(4)
+            h.require("ソースの候補")
+
+            // A click on a log row (outside the popover) closes it and carries on as a normal row click.
+            h.click(rowNode(h, "Shop", "msg-3"))
+            assertNull(controller.sourceChoices, "an outside click dismisses the popover")
+            assertTrue(!h.has("ソースの候補"))
+            assertTrue(controller.selectedRowKey!!.contains(":3:"), "the click still selected its row")
+
+            // A click inside the popover (a candidate) is not "outside": it opens that candidate.
+            controller.onSourceJumpOutcome(SourceJumpOutcome.Ambiguous(candidates))
+            h.settle(4)
+            h.click(h.require("B.kt:9"))
+            assertEquals(listOf("/p/B.kt"), rec.opened.map { it.filePath })
+            assertNull(controller.sourceChoices)
+
+            // Space with the popover open is not dropped: it closes the popover and plays/pauses.
+            controller.onSourceJumpOutcome(SourceJumpOutcome.Ambiguous(candidates))
+            h.settle(4)
+            h.require("ソースの候補")
+            val before = rec.playPause
+            h.key(Key.Spacebar, ' '.code)
+            assertNull(controller.sourceChoices, "Space closes the popover")
+            assertEquals(before + 1, rec.playPause, "and still toggles playback")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun afterTypingInTheSearchFieldAClickOnTheBottomDockHandsSpaceBackToPlayback() {
+        val rec = Recorded()
+        val controller = controller(rec)
+        controller.renderState(state(), image = null)
+        val h = Harness(controller, height = 640, withDock = true)
+        try {
+            h.settle(8)
+            h.click(h.require("ログ検索"))
+            h.key(Key.Spacebar, ' '.code)
+            assertEquals(0, rec.playPause, "Space in the search field is text")
+            val typed = controller.searchFieldState.text.toString()
+
+            // The timeline dock / header are outside the search field: clicking there returns the focus.
+            h.click(h.dockBlankPoint())
+            h.key(Key.Spacebar, ' '.code)
+            assertEquals(1, rec.playPause, "Space after a dock click toggles playback")
+            assertEquals(typed, controller.searchFieldState.text.toString(), "and never lands in the search field")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun aHugeExpandedMessageIsCutWithANoticeCopiesInFullAndExpandsFast() {
+        for ((name, huge) in listOf(
+            "256 KiB single line" to ("HUGE-HEAD " + "x".repeat(256 * 1024)),
+            "20,000-line stack trace" to ("HUGE-HEAD\n" + (1..20_000).joinToString("\n") { "\tat com.example.Frame$it(Frame.kt:$it)" }),
+        )) {
+            val rec = Recorded()
+            val controller = controller(rec)
+            controller.renderState(state(hugeMessage = huge), image = null)
+            val h = Harness(controller)
+            try {
+                h.settle(8)
+                val started = System.nanoTime()
+                h.click(rowNode(h, "Shop", "HUGE-HEAD"))
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                assertTrue(h.has("展開表示の省略"), "$name: the omission notice is shown")
+                assertTrue(h.has("は省略しています（「コピー」で全文を取得できます）"), name)
+                println("expand[$name] = $elapsedMs ms")
+                assertTrue(elapsedMs < 1_500L, "$name: expanding took $elapsedMs ms")
+
+                h.click(h.require("コピー", exact = true))
+                val copied = assertNotNull(rec.copied, name)
+                assertTrue(copied.endsWith(huge), "$name: the copy carries the complete message (${copied.length} chars)")
+            } finally {
+                h.close()
+            }
         }
     }
 }

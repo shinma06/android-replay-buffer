@@ -64,6 +64,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.github.shinma06.arb.ipc.HostOs
 import io.github.shinma06.arb.state.ArbFormatters
+import io.github.shinma06.arb.state.ExpandedLogPreview
 import io.github.shinma06.arb.state.LogLayer
 import io.github.shinma06.arb.state.LogSeverityFloor
 import io.github.shinma06.arb.state.SourceCandidate
@@ -93,7 +94,6 @@ private const val DOUBLE_CLICK_MS = 350L
 internal fun StudioLogPane(
     controller: ArbStudioController,
     onSearchFocusChanged: (Boolean) -> Unit,
-    onSearchBoundsChanged: (LayoutCoordinates) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val searchFocusRequester = remember { FocusRequester() }
@@ -108,7 +108,7 @@ internal fun StudioLogPane(
     }
     Column(modifier = modifier) {
         LayerChipRow(controller)
-        LogSearchBar(controller, searchFocusRequester, onSearchFocusChanged, onSearchBoundsChanged)
+        LogSearchBar(controller, searchFocusRequester, onSearchFocusChanged)
         LogSearchNotices(controller)
         Divider(
             orientation = Orientation.Horizontal,
@@ -137,15 +137,22 @@ private fun LayerChipRow(controller: ArbStudioController) {
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Box {
-                ArbFilterTab(
-                    label = chipLabel("アプリ", counts.app, visibility.app) + if (apps.size > 1) " ▾" else "",
-                    selected = visibility.app,
-                    onClick = {
-                        if (apps.size > 1) controller.appPopoverOpen = !controller.appPopoverOpen else controller.toggleLayer(LogLayer.APP)
-                    },
-                )
-                if (controller.appPopoverOpen && apps.size > 1) AppPopover(controller, apps)
+            // The chip itself switches the layer ON/OFF; with several candidate apps a separate `▾` picks the target.
+            ArbFilterTab(
+                label = chipLabel("アプリ", counts.app, visibility.app),
+                selected = visibility.app,
+                onClick = { controller.toggleLayer(LogLayer.APP) },
+            )
+            if (apps.size > 1) {
+                Box {
+                    ArbFilterTab(
+                        label = "▾",
+                        selected = controller.appPopoverOpen,
+                        onClick = { controller.appPopoverOpen = !controller.appPopoverOpen },
+                        modifier = Modifier.semantics { contentDescription = "対象アプリを選択" },
+                    )
+                    if (controller.appPopoverOpen) AppPopover(controller, apps)
+                }
             }
             ArbFilterTab(
                 label = chipLabel("操作", counts.interaction, visibility.interaction),
@@ -201,6 +208,15 @@ private fun AppPopover(controller: ArbStudioController, apps: List<TargetAppOpti
                 .semantics { contentDescription = "対象アプリの選択" },
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            ArbFilterTab(
+                label = (if (controller.selectedTargetApp == null) "● " else "") + "自動選択に戻す",
+                selected = controller.selectedTargetApp == null,
+                onClick = {
+                    controller.selectTargetApp(null)
+                    controller.appPopoverOpen = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
             for (option in apps) {
                 ArbFilterTab(
                     label = (if (option.selected) "● " else "") + option.packageName,
@@ -223,7 +239,6 @@ private fun LogSearchBar(
     controller: ArbStudioController,
     searchFocusRequester: FocusRequester,
     onSearchFocusChanged: (Boolean) -> Unit,
-    onSearchBoundsChanged: (LayoutCoordinates) -> Unit,
 ) {
     val hostOs = remember { HostOs.detect() }
     val query = controller.logQuery
@@ -248,7 +263,7 @@ private fun LogSearchBar(
                     .weight(1f)
                     .focusRequester(searchFocusRequester)
                     .onFocusChanged { onSearchFocusChanged(it.hasFocus) }
-                    .onGloballyPositioned { onSearchBoundsChanged(it) }
+                    .studioFocusZone(ZONE_SEARCH)
                     .semantics { contentDescription = "ログ検索" },
             )
             val status = controller.searchStatusText
@@ -383,6 +398,8 @@ private fun LazyListState.snapshot(): LogViewportSnapshot? {
 @Composable
 private fun LogList(controller: ArbStudioController, modifier: Modifier) {
     val rows = controller.syncedRows
+    // Held outside the empty branch: hiding every layer and showing one again must not lose the scroll position.
+    val listState = rememberLazyListState()
     if (rows.isEmpty()) {
         Box(modifier.padding(16.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -392,7 +409,6 @@ private fun LogList(controller: ArbStudioController, modifier: Modifier) {
         }
         return
     }
-    val listState = rememberLazyListState()
     val keys = remember(rows) { distinctListKeys(rows) }
     val density = LocalDensity.current
     val gutterPx = with(density) { SCROLLBAR_GUTTER.toPx() }
@@ -545,6 +561,7 @@ private fun SourceCandidatePopover(
     Column(
         modifier = modifier
             .padding(12.dp)
+            .studioFocusZone(ZONE_SOURCE_CHOICES)
             .clip(shape)
             .background(ArbJewelPalette.panelBackground(), shape)
             .padding(6.dp)
@@ -712,11 +729,11 @@ private fun LogEventRow(
                 }
             }
             if (canJump && !selected) {
-                JumpChip(controller, row, primaryIsCommand)
+                JumpChip(controller, row)
             }
         }
         if (selected) {
-            ExpandedRowBody(controller, row, canJump, primaryIsCommand, hitColor, primaryColor)
+            ExpandedRowBody(controller, row, canJump, hitColor, primaryColor)
         }
     }
 }
@@ -740,9 +757,9 @@ private fun LevelBadge(row: SyncedEventRow, dimmed: Boolean, secondaryColor: Col
 }
 
 @Composable
-private fun JumpChip(controller: ArbStudioController, row: SyncedEventRow, primaryIsCommand: Boolean) {
+private fun JumpChip(controller: ArbStudioController, row: SyncedEventRow) {
     val label = controller.sourceJumpTargetOf(row)?.displayLabel ?: "ソース"
-    val modifierLabel = if (primaryIsCommand) "Cmd" else "Ctrl"
+    val modifierLabel = remember { HostOs.detect().primaryModifierLabel }
     ArbSemanticPill(
         label = label,
         background = ArbJewelPalette.accentSoft(),
@@ -758,7 +775,6 @@ private fun ExpandedRowBody(
     controller: ArbStudioController,
     row: SyncedEventRow,
     canJump: Boolean,
-    primaryIsCommand: Boolean,
     hitColor: Color,
     primaryColor: Color,
 ) {
@@ -776,10 +792,20 @@ private fun ExpandedRowBody(
             )
         }
         if (row.detail.isNotBlank()) {
-            SelectionContainer {
+            // Only the head of a huge message is composed (a 256 KiB line or a 20,000-line trace would freeze
+            // the UI thread); "コピー" below always carries the complete message.
+            val preview = remember(row.detail) { ExpandedLogPreview.of(row.detail) }
+            SelectionContainer(modifier = Modifier.studioFocusZone(ZONE_EXPANDED_TEXT)) {
                 ArbScrollableColumn(modifier = Modifier.fillMaxWidth().heightIn(max = EXPANDED_MESSAGE_MAX_HEIGHT)) {
-                    for (line in row.detail.lines()) {
+                    for (line in preview.lines) {
                         ExpandedMessageLine(controller, line, hitColor, primaryColor)
+                    }
+                    if (preview.truncated) {
+                        Text(
+                            text = preview.notice,
+                            style = ArbJewelPalette.bodyStyle(sizeSp = 10.5f, color = ArbJewelPalette.mutedText()),
+                            modifier = Modifier.semantics { contentDescription = "展開表示の省略" },
+                        )
                     }
                 }
             }
@@ -790,7 +816,7 @@ private fun ExpandedRowBody(
                 iconKey = ArbIcons.JumpToSource.key,
                 compact = true,
                 enabled = canJump,
-                tooltip = "該当ソースを開く (${if (primaryIsCommand) "Cmd" else "Ctrl"}+クリック / ダブルクリック / Enter)",
+                tooltip = "該当ソースを開く (${HostOs.detect().primaryModifierLabel}+クリック / ダブルクリック / Enter)",
                 onClick = { controller.jumpToSourceForRow(row) },
             )
             ArbSubtleAction(
@@ -838,7 +864,9 @@ private fun ExpandedMessageLine(
     val frame = remember(line) { SourceJumpParser.parseAllStackFrames(line).firstOrNull() }
     val style = ArbJewelPalette.tabularMonoStyle(sizeSp = 10.5f, color = primaryColor)
     if (frame == null) {
-        Text(text = highlighted(line, controller, hitColor), style = style)
+        val compiled = controller.compiledQuery
+        val text = remember(line, compiled, hitColor) { highlighted(line, controller, hitColor) }
+        Text(text = text, style = style)
         return
     }
     val interactionSource = remember { MutableInteractionSource() }

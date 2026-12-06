@@ -345,7 +345,15 @@ class ArbStudioController(
     /** The rows shown in the list: current layers, severity floor and (optionally) hits only. */
     val syncedRows: List<SyncedEventRow> get() = searchResult.visibleRows
 
+    /** Structure key of the last request to re-derive the rows (dedupes identical publishes). */
     private var lastStructureKey: List<Any?>? = null
+
+    /**
+     * Structure key of the base ([logBase]) that was actually applied. A recompute whose current
+     * structure differs from it is always a rebase, so a rebase request that was superseded by a
+     * query/layer/level change before finishing can never leave newly loaded rows unclassified.
+     */
+    private var appliedBaseKey: List<Any?>? = null
 
     @Volatile
     private var latestComputeGeneration = 0L
@@ -1211,11 +1219,15 @@ class ArbStudioController(
     fun chooseSourceCandidate(index: Int = sourceChoiceIndex) {
         val candidate = sourceChoices?.getOrNull(index) ?: return
         sourceChoices = null
+        // The popover entry that held keyboard focus is gone: the Studio root takes it back (Space keeps working).
+        requestRootFocus()
         onOpenSourceCandidate(candidate)
     }
 
-    fun dismissSourceChoices() {
+    /** Closes the candidate list; [restoreFocus] hands keyboard focus to the root unless the caller places it itself. */
+    fun dismissSourceChoices(restoreFocus: Boolean = true) {
         sourceChoices = null
+        if (restoreFocus) requestRootFocus()
     }
 
     fun triggerSnapInAtRow(rowIndex: Int) {
@@ -1228,23 +1240,26 @@ class ArbStudioController(
 
     // ---- Background recompute -----------------------------------------------------------------------
 
+    /** Identity key of everything the classified base stands on (see [rebuildSyncedRows]). */
+    private fun structureKeyOf(s: TimelineViewerState): List<Any?> = listOf(
+        System.identityHashCode(s.mainLogs),
+        System.identityHashCode(s.mainTaps),
+        System.identityHashCode(s.crashes),
+        System.identityHashCode(s.screens),
+        System.identityHashCode(s.summary.epochs),
+        System.identityHashCode(s.summary.epochFrameRanges),
+        System.identityHashCode(s.summary.appLogs),
+        s.axis,
+        s.frameCount,
+        selectedTargetApp,
+    )
+
     /**
      * Re-derives the rows when the bundle's log structure (logs, taps, crashes, screens, epochs, the
      * target-app pick) changed. Trim edits and frame ticks leave the key unchanged and cost nothing.
      */
     private fun rebuildSyncedRows(s: TimelineViewerState) {
-        val structureKey = listOf(
-            System.identityHashCode(s.mainLogs),
-            System.identityHashCode(s.mainTaps),
-            System.identityHashCode(s.crashes),
-            System.identityHashCode(s.screens),
-            System.identityHashCode(s.summary.epochs),
-            System.identityHashCode(s.summary.epochFrameRanges),
-            System.identityHashCode(s.summary.appLogs),
-            s.axis,
-            s.frameCount,
-            selectedTargetApp,
-        )
+        val structureKey = structureKeyOf(s)
         if (structureKey == lastStructureKey) return
         lastStructureKey = structureKey
         recompute(rebase = true, anchor = null)
@@ -1264,9 +1279,13 @@ class ArbStudioController(
         val previousBase = logBase
         val targetOverride = selectedTargetApp
         val duration = state.axis.endNs
+        // Whatever asked for this pass, the base must be rebuilt when the state it stands on is not the
+        // one that was applied last (an earlier rebase may have been cancelled by this very request).
+        val structureKey = structureKeyOf(state)
+        val mustRebase = rebase || previousBase === LogTimelineBase.EMPTY || structureKey != appliedBaseKey
         computeExecutor {
             if (latestComputeGeneration != generation) return@computeExecutor
-            val base = if (rebase || previousBase === LogTimelineBase.EMPTY) {
+            val base = if (mustRebase) {
                 LogTimelinePipeline.build(
                     state,
                     projectAppIds = runCatching { projectApplicationIds() }.getOrDefault(emptySet()),
@@ -1275,7 +1294,7 @@ class ArbStudioController(
             } else {
                 previousBase
             }
-            val visibility = if (untouched && rebase) base.resolution.defaultVisibility() else requestedVisibility
+            val visibility = if (untouched && mustRebase) base.resolution.defaultVisibility() else requestedVisibility
             val compiled = LogTimelineSearch.compile(query)
             val result = try {
                 LogTimelineSearch.evaluate(
@@ -1287,7 +1306,10 @@ class ArbStudioController(
             }
             val timeline = SyncedTimelineIndex.build(result.visibleRows)
             publishUi {
-                if (latestComputeGeneration == generation) applyLogResult(base, visibility, compiled, result, timeline, anchor)
+                if (latestComputeGeneration == generation) {
+                    if (mustRebase) appliedBaseKey = structureKey
+                    applyLogResult(base, visibility, compiled, result, timeline, anchor)
+                }
             }
         }
     }
