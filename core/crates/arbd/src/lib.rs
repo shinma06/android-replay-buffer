@@ -1856,7 +1856,17 @@ impl DaemonState {
 
     fn handle_bundle_close(&self, params: Value) -> Result<Value, DaemonError> {
         let parsed: LeaseIdParams = parse_params(params)?;
+        // Resolve the bundle before the lease row disappears: closing is the surest signal that
+        // nobody reads it any more, so its `timeline.sqlite` handle is released right away.
+        let leased_path = self
+            .catalog
+            .lease(&parsed.lease_id)?
+            .and_then(|lease| self.catalog.bundle(&lease.bundle_id).ok().flatten())
+            .map(|entry| entry.path);
         let released = self.catalog.release_lease(&parsed.lease_id)?;
+        if let Some(path) = leased_path {
+            inspect_export::release_opened_bundle(&path);
+        }
         Ok(json!({ "released": released, "lease_id": parsed.lease_id }))
     }
 
@@ -1864,6 +1874,7 @@ impl DaemonState {
         let parsed: BundleIdParams = parse_params(params)?;
         let now_utc = utc_now_iso8601();
         let entry = self.catalog.trash_bundle(&parsed.bundle_id, &now_utc)?;
+        inspect_export::release_opened_bundle(&entry.path);
         Ok(serde_json::to_value(self.bundle_entry_view(entry)?)?)
     }
 
@@ -1882,6 +1893,12 @@ impl DaemonState {
         } else {
             self.lock(&self.user_config, "user config")?.gc_grace_secs
         };
+        // Purging renames and deletes bundle directories; a cached read-only handle would block
+        // that on Windows. Empty the cache and keep it empty until the collection finishes, so a
+        // `timeline.query_logs` on a trashed bundle cannot refill it in between (readers fall
+        // back to uncached reads meanwhile).
+        let _gc_cache_pause =
+            (!parsed.dry_run).then(inspect_export::pause_opened_bundle_cache_for_gc);
         let report = self.catalog.collect_garbage(
             cutoff,
             grace,
@@ -1943,6 +1960,20 @@ impl DaemonState {
             ));
         }
         let now_utc = utc_now_iso8601();
+        // Catalog rows vanish with the forget, so resolve their paths first.
+        let known_paths: Vec<(String, PathBuf)> = if parsed.all_missing {
+            self.catalog
+                .list_bundles(None)?
+                .into_iter()
+                .map(|entry| (entry.bundle_id, entry.path))
+                .collect()
+        } else {
+            target_id
+                .and_then(|id| self.catalog.bundle(id).ok().flatten())
+                .map(|entry| (entry.bundle_id, entry.path))
+                .into_iter()
+                .collect()
+        };
         let report = if parsed.all_missing {
             self.catalog.prune_missing_bundles(&now_utc)?
         } else if let Some(bundle_id) = target_id {
@@ -1952,6 +1983,11 @@ impl DaemonState {
                 "`bundle.forget` requires `bundle_id` or `all_missing: true`".to_owned(),
             ));
         };
+        for (bundle_id, path) in &known_paths {
+            if report.forgotten_bundle_ids.contains(bundle_id) {
+                inspect_export::release_opened_bundle(path);
+            }
+        }
         Ok(serde_json::to_value(BundleForgetResponse {
             forgotten_bundle_ids: report.forgotten_bundle_ids,
             skipped_present_bundle_ids: report.skipped_present_bundle_ids,
@@ -1999,7 +2035,7 @@ impl DaemonState {
             })?);
         }
         let (path, _) = self.resolve_bundle_path(&parsed.bundle_id_or_path)?;
-        let reader = open_bundle(&path)?;
+        let reader = inspect_export::open_bundle_cached(&path)?;
         let bucket = match parsed.bucket.unwrap_or(QueryBucket::All) {
             QueryBucket::Main => Some(RecordBucket::Main),
             QueryBucket::Unanchored => Some(RecordBucket::Unanchored),
@@ -2436,6 +2472,8 @@ pub struct DaemonServer {
     accept_thread: Option<JoinHandle<()>>,
     attach_thread: Option<JoinHandle<()>>,
     crash_worker_thread: Option<JoinHandle<()>>,
+    /// Releases idle or vanished cached bundle handles without waiting for another request.
+    bundle_cache_reaper: Option<inspect_export::IdleReaper>,
 }
 
 impl DaemonServer {
@@ -2539,6 +2577,7 @@ impl DaemonServer {
 
         state.lock_capture()?.crash_daemon = Arc::downgrade(&state);
         let attach_thread = spawn_auto_attach(Arc::clone(&state))?;
+        let bundle_cache_reaper = inspect_export::spawn_opened_bundle_reaper()?;
         let accept_state = Arc::clone(&state);
         let accept_thread = thread::Builder::new()
             .name("arbd-ipc-accept".to_owned())
@@ -2556,6 +2595,7 @@ impl DaemonServer {
             accept_thread: Some(accept_thread),
             attach_thread: Some(attach_thread),
             crash_worker_thread: Some(crash_worker_thread),
+            bundle_cache_reaper: Some(bundle_cache_reaper),
         })
     }
 
@@ -2675,6 +2715,12 @@ impl DaemonServer {
     /// Stops capture and closes every viewport. Tolerates poisoned locks so a daemon that
     /// is shutting down because of a panic still releases its devices and SHM files.
     fn cleanup_subsystems(&mut self) {
+        // Stop the cache sweeper and drop every cached handle so a stopped daemon holds no bundle
+        // file open (Windows cannot delete or move a directory with an open file).
+        if let Some(reaper) = self.bundle_cache_reaper.take() {
+            reaper.stop();
+        }
+        inspect_export::release_opened_bundles();
         if let Some(attach) = self.attach_thread.take() {
             attach.thread().unpark();
             let deadline = Instant::now() + CRASH_WORKER_JOIN_TIMEOUT;
