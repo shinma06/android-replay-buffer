@@ -14,6 +14,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use arb_core::BUNDLE_SCHEMA_VERSION;
 use arb_core::analytics::{
@@ -320,6 +321,16 @@ pub trait BundleReader: fmt::Debug + Send + Sync {
             self.frames()?,
             carried,
         ))
+    }
+
+    /// [`Self::display_frames`] behind an `Arc` so WORM caches can hand the same rows to every
+    /// paged request without re-reading or copying them. The default builds a fresh `Arc`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::frames`].
+    fn display_frames_shared(&self) -> Result<std::sync::Arc<[FrameRecord]>, StorageError> {
+        self.display_frames().map(std::sync::Arc::from)
     }
 
     /// Returns all recorded timeline discontinuities ordered chronologically.
@@ -885,6 +896,10 @@ impl V2BundleReader {
     /// is missing, [`StorageError::ManifestValidation`] if the manifest violates schema
     /// invariants, or [`StorageError::Sqlite`] if `timeline.sqlite` cannot be opened read-only.
     pub fn open(bundle_dir: impl AsRef<Path>) -> Result<Self, StorageError> {
+        Self::open_with_conn(bundle_dir).map(|(reader, _conn)| reader)
+    }
+
+    fn open_with_conn(bundle_dir: impl AsRef<Path>) -> Result<(Self, Connection), StorageError> {
         let root_dir = fs::canonicalize(bundle_dir.as_ref())
             .map_err(|e| StorageError::io("canonicalize_bundle", bundle_dir.as_ref(), e))?;
         let manifest_path = confined_path(&root_dir, MANIFEST_V2_FILE)?;
@@ -916,7 +931,7 @@ impl V2BundleReader {
         }
 
         // Probe read-only open immediately so corrupt/unreadable DBs fail fast.
-        let _probe_conn = open_readonly_sqlite(&timeline_path)?;
+        let probe_conn = open_readonly_sqlite(&timeline_path)?;
 
         let summary = BundleManifestSummary {
             bundle_id: manifest.bundle_id.clone(),
@@ -933,11 +948,14 @@ impl V2BundleReader {
             legacy_metadata: None,
         };
 
-        Ok(Self {
-            root_dir,
-            manifest,
-            summary,
-        })
+        Ok((
+            Self {
+                root_dir,
+                manifest,
+                summary,
+            },
+            probe_conn,
+        ))
     }
 
     /// Returns the bundle root directory path.
@@ -1079,6 +1097,218 @@ impl V2BundleReader {
     }
 }
 
+const COUNT_ALL_LOGS_SQL: &str = "SELECT COUNT(*) FROM logs";
+const COUNT_BUCKET_LOGS_SQL: &str = "SELECT COUNT(*) FROM logs WHERE bucket = ?1";
+const COUNT_RANGE_LOGS_SQL: &str = "SELECT COUNT(*) FROM logs
+ WHERE (?1 IS NULL OR bucket = ?1)
+   AND (?2 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) >= ?2)
+   AND (?3 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) <= ?3)";
+
+// Keep the parameterized `(?1 IS NULL OR bucket = ?1)` predicate so SQLite uses
+// `INTEGER PRIMARY KEY (rowid>?)` for seq pagination instead of sorting an entire bucket
+// through `idx_logs_bucket_boottime_ns` with `USE TEMP B-TREE FOR ORDER BY`.
+const QUERY_LOGS_AFTER_WITH_PKG_SQL: &str =
+    "SELECT seq, boot_id, header_epoch_ns, device_read_boottime_ns,
+        pc_ingest_cont_ns, aligned_boottime_ns, min_boottime_ns,
+        max_boottime_ns, certainty, bucket, level, tag, pid, tid,
+        message, half_width_ns, semantics, uncertainty_reason,
+        uid, package_name
+ FROM logs
+ WHERE (?1 IS NULL OR bucket = ?1)
+   AND (?2 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) >= ?2)
+   AND (?3 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) <= ?3)
+   AND seq > ?5
+ ORDER BY seq ASC
+ LIMIT ?4";
+
+const QUERY_LOGS_AFTER_NO_PKG_SQL: &str =
+    "SELECT seq, boot_id, header_epoch_ns, device_read_boottime_ns,
+        pc_ingest_cont_ns, aligned_boottime_ns, min_boottime_ns,
+        max_boottime_ns, certainty, bucket, level, tag, pid, tid,
+        message, half_width_ns, semantics, uncertainty_reason,
+        NULL, NULL
+ FROM logs
+ WHERE (?1 IS NULL OR bucket = ?1)
+   AND (?2 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) >= ?2)
+   AND (?3 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) <= ?3)
+   AND seq > ?5
+ ORDER BY seq ASC
+ LIMIT ?4";
+
+fn count_logs_sql(bucket: Option<RecordBucket>, range: TimeRange) -> &'static str {
+    if range == TimeRange::all() {
+        match bucket {
+            None => COUNT_ALL_LOGS_SQL,
+            Some(_) => COUNT_BUCKET_LOGS_SQL,
+        }
+    } else {
+        COUNT_RANGE_LOGS_SQL
+    }
+}
+
+fn count_logs_on_conn(
+    conn: &Connection,
+    bucket: Option<RecordBucket>,
+    range: TimeRange,
+) -> Result<usize, StorageError> {
+    let sql = count_logs_sql(bucket, range);
+    if range == TimeRange::all() {
+        return match bucket {
+            None => {
+                let mut stmt = conn
+                    .prepare_cached(sql)
+                    .map_err(|err| StorageError::sqlite("prepare_count_all_logs", err))?;
+                stmt.query_row([], |r| r.get(0))
+                    .map_err(|err| StorageError::sqlite("count_all_logs", err))
+            }
+            Some(b) => {
+                let mut stmt = conn
+                    .prepare_cached(sql)
+                    .map_err(|err| StorageError::sqlite("prepare_count_bucket_logs", err))?;
+                stmt.query_row(params![record_bucket_to_str(b)], |r| r.get(0))
+                    .map_err(|err| StorageError::sqlite("count_bucket_logs", err))
+            }
+        };
+    }
+    let mut stmt = conn
+        .prepare_cached(sql)
+        .map_err(|err| StorageError::sqlite("prepare_count_logs", err))?;
+    stmt.query_row(
+        params![
+            bucket.map(record_bucket_to_str),
+            range.start_ns,
+            range.end_ns
+        ],
+        |r| r.get(0),
+    )
+    .map_err(|err| StorageError::sqlite("count_logs", err))
+}
+
+fn frames_on_conn(conn: &Connection) -> Result<Vec<FrameRecord>, StorageError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT frame_index, boot_id, pts_device_mono_ns, aligned_boottime_ns,
+                    half_width_ns, certainty, is_keyframe, gop_id,
+                    mp4_sample_offset, mp4_sample_size, pc_ingest_cont_ns,
+                    min_boottime_ns, max_boottime_ns, semantics, uncertainty_reason
+             FROM frames
+             ORDER BY frame_index ASC",
+        )
+        .map_err(|source| StorageError::sqlite("prepare_frames", source))?;
+
+    let raw_rows = stmt
+        .query_map([], |row| {
+            Ok(RawFrameSqlRow {
+                frame_index: row.get(0)?,
+                boot_id: row.get(1)?,
+                pts_device_mono_ns: row.get(2)?,
+                aligned_boottime_ns: row.get(3)?,
+                half_width_ns: row.get(4)?,
+                certainty: row.get(5)?,
+                is_keyframe: row.get(6)?,
+                gop_id: row.get(7)?,
+                mp4_sample_offset: row.get(8)?,
+                mp4_sample_size: row.get(9)?,
+                pc_ingest_cont_ns: row.get(10)?,
+                min_boottime_ns: row.get(11)?,
+                max_boottime_ns: row.get(12)?,
+                semantics: row.get(13)?,
+                uncertainty_reason: row.get(14)?,
+            })
+        })
+        .map_err(|source| StorageError::sqlite("query_frames", source))?;
+
+    let mut frames = Vec::new();
+    for row in raw_rows {
+        let raw = row.map_err(|source| StorageError::sqlite("read_frame_row", source))?;
+        frames.push(decode_frame_row(raw)?);
+    }
+    Ok(frames)
+}
+
+/// Which optional `logs` columns a bundle's `timeline.sqlite` carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogColumns {
+    /// `uid` and `package_name` exist.
+    WithPackage,
+    /// Bundles written before per-row package attribution.
+    WithoutPackage,
+}
+
+fn probe_log_columns(conn: &Connection) -> Result<LogColumns, StorageError> {
+    let cols = sqlite_table_columns(conn, "logs")?;
+    Ok(if cols.contains("uid") && cols.contains("package_name") {
+        LogColumns::WithPackage
+    } else {
+        LogColumns::WithoutPackage
+    })
+}
+
+fn query_logs_after_on_conn(
+    conn: &Connection,
+    columns: LogColumns,
+    bucket: Option<RecordBucket>,
+    range: TimeRange,
+    after_seq: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<LogRecord>, StorageError> {
+    let bucket_str = bucket.map(record_bucket_to_str);
+    let limit_i64 = match limit {
+        Some(n) => i64::try_from(n).unwrap_or(i64::MAX),
+        None => -1,
+    };
+    let sql = match columns {
+        LogColumns::WithPackage => QUERY_LOGS_AFTER_WITH_PKG_SQL,
+        LogColumns::WithoutPackage => QUERY_LOGS_AFTER_NO_PKG_SQL,
+    };
+    let mut stmt = conn
+        .prepare_cached(sql)
+        .map_err(|source| StorageError::sqlite("prepare_query_logs", source))?;
+
+    let rows = stmt
+        .query_map(
+            params![
+                bucket_str,
+                range.start_ns,
+                range.end_ns,
+                limit_i64,
+                after_seq.map_or(-1, |seq| i64::try_from(seq).unwrap_or(i64::MAX))
+            ],
+            |row| {
+                Ok(RawLogSqlRow {
+                    seq: row.get(0)?,
+                    boot_id: row.get(1)?,
+                    header_epoch_ns: row.get(2)?,
+                    device_read_boottime_ns: row.get(3)?,
+                    pc_ingest_cont_ns: row.get(4)?,
+                    aligned_boottime_ns: row.get(5)?,
+                    min_boottime_ns: row.get(6)?,
+                    max_boottime_ns: row.get(7)?,
+                    certainty: row.get(8)?,
+                    bucket: row.get(9)?,
+                    level: row.get(10)?,
+                    tag: row.get(11)?,
+                    pid: row.get(12)?,
+                    tid: row.get(13)?,
+                    message: row.get(14)?,
+                    half_width_ns: row.get(15)?,
+                    semantics: row.get(16)?,
+                    uncertainty_reason: row.get(17)?,
+                    uid: row.get(18)?,
+                    package_name: row.get(19)?,
+                })
+            },
+        )
+        .map_err(|source| StorageError::sqlite("query_logs", source))?;
+
+    let mut records = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|source| StorageError::sqlite("read_log_row", source))?;
+        records.push(decode_log_row(raw)?);
+    }
+    Ok(records)
+}
+
 impl BundleReader for V2BundleReader {
     fn count_logs(
         &self,
@@ -1086,24 +1316,7 @@ impl BundleReader for V2BundleReader {
         range: TimeRange,
     ) -> Result<usize, StorageError> {
         let conn = self.open_timeline_ro()?;
-        if bucket.is_none() && range == TimeRange::all() {
-            return conn
-                .query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0))
-                .map_err(|err| StorageError::sqlite("count_all_logs", err));
-        }
-        conn.query_row(
-            "SELECT COUNT(*) FROM logs
-             WHERE (?1 IS NULL OR bucket = ?1)
-               AND (?2 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) >= ?2)
-               AND (?3 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) <= ?3)",
-            params![
-                bucket.map(record_bucket_to_str),
-                range.start_ns,
-                range.end_ns
-            ],
-            |r| r.get(0),
-        )
-        .map_err(|err| StorageError::sqlite("count_logs", err))
+        count_logs_on_conn(&conn, bucket, range)
     }
 
     fn log_statistics(&self) -> Result<LogStatistics, StorageError> {
@@ -1149,45 +1362,7 @@ impl BundleReader for V2BundleReader {
 
     fn frames(&self) -> Result<Vec<FrameRecord>, StorageError> {
         let conn = self.open_timeline_ro()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT frame_index, boot_id, pts_device_mono_ns, aligned_boottime_ns,
-                        half_width_ns, certainty, is_keyframe, gop_id,
-                        mp4_sample_offset, mp4_sample_size, pc_ingest_cont_ns,
-                        min_boottime_ns, max_boottime_ns, semantics, uncertainty_reason
-                 FROM frames
-                 ORDER BY frame_index ASC",
-            )
-            .map_err(|source| StorageError::sqlite("prepare_frames", source))?;
-
-        let raw_rows = stmt
-            .query_map([], |row| {
-                Ok(RawFrameSqlRow {
-                    frame_index: row.get(0)?,
-                    boot_id: row.get(1)?,
-                    pts_device_mono_ns: row.get(2)?,
-                    aligned_boottime_ns: row.get(3)?,
-                    half_width_ns: row.get(4)?,
-                    certainty: row.get(5)?,
-                    is_keyframe: row.get(6)?,
-                    gop_id: row.get(7)?,
-                    mp4_sample_offset: row.get(8)?,
-                    mp4_sample_size: row.get(9)?,
-                    pc_ingest_cont_ns: row.get(10)?,
-                    min_boottime_ns: row.get(11)?,
-                    max_boottime_ns: row.get(12)?,
-                    semantics: row.get(13)?,
-                    uncertainty_reason: row.get(14)?,
-                })
-            })
-            .map_err(|source| StorageError::sqlite("query_frames", source))?;
-
-        let mut frames = Vec::new();
-        for row in raw_rows {
-            let raw = row.map_err(|source| StorageError::sqlite("read_frame_row", source))?;
-            frames.push(decode_frame_row(raw)?);
-        }
-        Ok(frames)
+        frames_on_conn(&conn)
     }
 
     fn discontinuities(&self) -> Result<Vec<DiscontinuityEvent>, StorageError> {
@@ -1233,88 +1408,8 @@ impl BundleReader for V2BundleReader {
         limit: Option<usize>,
     ) -> Result<Vec<LogRecord>, StorageError> {
         let conn = self.open_timeline_ro()?;
-        let bucket_str = bucket.map(record_bucket_to_str);
-        let limit_i64 = match limit {
-            Some(n) => i64::try_from(n).unwrap_or(i64::MAX),
-            None => -1,
-        };
-
-        let has_pkg_cols = sqlite_column_exists(&conn, "logs", "uid")?
-            && sqlite_column_exists(&conn, "logs", "package_name")?;
-        let sql = if has_pkg_cols {
-            "SELECT seq, boot_id, header_epoch_ns, device_read_boottime_ns,
-                    pc_ingest_cont_ns, aligned_boottime_ns, min_boottime_ns,
-                    max_boottime_ns, certainty, bucket, level, tag, pid, tid,
-                    message, half_width_ns, semantics, uncertainty_reason,
-                    uid, package_name
-             FROM logs
-             WHERE (?1 IS NULL OR bucket = ?1)
-               AND (?2 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) >= ?2)
-               AND (?3 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) <= ?3)
-               AND seq > ?5
-             ORDER BY seq ASC
-             LIMIT ?4"
-        } else {
-            "SELECT seq, boot_id, header_epoch_ns, device_read_boottime_ns,
-                    pc_ingest_cont_ns, aligned_boottime_ns, min_boottime_ns,
-                    max_boottime_ns, certainty, bucket, level, tag, pid, tid,
-                    message, half_width_ns, semantics, uncertainty_reason,
-                    NULL, NULL
-             FROM logs
-             WHERE (?1 IS NULL OR bucket = ?1)
-               AND (?2 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) >= ?2)
-               AND (?3 IS NULL OR COALESCE(aligned_boottime_ns, pc_ingest_cont_ns) <= ?3)
-               AND seq > ?5
-             ORDER BY seq ASC
-             LIMIT ?4"
-        };
-
-        let mut stmt = conn
-            .prepare(sql)
-            .map_err(|source| StorageError::sqlite("prepare_query_logs", source))?;
-
-        let rows = stmt
-            .query_map(
-                params![
-                    bucket_str,
-                    range.start_ns,
-                    range.end_ns,
-                    limit_i64,
-                    after_seq.map_or(-1, |seq| i64::try_from(seq).unwrap_or(i64::MAX))
-                ],
-                |row| {
-                    Ok(RawLogSqlRow {
-                        seq: row.get(0)?,
-                        boot_id: row.get(1)?,
-                        header_epoch_ns: row.get(2)?,
-                        device_read_boottime_ns: row.get(3)?,
-                        pc_ingest_cont_ns: row.get(4)?,
-                        aligned_boottime_ns: row.get(5)?,
-                        min_boottime_ns: row.get(6)?,
-                        max_boottime_ns: row.get(7)?,
-                        certainty: row.get(8)?,
-                        bucket: row.get(9)?,
-                        level: row.get(10)?,
-                        tag: row.get(11)?,
-                        pid: row.get(12)?,
-                        tid: row.get(13)?,
-                        message: row.get(14)?,
-                        half_width_ns: row.get(15)?,
-                        semantics: row.get(16)?,
-                        uncertainty_reason: row.get(17)?,
-                        uid: row.get(18)?,
-                        package_name: row.get(19)?,
-                    })
-                },
-            )
-            .map_err(|source| StorageError::sqlite("query_logs", source))?;
-
-        let mut records = Vec::new();
-        for row in rows {
-            let raw = row.map_err(|source| StorageError::sqlite("read_log_row", source))?;
-            records.push(decode_log_row(raw)?);
-        }
-        Ok(records)
+        let columns = probe_log_columns(&conn)?;
+        query_logs_after_on_conn(&conn, columns, bucket, range, after_seq, limit)
     }
 
     fn query_taps(
@@ -1497,6 +1592,161 @@ impl BundleReader for V2BundleReader {
         Ok(arb_core::analytics::extract_screen_spans_with_initial(
             &logs, &frames, initial,
         ))
+    }
+}
+
+/// Strictly read-only v2 bundle reader that keeps one `SQLITE_OPEN_READ_ONLY` connection
+/// and the `logs` schema feature probe (`has_pkg_cols`) open across paged queries.
+///
+/// Intended for bounded WORM caches (such as `arbd`'s `OpenedBundleCache`) so sequential
+/// log pagination avoids reopening `timeline.sqlite` and re-running `PRAGMA table_info`
+/// on every page. Drop the reader (or evict it from the cache) before deleting the bundle
+/// directory so OS file handles are released cleanly.
+pub struct PersistentV2BundleReader {
+    inner: V2BundleReader,
+    conn: Mutex<Connection>,
+    columns: LogColumns,
+}
+
+impl fmt::Debug for PersistentV2BundleReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PersistentV2BundleReader")
+            .field("root_dir", &self.inner.root_dir)
+            .field("bundle_id", &self.inner.manifest.bundle_id)
+            .field("columns", &self.columns)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PersistentV2BundleReader {
+    /// Opens a committed v2 bundle strictly read-only, validates `manifest.json`, and
+    /// retains the read-only `timeline.sqlite` connection plus `uid`/`package_name` probe.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same [`StorageError`] variants as [`V2BundleReader::open`].
+    pub fn open(bundle_dir: impl AsRef<Path>) -> Result<Self, StorageError> {
+        let (inner, conn) = V2BundleReader::open_with_conn(bundle_dir)?;
+        let columns = probe_log_columns(&conn)?;
+        Ok(Self {
+            inner,
+            conn: Mutex::new(conn),
+            columns,
+        })
+    }
+
+    /// Returns the canonical bundle root directory path.
+    #[must_use]
+    pub fn root_dir(&self) -> &Path {
+        self.inner.root_dir()
+    }
+
+    /// Returns the validated [`ManifestV2`].
+    #[must_use]
+    pub const fn manifest(&self) -> &ManifestV2 {
+        self.inner.manifest()
+    }
+
+    /// Returns whether `timeline.sqlite`'s `logs` table includes `uid` and `package_name`.
+    #[must_use]
+    pub const fn has_pkg_cols(&self) -> bool {
+        matches!(self.columns, LogColumns::WithPackage)
+    }
+
+    /// Locks the shared read-only connection. The connection never writes, so a panic in an
+    /// earlier request that poisoned the lock leaves nothing to repair: recover the guard
+    /// instead of reporting a healthy bundle as corrupt.
+    fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl BundleReader for PersistentV2BundleReader {
+    fn timeline_bundle_dir(&self) -> Option<&Path> {
+        self.inner.timeline_bundle_dir()
+    }
+
+    fn manifest_summary(&self) -> &BundleManifestSummary {
+        self.inner.manifest_summary()
+    }
+
+    fn frames(&self) -> Result<Vec<FrameRecord>, StorageError> {
+        let conn = self.lock_conn();
+        frames_on_conn(&conn)
+    }
+
+    fn discontinuities(&self) -> Result<Vec<DiscontinuityEvent>, StorageError> {
+        self.inner.discontinuities()
+    }
+
+    fn log_statistics(&self) -> Result<LogStatistics, StorageError> {
+        self.inner.log_statistics()
+    }
+
+    fn count_logs(
+        &self,
+        bucket: Option<RecordBucket>,
+        range: TimeRange,
+    ) -> Result<usize, StorageError> {
+        let conn = self.lock_conn();
+        count_logs_on_conn(&conn, bucket, range)
+    }
+
+    fn query_logs_after(
+        &self,
+        bucket: Option<RecordBucket>,
+        range: TimeRange,
+        after_seq: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Vec<LogRecord>, StorageError> {
+        let conn = self.lock_conn();
+        query_logs_after_on_conn(&conn, self.columns, bucket, range, after_seq, limit)
+    }
+
+    /// Whole-bundle scans (package resolver, digests) read through a temporary connection so a
+    /// long scan never holds the shared connection that serves concurrent paged queries.
+    fn query_logs(
+        &self,
+        bucket: Option<RecordBucket>,
+        range: TimeRange,
+        limit: Option<usize>,
+    ) -> Result<Vec<LogRecord>, StorageError> {
+        self.inner.query_logs(bucket, range, limit)
+    }
+
+    fn query_taps(
+        &self,
+        bucket: Option<RecordBucket>,
+        range: TimeRange,
+        limit: Option<usize>,
+    ) -> Result<Vec<TapRecord>, StorageError> {
+        self.inner.query_taps(bucket, range, limit)
+    }
+
+    fn video_path(&self) -> Option<PathBuf> {
+        self.inner.video_path()
+    }
+
+    fn audio_path(&self) -> Option<PathBuf> {
+        self.inner.audio_path()
+    }
+
+    fn is_legacy(&self) -> bool {
+        false
+    }
+
+    fn saved_clock_anchors(&self) -> Result<Vec<ClockAnchorRecord>, StorageError> {
+        self.inner.saved_clock_anchors()
+    }
+
+    fn crashes(&self) -> Result<Vec<CrashMarker>, StorageError> {
+        self.inner.crashes()
+    }
+
+    fn screens(&self) -> Result<Vec<ScreenSpan>, StorageError> {
+        self.inner.screens()
     }
 }
 
@@ -2688,14 +2938,6 @@ fn sqlite_table_columns(
         cols.insert(name.map_err(|source| StorageError::sqlite("read_column_name", source))?);
     }
     Ok(cols)
-}
-
-fn sqlite_column_exists(
-    conn: &Connection,
-    table_name: &str,
-    column_name: &str,
-) -> Result<bool, StorageError> {
-    Ok(sqlite_table_columns(conn, table_name)?.contains(column_name))
 }
 
 fn read_persisted_crashes(conn: &Connection) -> Result<Vec<CrashMarker>, StorageError> {
@@ -3957,5 +4199,260 @@ mod tests {
             .expect("partial-schema query_taps must fall back cleanly");
         assert_eq!(partial_taps.len(), 1);
         assert_eq!(partial_taps[0].gesture_kind, GestureKind::Tap);
+    }
+
+    /// Two anchored, one bounded `main` row and two `unanchored` rows for count-plan tests.
+    fn count_plan_logs() -> Vec<LogRecord> {
+        let row = |seq: u64, ingest: i64, bucket: RecordBucket, alignment: TimeAlignment| {
+            let anchored = bucket == RecordBucket::Main;
+            let boot_id = anchored.then(|| "boot-1".to_owned());
+            LogRecord {
+                seq,
+                header_epoch_ns: anchored.then_some(1_700_000_000_000_000_000 + ingest),
+                device_read_boottime_ns: anchored.then_some(ingest / 5),
+                boot_id,
+                pc_ingest_cont_ns: ingest,
+                alignment,
+                bucket,
+                level: Some("I".into()),
+                tag: Some(format!("Tag{seq}")),
+                pid: Some(100),
+                tid: Some(100),
+                uid: anchored.then_some(10_100),
+                package_name: anchored.then(|| "com.example.app".to_owned()),
+                message: format!("row {seq}"),
+            }
+        };
+        let anchored = |boottime_ns| TimeAlignment::Anchored {
+            boot_id: "boot-1".into(),
+            boottime_ns,
+            half_width_ns: 10,
+            semantics: TimestampSemantics::LogcatHeaderWall,
+        };
+        let unanchored = |pc_ingest_cont_ns| TimeAlignment::Unanchored {
+            pc_ingest_cont_ns,
+            reason: UncertaintyReason::NoClockAnchor,
+        };
+        vec![
+            row(1, 5_000, RecordBucket::Main, anchored(1_000)),
+            row(
+                2,
+                6_000,
+                RecordBucket::Main,
+                TimeAlignment::Bounded {
+                    boot_id: "boot-1".into(),
+                    min_boottime_ns: 2_000,
+                    max_boottime_ns: 2_500,
+                    reason: UncertaintyReason::NoClockAnchor,
+                },
+            ),
+            row(3, 7_000, RecordBucket::Main, anchored(3_000)),
+            row(4, 2_500, RecordBucket::Unanchored, unanchored(2_500)),
+            row(5, 4_500, RecordBucket::Unanchored, unanchored(4_500)),
+        ]
+    }
+
+    fn write_count_plan_bundle(tmp: &TempDir) -> (std::path::PathBuf, Vec<LogRecord>) {
+        let dest = tmp.path().join("bundle-count-plan");
+        let mut draft = sample_draft();
+        draft.logs = count_plan_logs();
+        V2BundleWriter::write(&dest, "job-count-plan", &draft).expect("write bundle");
+        (dest, draft.logs)
+    }
+
+    fn explain_plan(
+        conn: &rusqlite::Connection,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> String {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare explain");
+        let details: Vec<String> = stmt
+            .query_map(params, |r| r.get::<_, String>(3))
+            .expect("query explain")
+            .collect::<Result<_, _>>()
+            .expect("collect explain");
+        details.join(" | ")
+    }
+
+    #[test]
+    fn unbounded_bucket_count_reads_the_covering_index() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, _) = write_count_plan_bundle(&tmp);
+        let conn = super::open_readonly_sqlite(&dest.join(super::TIMELINE_DB_FILE))
+            .expect("open readonly");
+        for (bucket, label) in [
+            (RecordBucket::Main, "main"),
+            (RecordBucket::Unanchored, "unanchored"),
+        ] {
+            let sql = super::count_logs_sql(Some(bucket), TimeRange::all());
+            assert_eq!(sql, super::COUNT_BUCKET_LOGS_SQL);
+            let plan = explain_plan(&conn, sql, rusqlite::params![label]);
+            assert!(
+                plan.contains("COVERING INDEX idx_logs_bucket_boottime_ns"),
+                "expected the covering index for bucket={label}, got plan: {plan}"
+            );
+            assert!(
+                !plan.contains("SCAN logs"),
+                "a bucket count must not scan the table: {plan}"
+            );
+        }
+        assert_eq!(
+            super::count_logs_sql(None, TimeRange::all()),
+            super::COUNT_ALL_LOGS_SQL
+        );
+        assert_eq!(
+            super::count_logs_sql(Some(RecordBucket::Main), TimeRange::between(1, 2)),
+            super::COUNT_RANGE_LOGS_SQL
+        );
+    }
+
+    #[test]
+    fn query_logs_after_keeps_the_primary_key_scan() {
+        // A literal `bucket = 'main' AND seq > ? ORDER BY seq` sorts the whole bucket through
+        // a TEMP B-TREE and turns paging quadratic (27b 1.2); the parameterised form must not.
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, _) = write_count_plan_bundle(&tmp);
+        let conn = super::open_readonly_sqlite(&dest.join(super::TIMELINE_DB_FILE))
+            .expect("open readonly");
+        for sql in [
+            super::QUERY_LOGS_AFTER_WITH_PKG_SQL,
+            super::QUERY_LOGS_AFTER_NO_PKG_SQL,
+        ] {
+            let plan = explain_plan(
+                &conn,
+                sql,
+                rusqlite::params![
+                    Some("main"),
+                    Option::<i64>::None,
+                    Option::<i64>::None,
+                    500_i64,
+                    1_i64
+                ],
+            );
+            assert!(plan.contains("INTEGER PRIMARY KEY"), "got plan: {plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "got plan: {plan}");
+        }
+    }
+
+    #[test]
+    fn persistent_reader_recovers_from_a_poisoned_connection_lock() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, logs) = write_count_plan_bundle(&tmp);
+        let reader = super::PersistentV2BundleReader::open(&dest).expect("open persistent");
+        let expected = reader
+            .query_logs_after(None, TimeRange::all(), None, None)
+            .expect("rows before poisoning");
+        assert_eq!(expected.len(), logs.len());
+
+        // A request that panics while holding the read-only connection poisons its lock.
+        let panicked = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _held = reader.conn.lock().expect("first lock");
+                    panic!("simulated request panic while holding the connection");
+                })
+                .join()
+        });
+        assert!(panicked.is_err(), "the helper thread must have panicked");
+        assert!(reader.conn.is_poisoned(), "the lock must be poisoned");
+
+        assert_eq!(
+            reader
+                .query_logs_after(None, TimeRange::all(), None, None)
+                .expect("a poisoned read-only connection is reused, not reported as corrupt"),
+            expected
+        );
+        assert_eq!(
+            reader.count_logs(None, TimeRange::all()).expect("count"),
+            logs.len()
+        );
+    }
+
+    #[test]
+    fn whole_bundle_scans_do_not_wait_for_the_shared_connection() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, logs) = write_count_plan_bundle(&tmp);
+        let reader = super::PersistentV2BundleReader::open(&dest).expect("open persistent");
+        // A paged query is mid-flight on the shared connection; a full scan must not queue.
+        let _paged_query_in_flight = reader.conn.lock().expect("shared connection");
+        let scanned = reader
+            .query_logs(None, TimeRange::all(), None)
+            .expect("full scan through its own connection");
+        assert_eq!(scanned.len(), logs.len());
+    }
+
+    fn expected_count(logs: &[LogRecord], bucket: Option<RecordBucket>, range: TimeRange) -> usize {
+        logs.iter()
+            .filter(|row| bucket.is_none_or(|b| row.bucket == b))
+            .filter(|row| {
+                // The stored `aligned_boottime_ns`: anchored time, a bounded row's lower bound,
+                // else the host ingest time (`COALESCE(aligned_boottime_ns, pc_ingest_cont_ns)`).
+                let at = match &row.alignment {
+                    TimeAlignment::Anchored { boottime_ns, .. } => *boottime_ns,
+                    TimeAlignment::Bounded {
+                        min_boottime_ns, ..
+                    } => *min_boottime_ns,
+                    _ => row.pc_ingest_cont_ns,
+                };
+                range.matches(Some(at))
+            })
+            .count()
+    }
+
+    #[test]
+    fn count_logs_is_exact_for_every_bucket_and_range_on_both_readers() {
+        let tmp = TempDir::new().expect("tempdir");
+        let (dest, logs) = write_count_plan_bundle(&tmp);
+        let v2 = V2BundleReader::open(&dest).expect("open V2BundleReader");
+        let persistent =
+            super::PersistentV2BundleReader::open(&dest).expect("open PersistentV2BundleReader");
+        assert!(persistent.has_pkg_cols());
+
+        let ranges = [
+            TimeRange::all(),
+            TimeRange {
+                start_ns: Some(2_000),
+                end_ns: None,
+            },
+            TimeRange {
+                start_ns: None,
+                end_ns: Some(2_500),
+            },
+            TimeRange::between(2_000, 3_000),
+            TimeRange::between(2_500, 4_500),
+            TimeRange::between(9_000, 10_000),
+        ];
+        for bucket in [
+            None,
+            Some(RecordBucket::Main),
+            Some(RecordBucket::Unanchored),
+        ] {
+            for range in ranges {
+                let expected = expected_count(&logs, bucket, range);
+                let at = format!("bucket={bucket:?} range={range:?}");
+                assert_eq!(
+                    v2.count_logs(bucket, range).expect("v2 count"),
+                    expected,
+                    "{at}"
+                );
+                assert_eq!(
+                    persistent
+                        .count_logs(bucket, range)
+                        .expect("persistent count"),
+                    expected,
+                    "{at}"
+                );
+                assert_eq!(
+                    persistent
+                        .query_logs_after(bucket, range, None, None)
+                        .expect("persistent rows"),
+                    v2.query_logs_after(bucket, range, None, None)
+                        .expect("v2 rows"),
+                    "{at}"
+                );
+            }
+        }
     }
 }
