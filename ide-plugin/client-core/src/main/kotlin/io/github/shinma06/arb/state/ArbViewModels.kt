@@ -569,6 +569,20 @@ data class SyncedEventRow(
     val isInTrimRange: Boolean = true,
     val correlatedTapIndex: Int? = null,
     val sourceJumpTarget: SourceJumpTarget? = null,
+    /** Originating process id (`LogRecord.pid` / `CrashMarker.pid`); `null` when unknown. */
+    val pid: Int? = null,
+    val tid: Int? = null,
+    /** Android uid (`< 10000` system, `>= 10000` app); `null` when unknown. */
+    val uid: Int? = null,
+    val packageName: String? = null,
+    /** Absolute wall-clock time as delivered by the daemon (`LogRecord.timestampUtc`). */
+    val timestampUtc: String? = null,
+    /** Non-exclusive timeline layer, assigned by [LogLayerClassifier.classifyAll]. */
+    val layer: LogLayer = LogLayer.APP,
+    /** Boot (epoch) identity of this row when known; PID ownership is scoped per boot. */
+    val bootId: String? = null,
+    /** Position of the row's boot epoch in the bundle's epoch order (rows are sorted by it first). */
+    val epochOrder: Int = 0,
 )
 
 /**
@@ -970,149 +984,20 @@ data class TimelineViewerState(
     fun primaryCrashFrameIndex(): Long? = crashes.firstOrNull()?.let(::crashTime)?.let(axis::frameAt)
 
     /**
-     * Builds the unified chronological event & log stream for the right-hand `"操作＆ログ"` tab:
-     * - Strictly `MAIN` bucket only (never mixes `unanchored` records!)
-     * - Maps every event to `frameIndex` strictly within its matching boot epoch
-     * - Tags each row with real-time trim range membership (`inFrameIndex..=outFrameIndex`)
-     * - Correlates logs occurring within `0..300ms` after a preceding tap in the same epoch (`correlatedTapIndex`)
-     * - Extracts PC-side PSI source-jump targets for Activities, stack traces, and crashes
+     * Legacy-compatible builder for the right-hand `"操作＆ログ"` tab. Behaves exactly as before
+     * (source-jump targets are parsed eagerly so existing pills keep working) but now runs the
+     * O(N + T) tap correlation and interns repeated strings.
+     *
+     * New pipelines should call [buildAllSyncedRows] (lazy source jumps, unfiltered) and filter
+     * through [LogTimelineSearch] instead.
      */
     fun buildSyncedEventRows(
         filter: EventStreamFilter = EventStreamFilter.ALL,
         keyword: String = "",
+        parseSourceJumpEagerly: Boolean = true,
+        pool: StringPool = StringPool(),
     ): List<SyncedEventRow> {
-        val logBootBySeq = mainLogs.associate { log ->
-            log.seq to (log.bootId ?: alignmentBootId(log.alignment))
-        }
-        data class TapEntry(val tapNum: Int, val bootId: String?, val boottimeNs: Long?, val tap: TapRecord)
-        val tapEntries = mainTaps.mapIndexed { idx, tap ->
-            TapEntry(
-                tapNum = idx + 1,
-                bootId = tap.bootId ?: alignmentBootId(tap.alignment),
-                boottimeNs = alignmentBoottimeNs(tap.alignment),
-                tap = tap,
-            )
-        }
-
-        val allRows = mutableListOf<Pair<Int, SyncedEventRow>>()
-
-        // 1. Tap rows (honest "Tap #N (x, y)" only)
-        for (entry in tapEntries) {
-            val bt = entry.boottimeNs
-            val time = tapTime(entry.tap)
-            val frame = time?.let(axis::frameAt)
-            allRows.add(
-                epochOrderIndex(entry.bootId, bt) to SyncedEventRow(
-                    kind = SyncedEventKind.TAP,
-                    seq = entry.tap.seq,
-                    boottimeNs = bt,
-                    mediaTimeNs = time,
-                    frameIndex = frame,
-                    title = ArbFormatters.formatTapDisplay(entry.tapNum, entry.tap),
-                    detail = "action=${entry.tap.action}",
-                    level = "TAP",
-                    tag = "Input",
-                    isInTrimRange = isTimeInTrimRange(time),
-                    correlatedTapIndex = entry.tapNum,
-                ),
-            )
-        }
-
-        // 2. Crash markers
-        for (crash in crashes) {
-            val bt = crash.boottimeNs
-            val crashBootId = logBootBySeq[crash.sourceLogSeq]
-                ?: crash.frameIndexHint?.let { epochRangeForFrame(it)?.bootId }
-            val time = crashTime(crash)
-            val frame = time?.let(axis::frameAt)
-            allRows.add(
-                epochOrderIndex(crashBootId, bt) to SyncedEventRow(
-                    kind = SyncedEventKind.CRASH,
-                    seq = crash.sourceLogSeq,
-                    boottimeNs = bt,
-                    mediaTimeNs = time,
-                    frameIndex = frame,
-                    title = "${crash.exceptionClass.substringAfterLast('.')} (${crash.packageName})",
-                    detail = crash.message.ifBlank { crash.processName },
-                    level = "F",
-                    tag = "am_crash",
-                    isInTrimRange = isTimeInTrimRange(time),
-                    sourceJumpTarget = SourceJumpParser.fromCrashMarker(crash),
-                ),
-            )
-        }
-
-        // 3. Screen transitions (from PC-derived ScreenSpan)
-        for ((idx, span) in screens.withIndex()) {
-            val spanBootId = span.startFrameIndex?.let { epochRangeForFrame(it)?.bootId }
-            val time = screenTime(span)
-            val frame = time?.let(axis::frameAt)
-            allRows.add(
-                epochOrderIndex(spanBootId, span.startNs) to SyncedEventRow(
-                    kind = SyncedEventKind.SCREEN_TRANSITION,
-                    seq = -1_000L - idx.toLong(),
-                    boottimeNs = span.startNs,
-                    mediaTimeNs = time,
-                    frameIndex = frame,
-                    title = span.shortName,
-                    detail = span.activityName,
-                    level = "SCR",
-                    tag = "Screen",
-                    isInTrimRange = isTimeInTrimRange(time),
-                    sourceJumpTarget = SourceJumpParser.fromScreenSpan(span),
-                ),
-            )
-        }
-
-        // 4. Main-bucket logs with 0..300ms Tap -> Following Logs correlation (same boot epoch only)
-        for (log in mainLogs) {
-            val bt = alignmentBoottimeNs(log.alignment)
-            val logBootId = log.bootId ?: alignmentBootId(log.alignment)
-            val time = bt?.let { eventTime(it, logBootId) }
-            val frame = time?.let(axis::frameAt)
-            val corrTap = if (bt != null) {
-                var bestTap: Int? = null
-                var bestDelta = Long.MAX_VALUE
-                for (entry in tapEntries) {
-                    val tapBt = entry.boottimeNs ?: continue
-                    if (logBootId != null && entry.bootId != null && logBootId != entry.bootId) continue
-                    val delta = bt - tapBt
-                    if (delta in 0L..TAP_LOG_CORRELATION_WINDOW_NS && delta < bestDelta) {
-                        bestDelta = delta
-                        bestTap = entry.tapNum
-                    }
-                }
-                bestTap
-            } else {
-                null
-            }
-            allRows.add(
-                epochOrderIndex(logBootId, bt) to SyncedEventRow(
-                    kind = SyncedEventKind.LOG,
-                    seq = log.seq,
-                    boottimeNs = bt,
-                    mediaTimeNs = time,
-                    frameIndex = frame,
-                    title = log.tag ?: "-",
-                    detail = log.message,
-                    level = log.level ?: "I",
-                    tag = log.tag,
-                    isInTrimRange = isTimeInTrimRange(time),
-                    correlatedTapIndex = corrTap,
-                    sourceJumpTarget = SourceJumpParser.parseLogText(log.message),
-                ),
-            )
-        }
-
-        val sorted = allRows.sortedWith(
-            compareBy<Pair<Int, SyncedEventRow>>(
-                { it.first },
-                { it.second.boottimeNs ?: Long.MAX_VALUE },
-                { kindSortOrder(it.second.kind) },
-                { it.second.seq },
-            ),
-        ).map { it.second }
-
+        val sorted = buildAllSyncedRows(parseSourceJumpEagerly, pool)
         val q = keyword.trim().lowercase()
         return sorted.filter { row ->
             val filterMatch = when (filter) {
@@ -1132,19 +1017,198 @@ data class TimelineViewerState(
         }
     }
 
+    /**
+     * Builds the complete, unfiltered, chronologically ordered event & log stream:
+     * - Strictly `MAIN` bucket only (never mixes `unanchored` records!)
+     * - Maps every event to `frameIndex` strictly within its matching boot epoch
+     * - Tags each row with real-time trim range membership (`inFrameIndex..=outFrameIndex`)
+     * - Correlates logs occurring within `0..300ms` after a preceding tap in the same epoch
+     *   (`correlatedTapIndex`) in O(N + T) via [TapCorrelationIndex]
+     * - Keeps `pid`/`tid`/`uid`/`packageName`/`timestampUtc` of every [LogRecord] and interns
+     *   repeated strings (`tag`, `level`, `packageName`) in [pool]
+     * - Resolves PC-side PSI source-jump targets eagerly only when [parseSourceJumpEagerly];
+     *   otherwise construction stays O(1) per row and callers resolve lazily through
+     *   [LazySourceJumpCache]
+     */
+    fun buildAllSyncedRows(
+        parseSourceJumpEagerly: Boolean = false,
+        pool: StringPool = StringPool(),
+    ): List<SyncedEventRow> {
+        val crashSeqs = HashSet<Long>(crashes.size * 2)
+        for (crash in crashes) crashSeqs.add(crash.sourceLogSeq)
+        val logBootBySeq = HashMap<Long, String?>(crashSeqs.size * 2)
+        if (crashSeqs.isNotEmpty()) {
+            for (log in mainLogs) {
+                if (log.seq in crashSeqs) logBootBySeq[log.seq] = log.bootId ?: alignmentBootId(log.alignment)
+            }
+        }
+
+        val tapNums = IntArray(mainTaps.size)
+        val tapBootIds = arrayOfNulls<String>(mainTaps.size)
+        val tapBoottimes = arrayOfNulls<Long>(mainTaps.size)
+        for ((idx, tap) in mainTaps.withIndex()) {
+            tapNums[idx] = idx + 1
+            tapBootIds[idx] = tap.bootId ?: alignmentBootId(tap.alignment)
+            tapBoottimes[idx] = alignmentBoottimeNs(tap.alignment)
+        }
+        val tapIndex = TapCorrelationIndex.build(mainTaps.size) { i -> tapBoottimes[i]?.let { TapCorrelationIndex.Entry(tapNums[i], tapBootIds[i], it) } }
+
+        val epochByBootId = HashMap<String, Int>()
+        fun epochOf(bootId: String?, bt: Long?): Int =
+            if (bootId == null) epochOrderIndex(null, bt) else epochByBootId.getOrPut(bootId) { epochOrderIndex(bootId, null) }
+
+        val allRows = ArrayList<OrderedRow>(mainTaps.size + crashes.size + screens.size + mainLogs.size)
+
+        // 1. Tap rows (honest "Tap #N (x, y)" only)
+        for ((idx, tap) in mainTaps.withIndex()) {
+            val bt = tapBoottimes[idx]
+            val time = tapTime(tap)
+            val frame = time?.let(axis::frameAt)
+            allRows.add(
+                OrderedRow(
+                    epochOf(tapBootIds[idx], bt),
+                    SyncedEventRow(
+                        bootId = tapBootIds[idx],
+                        kind = SyncedEventKind.TAP,
+                        seq = tap.seq,
+                        boottimeNs = bt,
+                        mediaTimeNs = time,
+                        frameIndex = frame,
+                        title = ArbFormatters.formatTapDisplay(tapNums[idx], tap),
+                        detail = "action=${tap.action}",
+                        level = "TAP",
+                        tag = "Input",
+                        isInTrimRange = isTimeInTrimRange(time),
+                        correlatedTapIndex = tapNums[idx],
+                    ),
+                ),
+            )
+        }
+
+        // 2. Crash markers
+        for (crash in crashes) {
+            val bt = crash.boottimeNs
+            val crashBootId = logBootBySeq[crash.sourceLogSeq]
+                ?: crash.frameIndexHint?.let { epochRangeForFrame(it)?.bootId }
+            val time = crashTime(crash)
+            val frame = time?.let(axis::frameAt)
+            allRows.add(
+                OrderedRow(
+                    epochOf(crashBootId, bt),
+                    SyncedEventRow(
+                        bootId = crashBootId,
+                        kind = SyncedEventKind.CRASH,
+                        seq = crash.sourceLogSeq,
+                        boottimeNs = bt,
+                        mediaTimeNs = time,
+                        frameIndex = frame,
+                        title = "${crash.exceptionClass.substringAfterLast('.')} (${crash.packageName})",
+                        detail = crash.message.ifBlank { crash.processName },
+                        level = "F",
+                        tag = "am_crash",
+                        isInTrimRange = isTimeInTrimRange(time),
+                        sourceJumpTarget = SourceJumpParser.fromCrashMarker(crash),
+                        pid = crash.pid,
+                        packageName = pool.intern(crash.packageName),
+                    ),
+                ),
+            )
+        }
+
+        // 3. Screen transitions (from PC-derived ScreenSpan)
+        for ((idx, span) in screens.withIndex()) {
+            val spanBootId = span.startFrameIndex?.let { epochRangeForFrame(it)?.bootId }
+            val time = screenTime(span)
+            val frame = time?.let(axis::frameAt)
+            allRows.add(
+                OrderedRow(
+                    epochOf(spanBootId, span.startNs),
+                    SyncedEventRow(
+                        bootId = spanBootId,
+                        kind = SyncedEventKind.SCREEN_TRANSITION,
+                        seq = -1_000L - idx.toLong(),
+                        boottimeNs = span.startNs,
+                        mediaTimeNs = time,
+                        frameIndex = frame,
+                        title = span.shortName,
+                        detail = span.activityName,
+                        level = "SCR",
+                        tag = "Screen",
+                        isInTrimRange = isTimeInTrimRange(time),
+                        sourceJumpTarget = SourceJumpParser.fromScreenSpan(span),
+                        packageName = pool.intern(span.packageName),
+                    ),
+                ),
+            )
+        }
+
+        // 4. Main-bucket logs with 0..300ms Tap -> Following Logs correlation (same boot epoch only)
+        for (log in mainLogs) {
+            val bt = alignmentBoottimeNs(log.alignment)
+            val logBootId = log.bootId ?: alignmentBootId(log.alignment)
+            val time = bt?.let { eventTime(it, logBootId) }
+            val frame = time?.let(axis::frameAt)
+            val corrTap = if (bt != null) tapIndex.correlate(logBootId, bt, TAP_LOG_CORRELATION_WINDOW_NS) else null
+            val tag = pool.intern(log.tag)
+            allRows.add(
+                OrderedRow(
+                    epochOf(logBootId, bt),
+                    SyncedEventRow(
+                        bootId = logBootId,
+                        kind = SyncedEventKind.LOG,
+                        seq = log.seq,
+                        boottimeNs = bt,
+                        mediaTimeNs = time,
+                        frameIndex = frame,
+                        title = tag ?: "-",
+                        detail = log.message,
+                        level = pool.intern(log.level ?: "I"),
+                        tag = tag,
+                        isInTrimRange = isTimeInTrimRange(time),
+                        correlatedTapIndex = corrTap,
+                        sourceJumpTarget = if (parseSourceJumpEagerly) SourceJumpParser.parseLogText(log.message) else null,
+                        pid = log.pid,
+                        tid = log.tid,
+                        uid = log.uid?.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt(),
+                        packageName = pool.intern(log.packageName),
+                        timestampUtc = log.timestampUtc,
+                    ),
+                ),
+            )
+        }
+
+        allRows.sortWith(ORDERED_ROW_COMPARATOR)
+        val out = ArrayList<SyncedEventRow>(allRows.size)
+        for (entry in allRows) out.add(if (entry.row.epochOrder == entry.epoch) entry.row else entry.row.copy(epochOrder = entry.epoch))
+        return out
+    }
+
     fun isTimeInTrimRange(time: Long?): Boolean {
         if (time == null || frameCount == 0L) return true
         return time >= inTimeNs && time < outTimeNs
     }
 
-    private fun kindSortOrder(kind: SyncedEventKind): Int = when (kind) {
-        SyncedEventKind.SCREEN_TRANSITION -> 0
-        SyncedEventKind.TAP -> 1
-        SyncedEventKind.CRASH -> 2
-        SyncedEventKind.LOG -> 3
-    }
+    private class OrderedRow(val epoch: Int, val row: SyncedEventRow)
 
     companion object {
+        /** `(epoch, boottime ?: MAX, kind order, seq)` — identical to the historical `compareBy` chain. */
+        private val ORDERED_ROW_COMPARATOR = Comparator<OrderedRow> { a, b ->
+            var c = a.epoch.compareTo(b.epoch)
+            if (c != 0) return@Comparator c
+            c = (a.row.boottimeNs ?: Long.MAX_VALUE).compareTo(b.row.boottimeNs ?: Long.MAX_VALUE)
+            if (c != 0) return@Comparator c
+            c = kindSortOrderOf(a.row.kind).compareTo(kindSortOrderOf(b.row.kind))
+            if (c != 0) return@Comparator c
+            a.row.seq.compareTo(b.row.seq)
+        }
+
+        private fun kindSortOrderOf(kind: SyncedEventKind): Int = when (kind) {
+            SyncedEventKind.SCREEN_TRANSITION -> 0
+            SyncedEventKind.TAP -> 1
+            SyncedEventKind.CRASH -> 2
+            SyncedEventKind.LOG -> 3
+        }
+
         private fun elapsedSince(end: Long, start: Long): Long = when {
             end <= start -> 0L
             start < 0L && end > Long.MAX_VALUE + start -> Long.MAX_VALUE

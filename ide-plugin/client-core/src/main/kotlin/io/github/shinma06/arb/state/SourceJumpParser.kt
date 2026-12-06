@@ -19,6 +19,89 @@ data class SourceJumpTarget(
 }
 
 /**
+ * One non-framework stack-trace frame extracted from a multi-line log message, together with
+ * its inclusive character span (`startOffset..endOffset`) inside the original text so expanded
+ * log rows can render each frame as an individually clickable link.
+ */
+data class ParsedStackFrame(
+    val target: SourceJumpTarget,
+    val startOffset: Int,
+    val endOffset: Int,
+) {
+    /** Inclusive character range matching `text.substring(range)`. */
+    val range: IntRange get() = startOffset..endOffset
+
+    /** Exclusive end offset for span builders that use `[start, end)` semantics. */
+    val endOffsetExclusive: Int get() = endOffset + 1
+}
+
+/**
+ * Bounded LRU cache for lazy [SourceJumpParser.parseLogText] resolution on visible log rows.
+ * Caches negative (`null`) results as well as hits so scrolling over plain log lines stays O(1).
+ */
+class LazySourceJumpCache(val maxEntries: Int = 500) {
+    init {
+        require(maxEntries >= 1) { "maxEntries must be >= 1, got $maxEntries" }
+    }
+
+    private val lock = Any()
+    private val cache = object : LinkedHashMap<String, Any>(minOf(maxEntries, 64) * 2, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean =
+            size > maxEntries
+    }
+
+    @Volatile
+    private var hits: Long = 0L
+
+    @Volatile
+    private var misses: Long = 0L
+
+    val size: Int
+        get() = synchronized(lock) { cache.size }
+
+    val cacheHits: Long
+        get() = hits
+
+    val cacheMisses: Long
+        get() = misses
+
+    fun resolveLogText(text: String): SourceJumpTarget? {
+        if (text.isBlank()) return null
+        synchronized(lock) {
+            val cached = cache[text]
+            if (cached != null) {
+                hits++
+                return if (cached === NULL_SENTINEL) null else cached as SourceJumpTarget
+            }
+        }
+        val parsed = SourceJumpParser.parseLogText(text)
+        synchronized(lock) {
+            misses++
+            cache[text] = parsed ?: NULL_SENTINEL
+        }
+        return parsed
+    }
+
+    fun resolve(row: SyncedEventRow): SourceJumpTarget? {
+        row.sourceJumpTarget?.let { return it }
+        if (row.kind != SyncedEventKind.LOG) return null
+        return resolveLogText(row.detail)
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            cache.clear()
+            hits = 0L
+            misses = 0L
+        }
+    }
+
+    private companion object {
+        val NULL_SENTINEL = Any()
+    }
+}
+
+/**
  * Deterministic parser for Java/Kotlin stack-trace frames, file:line references,
  * Activity screen spans, and Android crash markers.
  */
@@ -56,23 +139,38 @@ object SourceJumpParser {
         )
     }
 
+    /**
+     * Extracts every non-framework stack frame from a single- or multi-line stack trace in
+     * appearance order, preserving the exact inclusive character range (`startOffset..endOffset`)
+     * starting at `"at "` through the closing `")"`.
+     */
+    fun parseAllStackFrames(text: String): List<ParsedStackFrame> {
+        if (text.isBlank()) return emptyList()
+        val out = mutableListOf<ParsedStackFrame>()
+        for (match in STACK_FRAME_REGEX.findAll(text)) {
+            val rawClass = match.groupValues[1]
+            if (isSystemNoiseClass(rawClass)) continue
+            var start = match.range.first
+            val end = match.range.last
+            while (start <= end && text[start].isWhitespace()) {
+                start++
+            }
+            out.add(
+                ParsedStackFrame(
+                    target = buildStackFrameTarget(rawClass, match.groupValues[3], match.groupValues[4]),
+                    startOffset = start,
+                    endOffset = end,
+                ),
+            )
+        }
+        return out
+    }
+
     fun parseLogText(text: String): SourceJumpTarget? {
         if (text.isBlank()) return null
 
         STACK_FRAME_REGEX.findAll(text).firstOrNull { !isSystemNoiseClass(it.groupValues[1]) }?.let { m ->
-            val rawClass = m.groupValues[1]
-            val outerClass = rawClass.substringBefore('$')
-            val fileName = m.groupValues[3]
-            val line = m.groupValues[4].toIntOrNull()?.takeIf { it > 0 }
-            val shortName = outerClass.substringAfterLast('.')
-            val label = if (line != null) "$fileName:$line" else fileName
-            return SourceJumpTarget(
-                displayLabel = label,
-                classFqn = outerClass,
-                shortClassName = shortName.takeIf { it.isNotEmpty() },
-                fileName = fileName,
-                lineNumber = line,
-            )
+            return buildStackFrameTarget(m.groupValues[1], m.groupValues[3], m.groupValues[4])
         }
 
         // Stack frames were present but all framework noise: no fallback to a framework file:line.
@@ -104,7 +202,21 @@ object SourceJumpParser {
         return null
     }
 
-    private fun isSystemNoiseClass(fqn: String): Boolean =
+    private fun buildStackFrameTarget(rawClass: String, fileName: String, rawLine: String): SourceJumpTarget {
+        val outerClass = rawClass.substringBefore('$')
+        val line = rawLine.toIntOrNull()?.takeIf { it > 0 }
+        val shortName = outerClass.substringAfterLast('.')
+        val label = if (line != null) "$fileName:$line" else fileName
+        return SourceJumpTarget(
+            displayLabel = label,
+            classFqn = outerClass,
+            shortClassName = shortName.takeIf { it.isNotEmpty() },
+            fileName = fileName,
+            lineNumber = line,
+        )
+    }
+
+    internal fun isSystemNoiseClass(fqn: String): Boolean =
         fqn.startsWith("java.") ||
             fqn.startsWith("javax.") ||
             fqn.startsWith("kotlin.") ||
