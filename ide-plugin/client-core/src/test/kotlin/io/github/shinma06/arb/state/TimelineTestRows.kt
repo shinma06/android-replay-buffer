@@ -16,6 +16,8 @@ internal object TimelineTestRows {
         uid: Int? = null,
         packageName: String? = null,
         layer: LogLayer = LogLayer.APP,
+        bootId: String? = null,
+        epochOrder: Int = 0,
     ): SyncedEventRow = SyncedEventRow(
         kind = kind,
         seq = seq,
@@ -31,6 +33,8 @@ internal object TimelineTestRows {
         uid = uid,
         packageName = packageName,
         layer = layer,
+        bootId = bootId,
+        epochOrder = epochOrder,
     )
 
     /**

@@ -1,6 +1,7 @@
 package io.github.shinma06.arb.state
 
 import java.util.concurrent.CancellationException
+import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 
 /** Minimum log level shown by the severity pill (`V` shows everything, the default). */
@@ -63,25 +64,50 @@ class CompiledLogQuery internal constructor(
     /** `true` when there is a non-blank, valid search term. */
     val isActive: Boolean get() = pattern != null || needle != null
 
+    /**
+     * Whether [text] contains a non-empty match. A pattern that only matches the empty string
+     * (e.g. `q*` on a line without `q`) is not a hit, because it would highlight nothing.
+     *
+     * @throws RegexTooComplexException when matching overflows the stack or exceeds the read budget
+     * @throws LogSearchCancelledException when [checkCancel] throws
+     */
     internal fun matches(text: String, checkCancel: () -> Unit): Boolean {
         if (text.isEmpty()) return false
         pattern?.let { p ->
-            return p.containsMatchIn(CancellableCharSequence(text, checkCancel))
+            try {
+                val m = p.toPattern().matcher(CancellableCharSequence(text, checkCancel))
+                while (m.find()) {
+                    if (m.end() > m.start()) return true
+                }
+                return false
+            } catch (_: StackOverflowError) {
+                throw RegexTooComplexException()
+            }
         }
         val n = needle ?: return false
         return text.contains(n, ignoreCase = !query.caseSensitive)
     }
 
-    /** Inclusive, ordered, non-overlapping, non-empty match ranges (at most [MAX_RANGES]). */
+    /**
+     * Inclusive, ordered, non-overlapping, non-empty match ranges (at most [MAX_RANGES]). Never
+     * throws: a regex that overflows the stack or exceeds the read budget yields no highlights.
+     */
     fun matchRanges(text: String): List<IntRange> {
         if (text.isEmpty() || !isActive) return emptyList()
         val out = ArrayList<IntRange>(4)
         val p = pattern
         if (p != null) {
-            for (m in p.findAll(text)) {
-                if (m.range.isEmpty() || m.value.isEmpty()) continue
-                out.add(m.range)
-                if (out.size >= MAX_RANGES) break
+            try {
+                val m = p.toPattern().matcher(CancellableCharSequence(text, {}))
+                while (m.find()) {
+                    if (m.end() <= m.start()) continue
+                    out.add(m.start() until m.end())
+                    if (out.size >= MAX_RANGES) break
+                }
+            } catch (_: StackOverflowError) {
+                return emptyList()
+            } catch (_: RegexTooComplexException) {
+                return emptyList()
             }
             return out
         }
@@ -102,6 +128,9 @@ class CompiledLogQuery internal constructor(
     }
 }
 
+/** Internal signal: a regex match overflowed the stack or exhausted its read budget. */
+internal class RegexTooComplexException : RuntimeException("regex too complex", null, false, false)
+
 /** Thrown through a running regex match when the evaluation is cancelled. */
 class LogSearchCancelledException : CancellationException("log search cancelled")
 
@@ -109,16 +138,26 @@ class LogSearchCancelledException : CancellationException("log search cancelled"
 private class CancellableCharSequence(
     private val delegate: String,
     private val checkCancel: () -> Unit,
+    private val budget: ReadBudget = ReadBudget(),
 ) : CharSequence {
-    private var reads = 0
+    /** Shared by sub-sequences so one match attempt has a single read allowance. */
+    class ReadBudget(var remaining: Long = MAX_READS_PER_MATCH)
+
     override val length: Int get() = delegate.length
     override fun get(index: Int): Char {
-        if ((++reads and 0x3FFF) == 0) checkCancel()
+        val left = --budget.remaining
+        if (left < 0) throw RegexTooComplexException()
+        if ((left and 0x3FFF) == 0L) checkCancel()
         return delegate[index]
     }
     override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
-        CancellableCharSequence(delegate.substring(startIndex, endIndex), checkCancel)
+        CancellableCharSequence(delegate.substring(startIndex, endIndex), checkCancel, budget)
     override fun toString(): String = delegate
+
+    private companion object {
+        /** Catastrophic backtracking guard: ~100 ms of regex work per text, far above normal use. */
+        const val MAX_READS_PER_MATCH: Long = 10_000_000L
+    }
 }
 
 /**
@@ -140,11 +179,17 @@ class LogSearchResult(
     val scrubberErrorBuckets: BooleanArray,
     val scrubberHitBuckets: BooleanArray,
     val totalRowCount: Int,
+    /**
+     * Search hits (in any layer) removed only because [LogSearchQuery.minLevel] hides their level.
+     * Lets the UI explain "0 hits" as "N more below the severity floor".
+     */
+    val belowSeverityHitCount: Int = 0,
 ) {
     val visibleCount: Int get() = visibleRows.size
     val hitCount: Int get() = hitRowIndices.size
     val errorCount: Int get() = errorRowIndices.size
     val hasHiddenLayerHits: Boolean get() = hiddenLayerHitCounts.isNotEmpty()
+    val hasBelowSeverityHits: Boolean get() = belowSeverityHitCount > 0
 
     /** Circular next hit strictly after [current] (`null` current = before the first row). */
     fun nextHitIndex(current: Int?): Int? = circularNext(hitRowIndices, current)
@@ -212,21 +257,22 @@ object LogTimelineSearch {
     const val DEFAULT_SCRUBBER_BUCKETS: Int = 240
     private const val CANCEL_POLL_ROWS: Int = 1024
     private const val MAX_REGEX_ERROR_LENGTH: Int = 120
+    internal const val REGEX_TOO_COMPLEX_MESSAGE: String = "正規表現が複雑すぎるため検索を中断しました"
 
     /** Compiles [query]; never throws. A blank `text` yields an inactive query without error. */
     fun compile(query: LogSearchQuery): CompiledLogQuery {
         val text = query.text
         if (text.isBlank()) return CompiledLogQuery(query, null, null, null)
-        if (!query.regex) return CompiledLogQuery(query, null, text, null)
+        if (!query.regex) return CompiledLogQuery(query, null, text.trim(), null)
         return try {
-            val options = if (query.caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-            CompiledLogQuery(query, Regex(text, options), null, null)
+            val flags = if (query.caseSensitive) 0 else Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE
+            CompiledLogQuery(query, Pattern.compile(text, flags).toRegex(), null, null)
         } catch (e: PatternSyntaxException) {
             CompiledLogQuery(query, null, null, shortRegexError(e))
         } catch (e: IllegalArgumentException) {
             CompiledLogQuery(query, null, null, shortRegexError(e))
         } catch (e: StackOverflowError) {
-            CompiledLogQuery(query, null, null, "正規表現が複雑すぎます")
+            CompiledLogQuery(query, null, null, REGEX_TOO_COMPLEX_MESSAGE)
         }
     }
 
@@ -273,6 +319,23 @@ object LogTimelineSearch {
         isCancelled: () -> Boolean = { false },
     ): LogSearchResult {
         require(scrubberBucketCount >= 1) { "scrubberBucketCount must be >= 1, got $scrubberBucketCount" }
+        return try {
+            evaluateRows(allRows, visibility, compiled, durationNs, scrubberBucketCount, isCancelled)
+        } catch (_: RegexTooComplexException) {
+            // Catastrophic or too-deep regex: never crash; show the rows unfiltered with a hint.
+            val fallback = CompiledLogQuery(compiled.query, null, null, REGEX_TOO_COMPLEX_MESSAGE)
+            evaluateRows(allRows, visibility, fallback, durationNs, scrubberBucketCount, isCancelled)
+        }
+    }
+
+    private fun evaluateRows(
+        allRows: List<SyncedEventRow>,
+        visibility: LogLayerVisibility,
+        compiled: CompiledLogQuery,
+        durationNs: Long,
+        scrubberBucketCount: Int,
+        isCancelled: () -> Boolean,
+    ): LogSearchResult {
         val query = compiled.query
         val active = compiled.isActive
         val hitsOnly = query.filterToHitsOnly && active
@@ -285,11 +348,15 @@ object LogTimelineSearch {
         val errorBuckets = BooleanArray(scrubberBucketCount)
         val hitBuckets = BooleanArray(scrubberBucketCount)
         val hiddenHits = IntArray(LogLayer.entries.size)
+        var belowSeverityHits = 0
 
         for (i in allRows.indices) {
             if ((i and (CANCEL_POLL_ROWS - 1)) == 0) checkCancel()
             val row = allRows[i]
-            if (!query.minLevel.accepts(row)) continue
+            if (!query.minLevel.accepts(row)) {
+                if (active && rowMatches(row, compiled, checkCancel)) belowSeverityHits++
+                continue
+            }
             val layerVisible = visibility.isVisible(row.layer)
             if (!layerVisible) {
                 if (active && rowMatches(row, compiled, checkCancel)) hiddenHits[row.layer.ordinal]++
@@ -329,6 +396,7 @@ object LogTimelineSearch {
             scrubberErrorBuckets = errorBuckets,
             scrubberHitBuckets = hitBuckets,
             totalRowCount = allRows.size,
+            belowSeverityHitCount = belowSeverityHits,
         )
     }
 

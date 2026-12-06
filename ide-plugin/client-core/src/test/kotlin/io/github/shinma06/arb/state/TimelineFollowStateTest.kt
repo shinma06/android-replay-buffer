@@ -1,5 +1,6 @@
 package io.github.shinma06.arb.state
 
+import io.github.shinma06.arb.state.TimelineFollowEvent.PlaybackProgressed
 import io.github.shinma06.arb.state.TimelineFollowEvent.LayerToggled
 import io.github.shinma06.arb.state.TimelineFollowEvent.LogRowClicked
 import io.github.shinma06.arb.state.TimelineFollowEvent.PlaybackStarted
@@ -193,5 +194,74 @@ class TimelineFollowStateTest {
                 }
             }
         }
+    }
+
+    // -- audit fixes (S3 / S4) ---------------------------------------------------------------
+
+    private fun epochRow(seq: Long, bt: Long?, epoch: Int, media: Long) =
+        row(seq, media, boottimeNs = bt, epochOrder = epoch, bootId = "boot$epoch")
+
+    @Test
+    fun anchorStaysInItsEpochWhenTheAnchorRowDisappears() {
+        // Epoch 0 boottimes 5100/9000, epoch 1 boottimes 1000/5000(anchor)/20000.
+        val all = listOf(
+            epochRow(1, 5_100, 0, 100),
+            epochRow(2, 9_000, 0, 200),
+            epochRow(3, 1_000, 1, 300),
+            epochRow(4, 5_000, 1, 400),
+            epochRow(5, 20_000, 1, 500),
+        )
+        val anchor = TimelineViewportAnchor(all[3].rowKey, all[3].boottimeNs, 0, sourceIndex = 3, epochOrder = 1)
+        val kept = listOf(0, 1, 2, 4)
+        val reflowed = kept.map { all[it] }
+        // sourceIndex first: nearest full-list position is 2 (tie with 4 -> earlier) -> seq 3.
+        assertEquals(2, resolveAnchorIndexAfterReflow(reflowed, anchor, visibleSourceIndices = kept.toIntArray()))
+        // Without source indices the (epoch, boottime) fallback must also land inside epoch 1.
+        val byEpoch = resolveAnchorIndexAfterReflow(reflowed, anchor.copy(sourceIndex = null))
+        assertTrue(byEpoch == 2 || byEpoch == 3, "landed on $byEpoch")
+        // Epoch-blind legacy anchor reproduces the cross-epoch jump the fix avoids.
+        assertEquals(0, resolveAnchorIndexAfterReflow(reflowed, anchor.copy(sourceIndex = null, epochOrder = null)))
+    }
+
+    @Test
+    fun sourceIndexAnchorSurvivesNullBoottimes() {
+        val all = (0 until 6).map { row(it.toLong(), it * 10L, boottimeNs = null) }
+        val anchor = TimelineViewportAnchor(all[3].rowKey, null, 0, sourceIndex = 3)
+        val kept = intArrayOf(0, 1, 5)
+        val reflowed = kept.map { all[it] }
+        assertEquals(1, resolveAnchorIndexAfterReflow(reflowed, anchor, visibleSourceIndices = kept))
+        assertEquals(2, resolveAnchorIndexAfterReflow(reflowed, anchor.copy(sourceIndex = 5), visibleSourceIndices = kept))
+        assertEquals(0, resolveAnchorIndexAfterReflow(reflowed, anchor.copy(sourceIndex = -4), visibleSourceIndices = kept))
+        assertNull(resolveAnchorIndexAfterReflow(reflowed, anchor))
+    }
+
+    @Test
+    fun rowClickSuppressesAutoScrollUntilAnExplicitReleasingEvent() {
+        val clicked = reduceTimelineFollow(following, LogRowClicked("LOG:9:90"))
+        assertEquals(SyncFollowMode.FOLLOWING, clicked.mode)
+        assertTrue(clicked.suppressAutoScrollOnNextPlayheadSync)
+        assertFalse(clicked.mayAutoScrollOnTick)
+        assertFalse(shouldAutoScroll(clicked, playheadRowVisible = false))
+
+        // The seek triggered by the click itself must not move the list.
+        val synced = reduceTimelineFollow(clicked, PlayheadRowChanged(0))
+        assertEquals(0, synced.playheadRowIndex)
+        assertFalse(shouldAutoScroll(synced, playheadRowVisible = false))
+
+        // Releasing events.
+        for (release in listOf(VideoSeekedOrStepped, ReturnToPlayheadClicked)) {
+            val s = reduceTimelineFollow(synced, release)
+            assertFalse(s.suppressAutoScrollOnNextPlayheadSync)
+            assertTrue(shouldAutoScroll(s, playheadRowVisible = false))
+            assertFalse(shouldAutoScroll(s, playheadRowVisible = true), "visible playhead row never scrolls")
+        }
+        val progressed = reduceTimelineFollow(synced, TimelineFollowEvent.PlaybackProgressed(4))
+        assertFalse(progressed.suppressAutoScrollOnNextPlayheadSync)
+        assertEquals(4, progressed.playheadRowIndex)
+        assertTrue(reduceTimelineFollow(synced, PlaybackStarted(true)).mayAutoScrollOnTick)
+        // Clicking in DETACHED_READING keeps the reader detached.
+        val d = reduceTimelineFollow(detached, LogRowClicked("LOG:9:90"))
+        assertEquals(SyncFollowMode.DETACHED_READING, d.mode)
+        assertFalse(shouldAutoScroll(d, false))
     }
 }

@@ -41,7 +41,9 @@ object LogSourceQueryExtractor {
     private val KEY_VALUE_REGEX = Regex("([A-Za-z_][\\w.\\-]*)=(\"[^\"]*\"|'[^']*'|\\{[^}]*}|\\[[^\\]]*]|[^\\s,;)\\]}]*)")
     private val NUMBER_REGEX = Regex("[-+]?\\d+([.,]\\d+)*")
     private val STACK_LINE_REGEX = Regex("^\\s*(at\\s|Caused by:|Suppressed:|\\.\\.\\.\\s*\\d+\\s+more)")
-    private val EXCEPTION_HEADER_REGEX = Regex("^\\s*[\\w.$]+(Exception|Error|Throwable)(:|\\s*$)")
+    private val EXCEPTION_HEADER_REGEX = Regex("^\\s*([\\w.$]+)(Exception|Error|Throwable)(:|\\s*$)")
+    /** Quoted spans are interpolated values at the call site (`"... \"$file\" ..."`); apostrophes inside words are not quotes. */
+    private val QUOTED_REGEX = Regex("\"[^\"\\r\\n]*\"|(?<![\\p{L}\\p{N}_])'[^'\\r\\n]{0,120}'(?![\\p{L}\\p{N}_])|「[^」\\r\\n]*」|『[^』\\r\\n]*』")
     private val IDENTIFIER_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
     private val PACKAGE_LIKE_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$")
 
@@ -100,8 +102,19 @@ object LogSourceQueryExtractor {
     }
 
     /**
+     * A throwable header line (`java.lang.IllegalStateException: boom`, `FooException`). Only a
+     * fully-qualified class name, or a name directly followed by a stack frame, counts: an app
+     * message such as `PaymentError: card declined` is ordinary log text and must stay searchable.
+     */
+    private fun isExceptionHeader(line: String, next: String?): Boolean {
+        val m = EXCEPTION_HEADER_REGEX.find(line) ?: return false
+        if ('.' in m.groupValues[1]) return true
+        return next != null && STACK_LINE_REGEX.containsMatchIn(next)
+    }
+
+    /**
      * Stable literal fragments of [message]: stack/exception lines and every dynamic value
-     * (UUID, ISO/clock time, hex, `key=value` value part, numbers) are replaced by a separator;
+     * (UUID, ISO/clock time, hex, `key=value` value part, quoted spans, numbers) are replaced by a separator;
      * the remaining text segments of length >= [MIN_LITERAL_LENGTH] (containing a letter) are
      * returned longest first (ties by appearance), at most [MAX_LITERALS], without duplicates.
      */
@@ -109,8 +122,9 @@ object LogSourceQueryExtractor {
         if (message.isNullOrBlank()) return emptyList()
         val bounded = if (message.length > MAX_MESSAGE_CHARS) message.substring(0, MAX_MESSAGE_CHARS) else message
         val kept = StringBuilder(bounded.length)
-        for (line in bounded.lineSequence()) {
-            if (STACK_LINE_REGEX.containsMatchIn(line) || EXCEPTION_HEADER_REGEX.containsMatchIn(line)) continue
+        val lines = bounded.lines()
+        for ((i, line) in lines.withIndex()) {
+            if (STACK_LINE_REGEX.containsMatchIn(line) || isExceptionHeader(line, lines.getOrNull(i + 1))) continue
             if (kept.isNotEmpty()) kept.append(SEPARATOR)
             kept.append(line)
         }
@@ -121,6 +135,8 @@ object LogSourceQueryExtractor {
         text = HEX_PREFIXED_REGEX.replace(text, SEPARATOR.toString())
         // `key=value`: keep `key=` (it is part of the source literal), drop the value.
         text = KEY_VALUE_REGEX.replace(text) { m -> m.groupValues[1] + "=" + SEPARATOR }
+        // Remaining quoted spans ("settings.json", 'alice', 「名前」) are dynamic values too.
+        text = QUOTED_REGEX.replace(text, SEPARATOR.toString())
         text = LONG_HEX_REGEX.replace(text, SEPARATOR.toString())
         text = NUMBER_REGEX.replace(text, SEPARATOR.toString())
 

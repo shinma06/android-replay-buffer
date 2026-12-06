@@ -278,6 +278,38 @@ object LogLayerClassifier {
         }
     }
 
+    /**
+     * PID ownership scoped per boot: `(bootKey, pid)`. A reboot re-issues PIDs, so the same pid in
+     * two boots must never share owners (mirrors `epochs: BTreeMap<Option<boot_id>, …>` in Rust).
+     * Rows without a boot id share the `""` key.
+     */
+    private class PidOwnerMap {
+        private val byBoot = HashMap<String, HashMap<Int, PidOwners>>(4)
+        private var lastKey: String? = null
+        private var lastMap: HashMap<Int, PidOwners>? = null
+
+        private fun mapFor(bootKey: String, create: Boolean): HashMap<Int, PidOwners>? {
+            if (bootKey == lastKey) return lastMap
+            val m = byBoot[bootKey] ?: if (create) HashMap<Int, PidOwners>(128).also { byBoot[bootKey] = it } else return null
+            lastKey = bootKey
+            lastMap = m
+            return m
+        }
+
+        fun get(bootKey: String, pid: Int): PidOwners? = mapFor(bootKey, false)?.get(pid)
+
+        fun getOrPut(bootKey: String, pid: Int): PidOwners =
+            mapFor(bootKey, true)!!.getOrPut(pid) { PidOwners() }
+    }
+
+    private fun bootKeyOf(row: SyncedEventRow): String = row.bootId ?: ""
+
+    /** Blank and `unknown` (Rust's placeholder for a missing process name) mean "package not known". */
+    private fun knownPackageOrNull(raw: String?): String? {
+        val t = raw?.trim() ?: return null
+        return if (t.isEmpty() || t.equals("unknown", ignoreCase = true)) null else t
+    }
+
     private data class ResolvedOwner(val packageName: String, val isInferredActivityClass: Boolean)
 
     fun classifyAll(
@@ -311,39 +343,67 @@ object LogLayerClassifier {
             }
         }
 
-        val pidMap = HashMap<Int, PidOwners>(128)
+        val pidMap = PidOwnerMap()
+        var bootKey = ""
         fun observePid(pid: Int, rowPos: Int, rawPkg: String, evidence: OwnerEvidence) {
             val pkg = normalizeKnownPackage(rawPkg, knownPackages)
             if (pkg.isEmpty()) return
-            val owners = pidMap.getOrPut(pid) { PidOwners() }
-            owners.observe(rowPos, pkg, evidence)
+            pidMap.getOrPut(bootKey, pid).observe(rowPos, pkg, evidence)
         }
 
-        // Seed PID ownership from crash markers when explicit PIDs are present.
-        for (crash in crashes) {
-            val pkg = crash.packageName.trim()
-            val crashPid = crash.pid
-            if (crashPid != null && crashPid > 0 && pkg.isNotEmpty() && !pkg.equals("unknown", ignoreCase = true)) {
-                observePid(crashPid, 0, pkg, OwnerEvidence.PROCESS_IDENTITY)
+        // Crash markers carry the process identity of their source log line. Seed each one at the
+        // row position of that line (so it participates in chronological order exactly like the
+        // line itself); markers whose line is not in [rows] fall back to a single seed below.
+        val markerSeedsAt = HashMap<Int, ArrayList<CrashMarker>>()
+        val unlocated = ArrayList<CrashMarker>()
+        val seededMarkers = crashes.filter { c ->
+            val pid = c.pid
+            pid != null && pid > 0 && knownPackageOrNull(c.packageName) != null
+        }
+        if (seededMarkers.isNotEmpty()) {
+            val seqs = HashSet<Long>(seededMarkers.size * 2)
+            for (m in seededMarkers) seqs.add(m.sourceLogSeq)
+            val crashPosBySeq = HashMap<Long, Int>(seqs.size * 2)
+            val logPosBySeq = HashMap<Long, Int>(seqs.size * 2)
+            for (pos in rows.indices) {
+                val r = rows[pos]
+                if (r.seq !in seqs) continue
+                when (r.kind) {
+                    SyncedEventKind.CRASH -> crashPosBySeq.putIfAbsent(r.seq, pos)
+                    SyncedEventKind.LOG -> logPosBySeq.putIfAbsent(r.seq, pos)
+                    else -> Unit
+                }
+            }
+            for (m in seededMarkers) {
+                val at = crashPosBySeq[m.sourceLogSeq] ?: logPosBySeq[m.sourceLogSeq]
+                if (at != null) markerSeedsAt.getOrPut(at) { ArrayList(1) }.add(m) else unlocated.add(m)
             }
         }
+        val rowBootKeys = HashSet<String>(4)
 
         // Pass 1: chronological PID ownership transitions in O(N).
         for (pos in rows.indices) {
             val row = rows[pos]
+            bootKey = bootKeyOf(row)
+            rowBootKeys.add(bootKey)
+            markerSeedsAt[pos]?.let { seeds ->
+                for (m in seeds) {
+                    observePid(m.pid!!, pos, m.packageName.trim(), OwnerEvidence.PROCESS_IDENTITY)
+                }
+            }
             when (row.kind) {
                 SyncedEventKind.CRASH -> {
                     val pid = row.pid
-                    val pkg = row.packageName?.trim()
-                    if (pid != null && !pkg.isNullOrEmpty() && !pkg.equals("unknown", ignoreCase = true)) {
+                    val pkg = knownPackageOrNull(row.packageName)
+                    if (pid != null && pkg != null) {
                         observePid(pid, pos, pkg, OwnerEvidence.PROCESS_IDENTITY)
                     }
                 }
                 SyncedEventKind.LOG -> {
                     val pid = row.pid
-                    val explicitPkg = row.packageName?.trim()
+                    val explicitPkg = knownPackageOrNull(row.packageName)
                     val tag = row.tag?.trim()
-                    if (pid != null && !explicitPkg.isNullOrEmpty()) {
+                    if (pid != null && explicitPkg != null) {
                         observePid(pid, pos, explicitPkg, OwnerEvidence.PROCESS_IDENTITY)
                     } else if (pid != null && isAppResumeEventTag(tag)) {
                         val compPkg = parseResumeComponentPackage(row.detail)
@@ -374,6 +434,19 @@ object LogLayerClassifier {
                     }
                 }
                 SyncedEventKind.TAP, SyncedEventKind.SCREEN_TRANSITION -> Unit
+            }
+        }
+
+        // Markers whose source line is not part of [rows]: seed once, only for a pid that has no
+        // confirmed owner yet, in the single boot of the rows (unknown boot otherwise).
+        if (unlocated.isNotEmpty()) {
+            bootKey = if (rowBootKeys.size == 1) rowBootKeys.first() else ""
+            for (m in unlocated) {
+                val pid = m.pid!!
+                val existing = pidMap.get(bootKey, pid)
+                if (existing == null || existing.confirmedSize == 0) {
+                    observePid(pid, 0, m.packageName.trim(), OwnerEvidence.PROCESS_IDENTITY)
+                }
             }
         }
 
@@ -411,7 +484,7 @@ object LogLayerClassifier {
         row: SyncedEventRow,
         rowPos: Int,
         targets: Set<String>,
-        pidMap: Map<Int, PidOwners>,
+        pidMap: PidOwnerMap,
     ): LogLayer {
         return when (row.kind) {
             SyncedEventKind.TAP, SyncedEventKind.SCREEN_TRANSITION -> LogLayer.INTERACTION
@@ -424,10 +497,10 @@ object LogLayerClassifier {
         row: SyncedEventRow,
         rowPos: Int,
         targets: Set<String>,
-        pidMap: Map<Int, PidOwners>,
+        pidMap: PidOwnerMap,
     ): LogLayer {
-        val pkg = row.packageName?.trim()
-        if (!pkg.isNullOrEmpty()) {
+        val pkg = knownPackageOrNull(row.packageName)
+        if (pkg != null) {
             if (matchesTargetExactOrSubpackage(pkg, targets, allowSubpackage = false)) {
                 return LogLayer.APP
             }
@@ -437,7 +510,7 @@ object LogLayerClassifier {
         }
         val pid = row.pid
         if (pid != null) {
-            val owner = pidMap[pid]?.ownerAt(rowPos)
+            val owner = pidMap.get(bootKeyOf(row), pid)?.ownerAt(rowPos)
             if (owner != null) {
                 if (matchesTargetExactOrSubpackage(owner.packageName, targets, allowSubpackage = owner.isInferredActivityClass)) {
                     return LogLayer.APP
@@ -454,10 +527,10 @@ object LogLayerClassifier {
         row: SyncedEventRow,
         rowPos: Int,
         targets: Set<String>,
-        pidMap: Map<Int, PidOwners>,
+        pidMap: PidOwnerMap,
     ): LogLayer {
-        val explicitPkg = row.packageName?.trim()
-        if (!explicitPkg.isNullOrEmpty()) {
+        val explicitPkg = knownPackageOrNull(row.packageName)
+        if (explicitPkg != null) {
             if (explicitPkg in targets) {
                 return LogLayer.APP
             }
@@ -469,7 +542,7 @@ object LogLayerClassifier {
 
         val pid = row.pid
         if (pid != null) {
-            val owner = pidMap[pid]?.ownerAt(rowPos)
+            val owner = pidMap.get(bootKeyOf(row), pid)?.ownerAt(rowPos)
             if (owner != null) {
                 if (matchesTargetExactOrSubpackage(owner.packageName, targets, allowSubpackage = owner.isInferredActivityClass)) {
                     return LogLayer.APP

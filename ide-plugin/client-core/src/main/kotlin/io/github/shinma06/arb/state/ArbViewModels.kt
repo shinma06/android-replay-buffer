@@ -579,6 +579,10 @@ data class SyncedEventRow(
     val timestampUtc: String? = null,
     /** Non-exclusive timeline layer, assigned by [LogLayerClassifier.classifyAll]. */
     val layer: LogLayer = LogLayer.APP,
+    /** Boot (epoch) identity of this row when known; PID ownership is scoped per boot. */
+    val bootId: String? = null,
+    /** Position of the row's boot epoch in the bundle's epoch order (rows are sorted by it first). */
+    val epochOrder: Int = 0,
 )
 
 /**
@@ -1064,6 +1068,7 @@ data class TimelineViewerState(
                 OrderedRow(
                     epochOf(tapBootIds[idx], bt),
                     SyncedEventRow(
+                        bootId = tapBootIds[idx],
                         kind = SyncedEventKind.TAP,
                         seq = tap.seq,
                         boottimeNs = bt,
@@ -1091,6 +1096,7 @@ data class TimelineViewerState(
                 OrderedRow(
                     epochOf(crashBootId, bt),
                     SyncedEventRow(
+                        bootId = crashBootId,
                         kind = SyncedEventKind.CRASH,
                         seq = crash.sourceLogSeq,
                         boottimeNs = bt,
@@ -1118,6 +1124,7 @@ data class TimelineViewerState(
                 OrderedRow(
                     epochOf(spanBootId, span.startNs),
                     SyncedEventRow(
+                        bootId = spanBootId,
                         kind = SyncedEventKind.SCREEN_TRANSITION,
                         seq = -1_000L - idx.toLong(),
                         boottimeNs = span.startNs,
@@ -1147,6 +1154,7 @@ data class TimelineViewerState(
                 OrderedRow(
                     epochOf(logBootId, bt),
                     SyncedEventRow(
+                        bootId = logBootId,
                         kind = SyncedEventKind.LOG,
                         seq = log.seq,
                         boottimeNs = bt,
@@ -1171,7 +1179,7 @@ data class TimelineViewerState(
 
         allRows.sortWith(ORDERED_ROW_COMPARATOR)
         val out = ArrayList<SyncedEventRow>(allRows.size)
-        for (entry in allRows) out.add(entry.row)
+        for (entry in allRows) out.add(if (entry.row.epochOrder == entry.epoch) entry.row else entry.row.copy(epochOrder = entry.epoch))
         return out
     }
 

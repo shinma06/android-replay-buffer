@@ -392,4 +392,75 @@ class LogTimelineSearchTest {
         assertEquals(a.hiddenLayerHitCounts, b.hiddenLayerHitCounts)
         assertContentEquals(a.visibleSourceIndices, b.visibleSourceIndices)
     }
+
+    // -- audit fixes (M1 / N1 / N2 / S6) ------------------------------------------------------
+
+    @Test
+    fun deepRegexNeverEscapesAsStackOverflowOrError() {
+        for (n in intArrayOf(4_000, 16_000)) {
+            val rows = listOf(log(1, 0, "a".repeat(n)), log(2, 10, "plain"))
+            val q = LogSearchQuery(text = "(a|b)*c", regex = true)
+            val r = LogTimelineSearch.evaluate(rows, all, q, duration)
+            assertEquals(2, r.visibleCount, "rows stay unfiltered on a too-complex regex")
+            assertEquals(0, r.hitCount)
+            // Either the engine coped (no error) or it degraded safely with the hint.
+            assertTrue(r.regexError == null || r.regexError == LogTimelineSearch.REGEX_TOO_COMPLEX_MESSAGE)
+            val ranges = LogTimelineSearch.findMatchRanges("a".repeat(n), LogTimelineSearch.compile(q))
+            assertTrue(ranges.isEmpty())
+        }
+    }
+
+    @Test
+    fun catastrophicBacktrackingIsCutOffWithAJapaneseHint() {
+        val rows = listOf(log(1, 0, "a".repeat(40) + "!"))
+        val q = LogSearchQuery(text = "(.*a){12}b", regex = true, filterToHitsOnly = true)
+        val r = LogTimelineSearch.evaluate(rows, all, q, duration)
+        assertEquals(LogTimelineSearch.REGEX_TOO_COMPLEX_MESSAGE, r.regexError)
+        assertEquals("正規表現が複雑すぎるため検索を中断しました", r.regexError)
+        assertEquals(1, r.visibleCount, "hits-only is not applied on failure")
+        assertTrue(LogTimelineSearch.findMatchRanges("a".repeat(40) + "!", LogTimelineSearch.compile(q)).isEmpty())
+    }
+
+    @Test
+    fun zeroWidthOnlyRegexProducesNoMeaninglessHits() {
+        val rows = listOf(log(1, 0, "no match here"), log(2, 10, "has q inside"), log(3, 20, "qqq"))
+        val q = LogSearchQuery(text = "q*", regex = true)
+        val r = LogTimelineSearch.evaluate(rows, all, q, duration)
+        assertContentEquals(intArrayOf(1, 2), r.hitRowIndices)
+        val compiled = LogTimelineSearch.compile(q)
+        assertEquals(listOf(4..4), LogTimelineSearch.findMatchRanges("has q inside", compiled))
+        assertTrue(LogTimelineSearch.findMatchRanges("no match here", compiled).isEmpty())
+    }
+
+    @Test
+    fun regexIgnoreCaseIsUnicodeAware() {
+        val rows = listOf(log(1, 0, "Ünïcode ÄÖÜ straße"))
+        assertEquals(1, eval(rows, "äöü", regex = true).hitCount)
+        assertEquals(1, eval(rows, "äöü", regex = false).hitCount)
+        assertEquals(0, eval(rows, "äöü", regex = true, caseSensitive = true).hitCount)
+    }
+
+    @Test
+    fun hitsHiddenOnlyByTheSeverityFloorAreCounted() {
+        val rows = listOf(
+            log(1, 0, "needle one", level = "D", layer = LogLayer.APP),
+            log(2, 10, "needle two", level = "D", layer = LogLayer.OS),
+            log(3, 20, "needle three", level = "E", layer = LogLayer.APP),
+            log(4, 30, "other", level = "D"),
+        )
+        val r = eval(rows, "needle", min = LogSeverityFloor.WARN)
+        assertEquals(1, r.hitCount)
+        assertEquals(2, r.belowSeverityHitCount)
+        assertTrue(r.hasBelowSeverityHits)
+        assertEquals(0, eval(rows, "needle").belowSeverityHitCount)
+        assertEquals(0, eval(rows, "", min = LogSeverityFloor.WARN).belowSeverityHitCount)
+    }
+
+    @Test
+    fun plainQueryIsTrimmedButRegexIsNot() {
+        val rows = listOf(log(1, 0, "NullPointerException thrown"))
+        assertEquals(1, eval(rows, "NullPointer ").hitCount)
+        assertEquals(1, eval(rows, "  NullPointer").hitCount)
+        assertEquals(0, eval(rows, "NullPointer ", regex = true).hitCount, "regex text is used verbatim")
+    }
 }

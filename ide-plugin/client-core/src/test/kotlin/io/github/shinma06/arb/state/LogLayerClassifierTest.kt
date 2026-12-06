@@ -271,4 +271,70 @@ class LogLayerClassifierTest {
         assertEquals(app, LogLayerClassifier.parseResumeComponentPackage("$app/.MainActivity"))
         assertFalse(LogLayerClassifier.parseResumeComponentPackage("[0,1234,com.example.app/.Main,RESUME]") == null)
     }
+
+    // -- audit fixes (M2 / S1 / S2) -----------------------------------------------------------
+
+    private fun crashRow(seq: Long, bt: Long, pid: Int?, pkg: String?, bootId: String? = null) =
+        row(seq, bt, kind = SyncedEventKind.CRASH, level = "F", tag = "am_crash", pid = pid, packageName = pkg, bootId = bootId)
+
+    @Test
+    fun unknownPackageCrashFallsThroughToPidOwnership() {
+        val rows = listOf(
+            row(1, 10, tag = "ActivityManager", detail = "Start proc 500:$app/u0a1 for activity", pid = 99, uid = 1000),
+            row(2, 20, pid = 500, tag = "App"),
+            crashRow(3, 30, pid = 500, pkg = "unknown"),
+        )
+        assertEquals(listOf(LogLayer.APP, LogLayer.APP, LogLayer.APP), layersOf(classify(rows)))
+        // `UNKNOWN` / blank behave the same, also for plain log rows.
+        val logRows = listOf(
+            rows[0],
+            row(2, 20, pid = 500, tag = "App", packageName = "Unknown"),
+            row(3, 30, pid = 500, tag = "App", packageName = " "),
+        )
+        assertEquals(listOf(LogLayer.APP, LogLayer.APP, LogLayer.APP), layersOf(classify(logRows)))
+    }
+
+    @Test
+    fun unknownPackageCrashWithoutAnyOwnerStaysOs() {
+        assertEquals(listOf(LogLayer.OS), layersOf(classify(listOf(crashRow(1, 10, pid = 7, pkg = "unknown")))))
+    }
+
+    @Test
+    fun pidOwnershipIsScopedPerBoot() {
+        val rows = listOf(
+            row(1, 10, tag = "ActivityManager", detail = "Start proc 500:$app/u0a1 for activity", pid = 99, uid = 1000, bootId = "b1"),
+            row(2, 20, pid = 500, tag = "App", bootId = "b1"),
+            // Reboot: pid 500 is now the vold daemon (uid unknown on a legacy bundle).
+            row(3, 30, pid = 500, tag = "vold", bootId = "b2", epochOrder = 1),
+        )
+        assertEquals(listOf(LogLayer.APP, LogLayer.APP, LogLayer.OS), layersOf(classify(rows)))
+    }
+
+    @Test
+    fun reusedPidCrashesDoNotStealEachOthersContext() {
+        val rows = listOf(
+            log(1, pid = 700, pkg = app),
+            crashRow(2, 20, pid = 700, pkg = app),
+            log(3, pid = 700, pkg = other),
+            crashRow(4, 40, pid = 700, pkg = other),
+        )
+        val crashes = listOf(
+            CrashMarker(boottimeNs = 20, processName = app, packageName = app, pid = 700, exceptionClass = "E", message = "m", sourceLogSeq = 2),
+            CrashMarker(boottimeNs = 40, processName = other, packageName = other, pid = 700, exceptionClass = "E", message = "m", sourceLogSeq = 4),
+        )
+        assertEquals(
+            listOf(LogLayer.APP, LogLayer.APP, LogLayer.OTHER_APP, LogLayer.OTHER_APP),
+            layersOf(classify(rows, crashes = crashes)),
+        )
+    }
+
+    @Test
+    fun crashMarkerWithoutItsRowSeedsOnlyAnUnownedPid() {
+        val rows = listOf(log(1, pid = 800), log(2, pid = 801, pkg = other))
+        val crashes = listOf(
+            CrashMarker(processName = app, packageName = app, pid = 800, exceptionClass = "E", message = "m", sourceLogSeq = 99),
+            CrashMarker(processName = app, packageName = app, pid = 801, exceptionClass = "E", message = "m", sourceLogSeq = 98),
+        )
+        assertEquals(listOf(LogLayer.APP, LogLayer.OTHER_APP), layersOf(classify(rows, crashes = crashes)))
+    }
 }

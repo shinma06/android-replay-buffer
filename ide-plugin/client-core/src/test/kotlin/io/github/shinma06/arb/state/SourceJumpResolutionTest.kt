@@ -379,4 +379,25 @@ class SourceJumpResolutionTest {
         assertEquals("A.kt", SourceCandidate("x/y/A.kt").fileName)
         assertEquals("A", SourceCandidate("x\\y\\A.kt").baseName)
     }
+
+    // -- audit fix S5 ----------------------------------------------------------------------------
+
+    @Test
+    fun quotedValuesAreDynamicSeparators() {
+        val lits = LogSourceQueryExtractor.extractLiterals("Failed to load \"settings.json\" for user alice")
+        assertTrue(lits.contains("Failed to load"), "got $lits")
+        assertFalse(lits.any { it.contains("settings.json") })
+        assertTrue(LogSourceQueryExtractor.extractLiterals("Opened 'cache.db' now").contains("Opened"))
+        assertTrue(LogSourceQueryExtractor.extractLiterals("「山田」さんのログインに失敗しました").any { it.contains("ログインに失敗しました") })
+        // Apostrophes inside words are not quotes.
+        assertTrue(LogSourceQueryExtractor.extractLiterals("can't open it's file").any { it.contains("can't open it's file") })
+    }
+
+    @Test
+    fun ordinaryAppErrorLinesAreNotMistakenForExceptionHeaders() {
+        assertEquals(listOf("PaymentError: card declined"), LogSourceQueryExtractor.extractLiterals("PaymentError: card declined"))
+        // A qualified throwable, or a bare name followed by a frame, is still dropped.
+        assertEquals(emptyList(), LogSourceQueryExtractor.extractLiterals("java.lang.IllegalStateException: boom"))
+        assertEquals(emptyList(), LogSourceQueryExtractor.extractLiterals("PaymentError: boom\n\tat com.example.A.run(A.kt:3)"))
+    }
 }
