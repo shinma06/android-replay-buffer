@@ -1,3 +1,5 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import java.util.zip.ZipFile
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.tasks.VerifyPluginTask.FailureLevel
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
@@ -173,7 +175,104 @@ tasks.buildPlugin {
     }
 }
 
+/**
+ * Zero GPL/AGPL and complete third-party notices for everything the plugin ships at run time
+ * (`runtimeClasspath`). Offline: it reads only the resolved, already cached JARs and the POM each
+ * JAR embeds (`META-INF/maven/<group>/<name>/pom.xml`), never a repository. Every artifact must be
+ * listed with its version and an approved license in the generated `gradle-runtime-inventory`
+ * block of `THIRD_PARTY_NOTICES.md`; the report it writes feeds
+ * `core/scripts/check-licenses.py --gradle-report` (which also regenerates that block).
+ */
+abstract class CheckRuntimeLicenses : DefaultTask() {
+    /** `group:name:version=<jar path>` of every external runtime artifact. */
+    @get:Input
+    abstract val artifacts: ListProperty<String>
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val notices: RegularFileProperty
+
+    @get:OutputFile
+    abstract val report: RegularFileProperty
+
+    @TaskAction
+    fun check() {
+        val copyleft = Regex("""general public license|\bA?L?GPL\b|affero""", RegexOption.IGNORE_CASE)
+        val licenseName = Regex("""<license>\s*<name>\s*([^<]+?)\s*</name>""")
+        val entries = artifacts.get().map { line ->
+            val (coord, path) = line.split("=", limit = 2)
+            val (group, name, version) = coord.split(":")
+            val pom = ZipFile(path).use { zip ->
+                zip.getEntry("META-INF/maven/$group/$name/pom.xml")?.let { e ->
+                    zip.getInputStream(e).bufferedReader().readText()
+                }
+            }
+            val licenses = pom?.let { text -> licenseName.findAll(text).map { it.groupValues[1] }.toList() } ?: emptyList()
+            mapOf("group" to group, "name" to name, "version" to version, "pom_licenses" to licenses)
+        }.sortedBy { "${it["group"]}:${it["name"]}:${it["version"]}" }
+        report.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(
+                groovy.json.JsonOutput.prettyPrint(
+                    groovy.json.JsonOutput.toJson(mapOf("configuration" to "runtimeClasspath", "artifacts" to entries)),
+                ) + "\n",
+            )
+        }
+
+        val text = notices.get().asFile.readText().replace("\r\n", "\n")
+        val block = Regex(
+            """<!-- BEGIN GENERATED gradle-runtime-inventory[^>]*-->\n(.*?)<!-- END GENERATED gradle-runtime-inventory -->""",
+            RegexOption.DOT_MATCHES_ALL,
+        ).find(text)?.groupValues?.get(1)
+            ?: throw GradleException("THIRD_PARTY_NOTICES.md has no gradle-runtime-inventory block")
+        val recorded = Regex("""^\| `([^`]+)` \| ([^|]+?) \| (.+?) \|$""", RegexOption.MULTILINE).findAll(block)
+            .associate { it.groupValues[1] to (it.groupValues[2].trim() to it.groupValues[3].trim()) }
+        val problems = mutableListOf<String>()
+        for (entry in entries) {
+            val coord = "${entry["group"]}:${entry["name"]}"
+            @Suppress("UNCHECKED_CAST")
+            (entry["pom_licenses"] as List<String>).filter { copyleft.containsMatchIn(it) }
+                .forEach { problems += "$coord ${entry["version"]}: forbidden GPL/AGPL/LGPL license '$it'" }
+            val row = recorded[coord]
+            when {
+                row == null -> problems += "$coord ${entry["version"]} is not listed in THIRD_PARTY_NOTICES.md"
+                row.first != entry["version"] -> problems += "$coord: THIRD_PARTY_NOTICES.md lists ${row.first}, runtime has ${entry["version"]}"
+                copyleft.containsMatchIn(row.second) || row.second == "UNKNOWN" ->
+                    problems += "$coord: THIRD_PARTY_NOTICES.md records license '${row.second}'"
+            }
+        }
+        val present = entries.map { "${it["group"]}:${it["name"]}" }.toSet()
+        (recorded.keys - present).forEach { problems += "THIRD_PARTY_NOTICES.md lists $it, which is not on the runtime classpath" }
+        if (problems.isNotEmpty()) {
+            throw GradleException(
+                "runtime license check failed (regenerate with `python3 core/scripts/check-licenses.py --write-notices " +
+                    "--gradle-report ide-plugin/build/reports/runtime-licenses.json`):\n" + problems.joinToString("\n"),
+            )
+        }
+        logger.lifecycle("checkRuntimeLicenses: OK (${entries.size} runtime artifacts, 0 GPL/AGPL, all in THIRD_PARTY_NOTICES.md)")
+    }
+}
+
+val checkRuntimeLicenses = tasks.register<CheckRuntimeLicenses>("checkRuntimeLicenses") {
+    group = "verification"
+    description = "Zero GPL/AGPL and THIRD_PARTY_NOTICES.md coverage for runtimeClasspath (offline)."
+    artifacts.set(
+        configurations.runtimeClasspath.flatMap { it.incoming.artifacts.resolvedArtifacts }.map { resolved ->
+            resolved.mapNotNull { a ->
+                (a.id.componentIdentifier as? ModuleComponentIdentifier)?.let { "${it.group}:${it.module}:${it.version}=${a.file.absolutePath}" }
+            }.sorted()
+        },
+    )
+    notices.set(rootProject.layout.projectDirectory.file("../THIRD_PARTY_NOTICES.md"))
+    report.set(layout.buildDirectory.file("reports/runtime-licenses.json"))
+}
+
+tasks.check {
+    dependsOn(checkRuntimeLicenses)
+}
+
 tasks.test {
+    dependsOn(checkRuntimeLicenses)
     inputs.file(rootProject.file("../docs/specs/playback-s6-traces.json"))
     useJUnitPlatform()
     systemProperty("java.awt.headless", "true")

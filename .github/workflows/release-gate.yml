@@ -235,12 +235,16 @@ jobs:
           # exactly 4 versioned ZIPs + SHA256SUMS.txt: no duplicate, stale or unversioned file, SHA-256 matches
           python3 core/scripts/release_manifest.py \
             --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --validate-assets dist
-          for name in "arb-ide-plugin-${VERSION}.zip" "arb-linux-x86_64-${VERSION}.zip" "arb-macos-arm64-${VERSION}.zip" "arb-windows-x86_64-${VERSION}.zip" SHA256SUMS.txt; do
+          # The 5 names come from release_manifest.py (the single source); the checksum file is the last.
+          assets=()
+          while IFS= read -r name; do assets+=("$name"); done < <(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | tr -d '\r')
+          test "${#assets[@]}" -eq 5
+          for name in "${assets[@]}"; do
             test -f "dist/$name" || { echo "::error::missing dist/$name"; exit 1; }
           done
           test "$(ls dist | wc -l | tr -d ' ')" -eq 5
           test "$(ls dist/*.zip | wc -l | tr -d ' ')" -eq 4
-          (cd dist && sha256sum -c SHA256SUMS.txt)
+          (cd dist && sha256sum -c "${assets[4]}")
           # a stale or unversioned leftover must make the validator fail
           mkdir stale-check && cp dist/* stale-check/ && echo x > stale-check/arb-linux-x86_64.zip
           if python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --validate-assets stale-check >/dev/null 2>&1; then
@@ -393,9 +397,10 @@ jobs:
           upgrade=()
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
+          plugin_zip="$(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | head -n 1 | tr -d '\r')"
           xvfb-run -a dbus-run-session -- python3 core/scripts/verify_release_bundle.py \
             --bundle-zip "dist/arb-linux-x86_64-${VERSION}.zip" \
-            --plugin-zip "dist/arb-ide-plugin-${VERSION}.zip" \
+            --plugin-zip "dist/${plugin_zip}" \
             --fixtures-dir gate-fixtures \
             --check-tray ${upgrade[@]+"${upgrade[@]}"} \
             --out-dir gate-report
@@ -475,9 +480,10 @@ jobs:
           upgrade=()
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
+          plugin_zip="$(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | head -n 1 | tr -d '\r')"
           python3 core/scripts/verify_release_bundle.py \
             --bundle-zip "dist/arb-macos-arm64-${VERSION}.zip" \
-            --plugin-zip "dist/arb-ide-plugin-${VERSION}.zip" \
+            --plugin-zip "dist/${plugin_zip}" \
             --fixtures-dir gate-fixtures \
             --check-tray ${upgrade[@]+"${upgrade[@]}"} \
             --out-dir gate-report
@@ -619,9 +625,10 @@ jobs:
           upgrade=()
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
+          plugin_zip="$(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | head -n 1 | tr -d '\r')"
           python3 core/scripts/verify_release_bundle.py \
             --bundle-zip "dist/arb-windows-x86_64-${VERSION}.zip" \
-            --plugin-zip "dist/arb-ide-plugin-${VERSION}.zip" \
+            --plugin-zip "dist/${plugin_zip}" \
             --fixtures-dir gate-fixtures \
             --check-tray ${upgrade[@]+"${upgrade[@]}"} \
             --keep-work --work-dir "$RUNNER_TEMP/gate-work" \

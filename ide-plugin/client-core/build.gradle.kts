@@ -45,6 +45,9 @@ tasks.test {
     systemProperty("arb.repo.root", rootProject.projectDir.parentFile.absolutePath)
     // The Windows Named Pipe client binds Win32 through java.lang.foreign (restricted methods).
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // `./gradlew test --tests '*ArchitectureKonsistTest'` filters both projects; the plugin project
+    // owns the architecture tests and still fails when the filter matches nothing there.
+    filter.isFailOnNoMatchingTests = false
     testLogging {
         events("passed", "skipped", "failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

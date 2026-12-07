@@ -65,12 +65,17 @@ from typing import Any, Callable, Iterator, Sequence
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
+sys.path.insert(0, str(SCRIPT_DIR))
+import release_manifest  # noqa: E402  (single source of the release asset names: OS targets, plugin ZIP)
 
 BINARIES = ("arbd", "arb-cli", "arb-tray")
 DEVICE_AGENT_JARS = ("arb-companion.dex.jar", "replay-scrcpy-audio.dex.jar")
 LICENSE_FILES = ("LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md")
 PLUGIN_LICENSE_DIR = "licenses"
-UNIVERSAL_NATIVE_SLUGS = ("linux-x86_64", "macos-arm64", "windows-x86_64")
+# The three OS bundles of a release, from `release_manifest.OS_TARGETS` (never re-listed here).
+UNIVERSAL_NATIVE_SLUGS = tuple(sorted(f"{os_name}-{arch}" for os_name, arch in release_manifest.OS_TARGETS))
+# `arb-ide-plugin-`: the prefix of `release_manifest.plugin_zip_name(<ver>)`.
+PLUGIN_ZIP_PREFIX = release_manifest.plugin_zip_name("").removesuffix(".zip")
 BUNDLE_RE = re.compile(r"^arb-(linux|macos|windows)-([a-z0-9_]+)$")
 # Release asset names are `arb-<os>-<arch>-<version>.zip`; the unversioned legacy `arb-<os>-<arch>.zip`
 # (older `early` releases) is still accepted. The folder inside the ZIP is always `arb-<os>-<arch>/`.
@@ -663,7 +668,7 @@ def verify_plugin_zip(
                 for b in BINARIES
             )
             sec.check(f"{label}: native/{host_slug} binaries byte-identical to bundle bin/", same)
-        main_jars = [j for j in jars if "arb-ide-plugin" in j.rsplit("/", 1)[-1] and "searchableOptions" not in j]
+        main_jars = [j for j in jars if PLUGIN_ZIP_PREFIX.rstrip("-") in j.rsplit("/", 1)[-1] and "searchableOptions" not in j]
         if sec.check(f"{label}: main plugin jar found", bool(main_jars), jars) and main_jars:
             with zipfile.ZipFile(io.BytesIO(zf.read(main_jars[0]))) as jar:
                 jar_names = set(jar.namelist())
@@ -697,7 +702,7 @@ def section_bundle_integrity(report: Report, ctx: dict[str, Any]) -> None:
             sums = {n for n in zf.namelist()}
             license_bytes = {lic: zf.read(f"{stem}/{lic}") for lic in LICENSE_FILES if f"{stem}/{lic}" in sums}
             bin_bytes = {b: zf.read(f"{stem}/bin/{exe(b, bundle_os)}") for b in BINARIES if f"{stem}/bin/{exe(b, bundle_os)}" in sums}
-            plugin_names = [n for n in zf.namelist() if Path(n).parent.as_posix() == stem and Path(n).match("arb-ide-plugin-*.zip")]
+            plugin_names = [n for n in zf.namelist() if Path(n).parent.as_posix() == stem and Path(n).match(release_manifest.plugin_zip_name("*"))]
             embedded_plugin = zf.read(plugin_names[0]) if len(plugin_names) == 1 else None
         for binary in BINARIES:
             path = root / "bin" / exe(binary, bundle_os)
@@ -1937,6 +1942,13 @@ def self_test() -> int:
         if not cond:
             failures.append(f"{name}: {detail}")
 
+    # The release asset set is single-sourced in release_manifest.py.
+    require("OS slugs come from release_manifest.OS_TARGETS",
+            UNIVERSAL_NATIVE_SLUGS == ("linux-x86_64", "macos-arm64", "windows-x86_64")
+            and len(UNIVERSAL_NATIVE_SLUGS) == len(release_manifest.OS_TARGETS), UNIVERSAL_NATIVE_SLUGS)
+    require("plugin ZIP prefix comes from release_manifest.plugin_zip_name",
+            release_manifest.plugin_zip_name("1.0.0") == f"{PLUGIN_ZIP_PREFIX}1.0.0.zip", PLUGIN_ZIP_PREFIX)
+
     # A launcher can exit while its daemon still owns a copy of the output handles.
     launcher = "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(5)'], stdout=sys.stdout, stderr=sys.stderr); print('ready')"
     launched = run_proc([sys.executable, "-c", launcher], timeout=2)
@@ -2301,7 +2313,7 @@ def bundle_matches_release(bundle: Path, tag: str, commit: str) -> bool:
     parsed = parse_bundle_zip_name(bundle.name)
     if parsed is None:
         return False
-    prefix = f"{parsed[0]}/arb-ide-plugin-"
+    prefix = f"{parsed[0]}/{PLUGIN_ZIP_PREFIX}"
     with zipfile.ZipFile(bundle) as archive:
         versions = [name[len(prefix):-4] for name in archive.namelist()
                     if name.startswith(prefix) and name.endswith(".zip") and "/" not in name[len(prefix):]]

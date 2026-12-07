@@ -14,32 +14,37 @@ else
     exit 1
 fi
 
-echo "==> [1/11] cargo fmt --check"
+echo "==> [1/12] cargo fmt --check"
 cargo fmt --manifest-path "${CORE_DIR}/Cargo.toml" --all --check
 
-echo "==> [2/11] cargo clippy --all-targets -- -D warnings"
+echo "==> [2/12] cargo clippy --all-targets -- -D warnings"
 cargo clippy --manifest-path "${CORE_DIR}/Cargo.toml" --workspace --all-targets -- -D warnings
 
-echo "==> [3/11] cargo test"
+echo "==> [3/12] cargo test"
 cargo test --manifest-path "${CORE_DIR}/Cargo.toml" --workspace
 
-echo "==> [4/11] license check (GPL/AGPL-free guard)"
+echo "==> [4/12] license check (GPL/AGPL-free guard: Cargo + pip pins + Gradle runtime + NOTICE inventory)"
+python3 "${CORE_DIR}/scripts/check-licenses.py" --self-test
 python3 "${CORE_DIR}/scripts/check-licenses.py" --manifest-path "${CORE_DIR}/Cargo.toml"
 
-echo "==> [5/11] architecture structural guards (RS-1..RS-7, RS-7 self-test)"
+echo "==> [5/12] architecture structural guards (RS-1..RS-12, self-test)"
 python3 "${CORE_DIR}/scripts/check-architecture.py" --self-test
 python3 "${CORE_DIR}/scripts/check-architecture.py"
 
-echo "==> [6/11] PDD Kit anti-cheat self-test (every rule catches its bypass)"
+echo "==> [6/12] workflow guards (WF-1 required checks, WF-2 release literals, WF-3 PR title; self-test)"
+python3 "${CORE_DIR}/scripts/check-workflows.py" --self-test
+python3 "${CORE_DIR}/scripts/check-workflows.py"
+
+echo "==> [7/12] PDD Kit anti-cheat self-test (every rule catches its bypass)"
 python3 "${CORE_DIR}/scripts/pdd-check.py" --self-test
 
-echo "==> [7/11] PDD Kit static gates (manifest lockstep + arb-verified anti-cheat; no Verus needed)"
+echo "==> [8/12] PDD Kit static gates (manifest lockstep + arb-verified anti-cheat; no Verus needed)"
 python3 "${CORE_DIR}/scripts/pdd-check.py" --static-only
 
-echo "==> [8/11] sara check --strict"
+echo "==> [9/12] sara check --strict"
 (cd "${REPO_ROOT}" && "${SARA_BIN}" check --strict -c docs/sara.toml)
 
-echo "==> [9/11] REQ -> downstream SPEC coverage check"
+echo "==> [10/12] REQ -> downstream SPEC coverage check"
 (cd "${REPO_ROOT}" && "${SARA_BIN}" report matrix --format json -c docs/sara.toml) | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
@@ -62,11 +67,14 @@ if orphans:
 print(f"req-coverage-check: OK ({len(reqs)}/{len(reqs)} REQ items satisfied by downstream SPEC)")
 '
 
-echo "==> [10/11] release assets: title/body/SHA256SUMS generator and packager self-tests"
+echo "==> [11/12] release assets: title/body/SHA256SUMS generator and packager self-tests"
 python3 "${CORE_DIR}/scripts/release_manifest.py" --self-test
 python3 "${CORE_DIR}/scripts/package_distribution.py" --self-test
 
-echo "==> [11/11] MCP stdio catalog and schemas on the real arbd + arb-cli (4 protocol versions)"
+echo "==> [12/12] MCP stdio catalog and schemas on the real arbd + arb-cli (4 protocol versions)"
 "${CORE_DIR}/scripts/check-mcp-schema.sh"
+# The schema check above installs the pinned venv; its installed METADATA must match the pin licenses.
+python3 "${CORE_DIR}/scripts/check-licenses.py" --manifest-path "${CORE_DIR}/Cargo.toml" \
+    --pip-venv "${ARB_MCP_SCHEMA_VENV:-${CORE_DIR}/target/mcp-schema-venv}" --pip-require-venv
 
 echo "==> ALL VERIFICATION GATES PASSED"

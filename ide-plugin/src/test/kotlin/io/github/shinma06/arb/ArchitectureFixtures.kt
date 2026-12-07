@@ -16,6 +16,7 @@ internal object ArchitectureFixtures {
     private const val UI = "$PKG/ui"
     private const val IDE = "$PKG/ide"
     private const val CORE = "client-core/$PKG"
+    private const val TEST = "src/test/kotlin/io/github/shinma06/arb"
 
     private const val ACTION_IMPORTS = """
         import com.intellij.openapi.actionSystem.ActionUpdateThread
@@ -30,6 +31,9 @@ internal object ArchitectureFixtures {
     private fun kon5(name: String, text: String) = Fixture("KON-5 $name", "$CORE/state/Extra.kt", ArchitectureRules::kon5ClientCorePurity, text)
     private fun kon6(name: String, text: String) = Fixture("KON-6 $name", "$UI/Labels.kt", ArchitectureRules::kon6, text)
     private fun kon7(name: String, text: String, rel: String = "$IDE/Feedback.kt") = Fixture("KON-7 $name", rel, ArchitectureRules::kon7, text)
+    private fun kon8a(name: String, text: String) = Fixture("KON-8a $name", "$TEST/HostTest.kt", ArchitectureRules::kon8a, text)
+    private fun kon8b(name: String, text: String, rel: String = "$IDE/Notify.kt") = Fixture("KON-8b $name", rel, ArchitectureRules::kon8b, text)
+    private fun kon8c(name: String, text: String) = Fixture("KON-8c $name", "$TEST/WaitTest.kt", ArchitectureRules::kon8c, text)
 
     val REJECTED: List<Fixture> = listOf(
         // ---- KON-1 ----
@@ -484,6 +488,83 @@ internal object ArchitectureFixtures {
             """,
             rel = "$UI/Saved.kt",
         ),
+        kon8a(
+            "assumeTrue on the host OS",
+            """
+            import org.junit.jupiter.api.Assumptions.assumeTrue
+            fun skipsOffMac() = assumeTrue(HostOs.detect() == HostOs.MACOS)
+            """,
+        ),
+        kon8a(
+            "assumeFalse on os.name across lines",
+            """
+            import org.junit.jupiter.api.Assumptions
+            fun skipsOnWindows() = Assumptions.assumeFalse(
+                System.getProperty("os.name").startsWith("Windows"),
+            )
+            """,
+        ),
+        kon8a(
+            "EnabledOnOs annotation",
+            """
+            import org.junit.jupiter.api.condition.EnabledOnOs
+            import org.junit.jupiter.api.condition.OS
+            class HostTest { @EnabledOnOs(OS.LINUX) fun linuxOnly() {} }
+            """,
+        ),
+        kon8a(
+            "DisabledIfSystemProperty on os.name",
+            """
+            import org.junit.jupiter.api.condition.DisabledIfSystemProperty
+            class HostTest { @DisabledIfSystemProperty(named = "os.name", matches = "Mac.*") fun notOnMac() {} }
+            """,
+        ),
+        kon8b(
+            "English notification title",
+            """
+            fun saved() = ArbNotificationSpec("Bundle saved successfully", content = "保存しました")
+            """,
+        ),
+        kon8b(
+            "English Jewel text as a named argument",
+            """
+            @Composable fun SaveLabel() = Text(text = "Save", style = bodyStyle())
+            """,
+            rel = "$UI/SaveLabel.kt",
+        ),
+        kon8b(
+            "English action title next to a template",
+            """
+            $ACTION_IMPORTS
+            class Save(val n: Int) : AnAction("Save ${'$'}n bundles")
+            """,
+        ),
+        kon8b(
+            "English presentation text assignment",
+            """
+            fun relabel(e: AnActionEvent) { e.presentation.text = "Open recordings" }
+            """,
+        ),
+        kon8c(
+            "Thread.sleep in a test",
+            """
+            fun waitsForTheDaemon() { Thread.sleep(100) }
+            """,
+        ),
+        kon8c(
+            "TimeUnit sleep in a test",
+            """
+            import java.util.concurrent.TimeUnit
+            fun waits() = TimeUnit.MILLISECONDS.sleep(50)
+            """,
+        ),
+        kon8c(
+            "coroutine delay in a test",
+            """
+            import kotlinx.coroutines.delay
+            suspend fun waits() { delay(50) }
+            """,
+        ),
     )
 
     /** Shapes close to the bypasses that are correct, at the paths where they are allowed. */
@@ -625,6 +706,39 @@ internal object ArchitectureFixtures {
                     notify(e.message ?: "失敗しました")
                 }
             }
+            """,
+        ),
+        Fixture(
+            "Japanese UI text, product name, technical tokens and interpolation",
+            "$IDE/Notify.kt",
+            ArchitectureRules::kon8b,
+            """
+            fun saved(id: String, n: Int) = ArbNotificationSpec("ARB: 保存しました", content = "${'$'}id (${'$'}n)")
+            @Composable fun About() { Text(text = "Android Replay Buffer"); Text("MP4"); Text(text = "${'$'}{n} / ${'$'}{n}", style = mono("Menlo")) }
+            fun relabel(e: AnActionEvent) { e.presentation.text = "記録を開く" }
+            val logTag = "ArbNotify"
+            """,
+        ),
+        Fixture(
+            "assumptions about the fixture, not the OS",
+            "$TEST/FixtureTest.kt",
+            ArchitectureRules::kon8a,
+            """
+            import org.junit.jupiter.api.Assumptions.assumeTrue
+            fun needsTheBundle(bundle: java.io.File) = assumeTrue(bundle.exists(), "HostOs は見ません")
+            // @EnabledOnOs(OS.MAC) is not used here
+            """,
+        ),
+        Fixture(
+            "waiting on a latch in a test and a delay in production",
+            "$TEST/LatchTest.kt",
+            ArchitectureRules::kon8c,
+            """
+            import java.util.concurrent.CountDownLatch
+            import java.util.concurrent.TimeUnit
+            fun waits(latch: CountDownLatch) = latch.await(5, TimeUnit.SECONDS)
+            fun delay(ms: Long) = ms
+            val label = "Thread.sleep(100) is not used"
             """,
         ),
     )
