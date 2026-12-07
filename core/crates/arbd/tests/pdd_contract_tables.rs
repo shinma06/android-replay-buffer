@@ -290,7 +290,10 @@ fn arbd_pushes_info_codes_only_through_the_shared_constants() {
             if path.extension().is_none_or(|e| e != "rs") || name.ends_with("_tests.rs") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).expect("read source");
+            // Windows checkouts may use CRLF; the module markers below are matched on LF.
+            let text = std::fs::read_to_string(&path)
+                .expect("read source")
+                .replace("\r\n", "\n");
             // Inline `#[cfg(test)] mod … {` blocks close the production part of the file.
             let production = text
                 .match_indices("#[cfg(test)]\nmod ")
