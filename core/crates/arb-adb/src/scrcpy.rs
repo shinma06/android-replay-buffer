@@ -1,6 +1,6 @@
 //! Big-Endian stream parsers for Apache-2.0 `scrcpy-server-v5.0.1` video and audio tunnels.
 //!
-//! Video tunnel framing (`device-agent/PROTOCOL.md` §1.2):
+//! Video tunnel framing:
 //! 1. 1-byte dummy byte (`0x00`) on the first socket.
 //! 2. 4-byte codec ID (`0x68323634` = `"h264"`).
 //! 3. Repeating Big-Endian records:

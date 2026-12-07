@@ -31,6 +31,8 @@ mod tools;
 mod version;
 pub(crate) use errors::Failure;
 #[cfg(test)]
+pub(crate) use summary::summarize_tool_result;
+#[cfg(test)]
 pub(crate) use tools::save::save_content;
 pub(crate) use version::ProtocolVersion;
 mod resources;

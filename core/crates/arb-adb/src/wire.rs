@@ -1,4 +1,4 @@
-//! Exact Little-Endian binary wire protocol codec matching `device-agent/PROTOCOL.md` (v1).
+//! Exact Little-Endian binary wire protocol codec matching the companion's `Protocol.java` (v1).
 //!
 //! Every frame in both directions uses a fixed 20-byte Little-Endian header
 //! immediately followed by `payload_len` bytes of Little-Endian payload data
@@ -22,7 +22,7 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// Fixed size of every wire frame header in bytes (`20`).
 pub const HEADER_SIZE: usize = 20;
 
-/// Default hard payload safety cap (`4 MiB` = `4_194_304` bytes) matching `PROTOCOL.md`.
+/// Default hard payload safety cap (`4 MiB` = `4_194_304` bytes).
 pub const DEFAULT_MAX_PAYLOAD_LEN: u64 = 4 * 1024 * 1024;
 
 /// Fixed byte length of a `Pong` payload (`40` bytes).
@@ -912,7 +912,7 @@ impl PongPayload {
         i64::try_from(sum / 2).unwrap_or(self.boottime_before_ns)
     }
 
-    /// Computes `PROTOCOL.md` §3.4 sync half-width upper bound: `rtt_ns / 2 + device_bracket_ns / 2`.
+    /// Computes the `Pong` sync half-width upper bound: `rtt_ns / 2 + device_bracket_ns / 2`.
     pub fn sync_uncertainty_ns(&self, rtt_ns: u64) -> Option<u64> {
         let bracket = self.device_bracket_ns()?;
         (rtt_ns / 2).checked_add(bracket / 2)
@@ -1072,7 +1072,7 @@ pub struct ShutdownPayload {
     pub reason: String,
 }
 
-/// Typed union of all 9 ARB v1 wire messages defined in `device-agent/PROTOCOL.md`.
+/// Typed union of all 9 ARB v1 wire messages.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireMessage {
@@ -1112,7 +1112,7 @@ impl WireMessage {
         }
     }
 
-    /// Encodes the payload bytes according to `device-agent/PROTOCOL.md`.
+    /// Encodes the payload bytes in the v1 wire layout.
     ///
     /// # Errors
     ///
@@ -2215,7 +2215,7 @@ mod kani_proofs {
             && MessageType::try_from(bytes[4]).is_ok()
             && len <= max;
         let parsed = FrameHeader::from_bytes(&bytes, max);
-        assert_eq!(parsed.is_ok(), valid, "accept iff PROTOCOL.md §2 valid");
+        assert_eq!(parsed.is_ok(), valid, "accept iff the v1 header is valid");
         if let Ok(h) = parsed {
             assert_eq!(
                 h.to_bytes(),

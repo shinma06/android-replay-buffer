@@ -10,6 +10,7 @@ use arb_core::bundle::{
 };
 use arb_core::config::{ArbConfig, CaptureMode};
 use arb_core::gesture::GestureKind;
+use arb_core::info_code::SaveInfoCode;
 pub use arb_core::save_window::SaveWindowAnchorKind;
 use arb_core::selection::SelectionPolicy;
 use arb_core::state::{BundleLifecycleState, SaveJobState, SaveTriggerKind};
@@ -698,20 +699,15 @@ pub struct SaveOutcomeResponse {
 impl SaveOutcomeResponse {
     pub(crate) fn note_storage_scope(&mut self, scope: StorageScope) {
         self.storage_scope = Some(scope);
-        if scope == StorageScope::Unmanaged {
-            let codes = self.evidence.info_codes.get_or_insert_with(Vec::new);
-            if !codes.iter().any(|code| code == "not_gc_managed") {
-                codes.push("not_gc_managed".into());
-            }
+        // Without a bundle (a `failed_retryable` save) nothing was left outside GC's reach.
+        if scope == StorageScope::Unmanaged && self.bundle_id.is_some() {
+            self.evidence.push_info_code(SaveInfoCode::NotGcManaged);
         }
     }
 
     /// Report a directory created by this operation's destination probe.
     pub(crate) fn note_created_dest_dir(&mut self) {
-        self.evidence
-            .info_codes
-            .get_or_insert_with(Vec::new)
-            .push("created_dest_dir".into());
+        self.evidence.push_info_code(SaveInfoCode::CreatedDestDir);
     }
 }
 
@@ -809,7 +805,7 @@ pub struct SaveEvidence {
     pub static_hold_ms: Option<u64>,
     /// Informational codes that are not warnings (for example `video_static_hold`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub info_codes: Option<Vec<String>>,
+    pub info_codes: Option<Vec<SaveInfoCode>>,
 }
 
 /// Structured warning shared by tool responses.
@@ -825,6 +821,15 @@ pub struct WarningDetail {
 }
 
 impl SaveEvidence {
+    /// The only way `arbd` adds to `info_codes`: typed, so an unregistered code cannot be
+    /// emitted, and recorded once.
+    pub(crate) fn push_info_code(&mut self, code: SaveInfoCode) {
+        let codes = self.info_codes.get_or_insert_with(Vec::new);
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+
     /// Sets `warning_details`, `warning_codes` and `warnings` from one list, so the two flat
     /// arrays always have the same length and order.
     pub fn set_warnings(&mut self, details: Vec<WarningDetail>) {
@@ -1421,7 +1426,7 @@ impl ExportDurations {
 pub struct ExportTrimResponse {
     /// Reports a destination directory created by this export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub info_codes: Vec<String>,
+    pub info_codes: Vec<SaveInfoCode>,
     /// Requested and measured durations.
     #[serde(flatten, default)]
     pub durations: ExportDurations,
@@ -1501,7 +1506,7 @@ pub struct ExportPngParams {
 pub struct ExportPngResponse {
     /// Reports a destination directory created by this export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub info_codes: Vec<String>,
+    pub info_codes: Vec<SaveInfoCode>,
     /// Written PNG file path.
     pub output_path: PathBuf,
     /// PNG export dimensions, backend, and size report.
@@ -1716,7 +1721,7 @@ pub struct ExportShareMp4Params {
 pub struct ExportShareMp4Response {
     /// Reports a destination directory created by this export.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub info_codes: Vec<String>,
+    pub info_codes: Vec<SaveInfoCode>,
     /// Requested and measured durations.
     #[serde(flatten, default)]
     pub durations: ExportDurations,
@@ -2270,4 +2275,43 @@ pub struct MediaInspectFramesResponse {
     /// adb-injected input markers (`injected_inputs[]`) drawn into the rendered image.
     #[serde(default)]
     pub drawn_injected_input_count: usize,
+}
+
+#[cfg(test)]
+mod info_code_tests {
+    use super::*;
+
+    fn outcome(bundle_id: Option<&str>, state: &str) -> SaveOutcomeResponse {
+        let table: Value = serde_json::from_str(include_str!(
+            "../../../../docs/specs/ui-feedback-contract-table.json"
+        ))
+        .expect("contract table");
+        let mut wire = table["save_rows"][0]["response"].clone();
+        wire["bundle_id"] = bundle_id.map_or(Value::Null, Value::from);
+        wire["job"]["state"] = state.into();
+        serde_json::from_value(wire).expect("save outcome")
+    }
+
+    /// `not_gc_managed` tells the user to run `bundles forget <id>`, so it needs a saved bundle:
+    /// a `failed_retryable` save to an unmanaged destination keeps the scope but no notice.
+    #[test]
+    fn unmanaged_notice_needs_a_saved_bundle() {
+        let mut failed = outcome(None, "failed_retryable");
+        failed.note_storage_scope(StorageScope::Unmanaged);
+        assert_eq!(failed.storage_scope, Some(StorageScope::Unmanaged));
+        assert!(failed.evidence.info_codes.is_none(), "no bundle, no notice");
+
+        let mut saved = outcome(Some("b1"), "completed");
+        saved.note_storage_scope(StorageScope::Unmanaged);
+        saved.note_storage_scope(StorageScope::Unmanaged);
+        assert_eq!(
+            saved.evidence.info_codes,
+            Some(vec![SaveInfoCode::NotGcManaged]),
+            "recorded once"
+        );
+
+        let mut managed = outcome(Some("b1"), "completed");
+        managed.note_storage_scope(StorageScope::Managed);
+        assert!(managed.evidence.info_codes.is_none());
+    }
 }

@@ -54,26 +54,6 @@ Android Studio の設定、または `arb-cli config set --audio-capture-mode ou
 
 署名なしの配布物を初めて起動するときの OS 側の確認は [`first-run-os-permissions.md`](docs/testing/first-run-os-permissions.md) を参照してください。
 
-## 開発する
-
-必要なもの: Rust（stable）、Python 3、JDK 27（`JAVA_HOME`）、`sara-cli`（`cargo install sara-cli --version 0.12.3 --no-default-features --locked`）、Android SDK の `android-37.2`（device-agent のビルド時、`ANDROID_HOME`）。
-
-```bash
-# Rust: fmt / clippy / test / ライセンス検査（GPL・AGPL なし）/ sara strict / REQ→SPEC カバレッジ
-./core/scripts/verify.sh
-
-# device-agent: ビルドとホスト側プロトコルテスト
-./device-agent/build.sh --with-scrcpy-audio
-
-# ide-plugin: テストとプラグイン ZIP（core/target/release と device-agent/build があれば自動で同梱）
-cargo build --manifest-path core/Cargo.toml --release -p arbd -p arb-cli -p arb-tray
-(cd ide-plugin && ./gradlew test buildPlugin)
-```
-
-CI（`.github/workflows/ci.yml`）は `test`（Linux の全検証）と `os-parity (macos-latest)` / `os-parity (windows-latest)`（Rust ワークスペースと ide-plugin の OS 同等性）を実行します。`develop` への push で `early` を更新し、`main` 上の注釈付きタグ `vX.Y.Z` で正式版を公開します（`release.yml`）。正式版の公開後は、古い正式版の Release を削除します（Git タグは残します）。タイトル・本文・配布物 5 点の組み立てと検証は、どちらも `core/scripts/release_manifest.py` が行います。正式版の本文の「変更概要」は `docs/releases/vX.Y.Z.md`（雛形は `docs/releases/TEMPLATE.md`）です。プレリリースタグ（`-alpha` / `-beta` / `-rc`）は使いません。
-
-テストが通ることは、実機・IDE での受入済みを意味しません。未検証の項目は検証記録（`docs/verifications/`）に理由付きで残します。進め方は [AGENTS.md](AGENTS.md) を参照してください。
-
 ## ライセンス
 
 Android Replay Buffer は **`MIT OR Apache-2.0`** のデュアルライセンスです。どちらか好きな方の条件で利用できます。

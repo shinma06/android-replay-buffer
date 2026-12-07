@@ -1,8 +1,7 @@
 //! Resolve wire bounds once on the exact media timeline used by the trimmer.
 //!
 //! The closed device-time window of a real-time trim is derived by the Verus-verified kernel
-//! `arb_verified::select::realtime_closed_window` (T1/T2 of
-//! `docs/pdd/INTENT-002-time-selection-and-window-identity.md`).
+//! `arb_verified::select::realtime_closed_window` (T1/T2 of INTENT-002).
 use crate::error::DaemonError;
 use arb_core::bundle::FrameRecord;
 use arb_core::selection::WindowSpec;

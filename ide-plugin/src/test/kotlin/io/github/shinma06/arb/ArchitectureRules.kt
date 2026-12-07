@@ -144,10 +144,11 @@ internal class Source(val rel: String, val file: KoFileDeclaration) {
     val isUi: Boolean get() = "/arb/ui/" in rel
     val isClientCore: Boolean get() = rel.startsWith("client-core/")
     val isMain: Boolean get() = "src/main/kotlin/" in rel
+    val isTest: Boolean get() = "src/test/kotlin/" in rel
 }
 
 /**
- * Layer-4 PDD (KON-1..KON-7): architecture rules over the plugin and `client-core` sources. Every
+ * Layer-4 PDD (KON-1..KON-8d): architecture rules over the plugin and `client-core` sources. Every
  * rule takes the sources of a scope and returns the offenders, so the same rule runs on the
  * project and on the negative fixtures of [ArchitectureFixtures]. Allow-lists name a file by its
  * path, never by its name alone.
@@ -528,4 +529,222 @@ internal object ArchitectureRules {
         }
         return out
     }
+
+    // ---- KON-8: what a test may assume, what the UI says, and how a test waits. ----
+
+    /** Index of the bracket closing the one at [open] in comment- and literal-free text. */
+    private fun closeOf(bare: String, open: Int): Int {
+        var depth = 0
+        for (i in open until bare.length) {
+            when (bare[i]) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> if (--depth == 0) return i
+            }
+        }
+        return bare.length - 1
+    }
+
+    private fun lineOf(text: String, at: Int): Int = text.take(at).count { it == '\n' } + 1
+
+    /**
+     * Per-file allowance: a file listed here may hold exactly that many sites (with the reason), a
+     * file not listed none. A new site in a listed file fails, and so does a listed file whose sites
+     * are gone (drop the stale entry).
+     */
+    private fun countedOffenders(
+        sources: List<Source>,
+        allowed: Map<String, Pair<Int, String>>,
+        rule: String,
+        sites: (Source) -> List<Int>,
+    ): List<String> = sources.mapNotNull { source ->
+        val lines = sites(source)
+        val want = allowed[source.rel]?.first ?: 0
+        when {
+            lines.size == want -> null
+            want == 0 -> "${source.rel}:${lines.joinToString(",")} ($rule)"
+            else -> "${source.rel} ($rule: ${lines.size} site(s) at ${lines.joinToString(",")}, allow-list says $want)"
+        }
+    }
+
+    // KON-8a: a test never skips itself on an OS. A test that exercises an OS-only facility is
+    // listed, with that facility, by its path.
+
+    val OS_ASSUMPTION_ALLOWED: Map<String, Pair<Int, String>> = mapOf(
+        "client-core/src/test/kotlin/io/github/shinma06/arb/ipc/WindowsPipeSecurityTest.kt" to
+            (1 to "Win32 token SID lookup and named-pipe DACLs exist only on Windows"),
+    )
+    private val ASSUMPTION = Regex("""\b(assumeTrue|assumeFalse|assumingThat|Assumptions\s*\.\s*\w+)\s*\(""")
+    private val OS_REFERENCE = Regex(
+        """\bHostOs\b|\bSystemInfo\w*\b|\bOS\s*\.\s*\w+|\bSystemUtils\b|\bPlatform\s*\.\s*is\w+""" +
+            """|\bFile\s*\.\s*separator""",
+    )
+    private val OS_PROPERTY = Regex(""""os\.(name|arch)"""")
+    private val OS_ANNOTATION = Regex("""@\s*(EnabledOnOs|DisabledOnOs)\b""")
+    private val PROPERTY_ANNOTATION = Regex("""@\s*(EnabledIfSystemProperty|DisabledIfSystemProperty|EnabledIfEnvironmentVariable|DisabledIfEnvironmentVariable)\s*\(""")
+
+    fun osAssumptionSites(source: Source): List<Int> {
+        val out = mutableListOf<Int>()
+        for (m in ASSUMPTION.findAll(source.bare)) {
+            val open = m.range.last
+            val close = closeOf(source.bare, open) + 1
+            // Identifiers are read without strings and comments; the OS property is a string key.
+            if (OS_REFERENCE.hits(source.bare.substring(open, close)) || OS_PROPERTY.hits(source.code.substring(open, close))) {
+                out += lineOf(source.bare, open)
+            }
+        }
+        out += OS_ANNOTATION.findAll(source.bare).map { lineOf(source.bare, it.range.first) }
+        for (m in PROPERTY_ANNOTATION.findAll(source.bare)) {
+            val open = m.range.last
+            val args = source.code.substring(open, closeOf(source.bare, open) + 1)
+            if (Regex(""""(os\.\w+|OS|OSTYPE)"""").hits(args)) out += lineOf(source.bare, open)
+        }
+        return out.sorted()
+    }
+
+    fun kon8a(sources: List<Source>): List<String> =
+        countedOffenders(sources.filter { it.isTest }, OS_ASSUMPTION_ALLOWED, "OS-conditional test", ::osAssumptionSites)
+
+    // KON-8b: user-facing text of the plugin is Japanese. A string literal handed straight to a
+    // notification, a dialog, a Jewel text or an action presentation holds a CJK character, or is
+    // only interpolation, digits, punctuation, the product name and the technical tokens below.
+
+    val ALLOWED_ASCII_UI: Set<String> = setOf("Android Replay Buffer", "ARB", "MCP", "ADB", "CLI", "PNG", "MP4", "CSV", "JSON", "ID", "OK", "Aa", ".*")
+    private val UI_CALL = Regex(
+        """\b(ArbNotificationSpec|ArbNotificationActionSpec|Text|GroupHeader|Link|ExternalLink|CheckboxRow|RadioButtonRow""" +
+            """|Tooltip|Messages\s*\.\s*\w+|AnAction|DumbAwareAction|ToggleAction|DumbAwareToggleAction)\s*\(""",
+    )
+    private val UI_ASSIGNMENT = Regex("""\b(presentation|templatePresentation)\s*\.\s*(text|description)\s*=(?!=)""")
+    private val CJK = Regex("""[\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]""")
+    private val SIMPLE_TEMPLATE = Regex("""\$[A-Za-z_][A-Za-z0-9_]*""")
+    private val ESCAPE = Regex("""\\.""")
+
+    /** True when [literal] (template expressions already removed) is English UI text. */
+    fun englishUiText(literal: String): Boolean {
+        if (CJK.hits(literal)) return false
+        var rest = ESCAPE.replace(SIMPLE_TEMPLATE.replace(literal, " "), " ")
+        for (token in ALLOWED_ASCII_UI.sortedByDescending { it.length }) {
+            rest = Regex("""(?<![A-Za-z])${Regex.escape(token)}(?![A-Za-z])""").replace(rest, " ")
+        }
+        return Regex("[A-Za-z]").hits(rest)
+    }
+
+    /** Literals that start at bracket depth 0 of `code[from, to)`, template expressions removed. */
+    private fun topLevelLiterals(code: String, from: Int, to: Int): List<Pair<Int, String>> {
+        val out = mutableListOf<Pair<Int, String>>()
+        var depth = 0
+        var i = from
+        while (i < to) {
+            val c = code[i]
+            when {
+                c == '"' -> {
+                    val raw = code.startsWith("\"\"\"", i)
+                    val start = i
+                    i += if (raw) 3 else 1
+                    val text = StringBuilder()
+                    while (i < to) {
+                        if (raw && code.startsWith("\"\"\"", i)) { i += 3; break }
+                        if (!raw && code[i] == '\\') { text.append(code, i, minOf(i + 2, to)); i += 2; continue }
+                        if (!raw && code[i] == '"') { i++; break }
+                        if (code[i] == '$' && code.startsWith("{", i + 1)) {
+                            var braces = 0
+                            while (i < to) {
+                                if (code[i] == '{') braces++
+                                if (code[i] == '}' && --braces == 0) { i++; break }
+                                i++
+                            }
+                            text.append(' ')
+                            continue
+                        }
+                        text.append(code[i])
+                        i++
+                    }
+                    if (depth == 0) out += start to text.toString()
+                    continue
+                }
+                c == '(' || c == '[' || c == '{' -> depth++
+                c == ')' || c == ']' || c == '}' -> depth--
+                c == '\'' -> {
+                    val close = if (code.startsWith("\\", i + 1)) code.indexOf('\'', i + 3) else i + 2
+                    if (close in (i + 2) until to && code[close] == '\'') { i = close + 1; continue }
+                }
+            }
+            i++
+        }
+        return out
+    }
+
+    fun englishUiSites(source: Source): List<Int> {
+        val out = mutableListOf<Int>()
+        for (m in UI_CALL.findAll(source.bare)) {
+            val open = m.range.last
+            val close = closeOf(source.bare, open)
+            topLevelLiterals(source.code, open + 1, close).filter { englishUiText(it.second) }
+                .forEach { out += lineOf(source.bare, it.first) }
+        }
+        for (m in UI_ASSIGNMENT.findAll(source.bare)) {
+            val end = source.bare.indexOf('\n', m.range.last).let { if (it < 0) source.bare.length else it }
+            topLevelLiterals(source.code, m.range.last + 1, end).filter { englishUiText(it.second) }
+                .forEach { out += lineOf(source.bare, it.first) }
+        }
+        return out.distinct().sorted()
+    }
+
+    fun kon8b(sources: List<Source>): List<String> =
+        sources.filter { it.isMain && !it.isClientCore }.mapNotNull { source ->
+            englishUiSites(source).takeIf { it.isNotEmpty() }?.let { "${source.rel}:${it.joinToString(",")} (English UI text)" }
+        }
+
+    // KON-8c: a test waits on an event, a latch or a clock it controls, not on a fixed sleep. The
+    // listed files wait on real processes, real threads or wall-clock behaviour under test.
+
+    val TEST_SLEEP_ALLOWED: Map<String, Pair<Int, String>> = mapOf(
+        "client-core/src/test/kotlin/io/github/shinma06/arb/integration/ArbdParentBoundLifecycleTest.kt" to (1 to "a real arbd must stay alive while its parent lives; only elapsed time can show it did not exit"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/integration/PddS1LifecycleTraceReplayTest.kt" to (2 to "polls real arbd processes for listen/exit under a deadline"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/ipc/ArbdRpcClientTest.kt" to (2 to "a fake daemon that hangs or answers late so the client read timeout fires"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/ipc/BundleLeaseControllerTest.kt" to (4 to "proves heartbeats stop and close() blocks; absence of an event needs elapsed time"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/playback/AudioSyncPlayerBarrierTest.kt" to (1 to "deadline poll on the real audio pump thread"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/playback/AudioSyncPlayerTest.kt" to (3 to "real audio pump thread: lets it run, then deadline polls for state"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/playback/PlaybackControllerTest.kt" to (2 to "deadline polls on the real playback loop thread"),
+        "client-core/src/test/kotlin/io/github/shinma06/arb/playback/PlaybackStateMachineTest.kt" to (1 to "deadline poll on the real playback loop thread"),
+        "src/test/kotlin/io/github/shinma06/arb/ide/ArbDaemonServiceRegressionTest.kt" to (1 to "awaitTrue deadline poll on a real daemon process"),
+        "src/test/kotlin/io/github/shinma06/arb/ide/ArbParentBoundLifecycleTest.kt" to (2 to "a real parent-bound arb-tray must stay alive; only elapsed time can show it did not exit"),
+        "src/test/kotlin/io/github/shinma06/arb/ide/ArbT5IdeIntegrationTest.kt" to (5 to "deadline polls that drain the EDT until the controller state settles"),
+        "src/test/kotlin/io/github/shinma06/arb/ide/ArbT7cStudioVfrAndLifecycleTest.kt" to (2 to "awaitCondition deadline poll and a fake process that exits late"),
+        "src/test/kotlin/io/github/shinma06/arb/testsupport/ScriptedDaemon.kt" to (1 to "shared deadline poll helper for scripted daemons"),
+        "src/test/kotlin/io/github/shinma06/arb/ui/ArbCatalogReconcileAndEmptyTrashTest.kt" to (1 to "deadline poll that drains the EDT"),
+        "src/test/kotlin/io/github/shinma06/arb/ui/ArbStudioControllerOrderingTest.kt" to (1 to "proves no late log batch reorders the view; absence of an event needs elapsed time"),
+        "src/test/kotlin/io/github/shinma06/arb/ui/ArbT6dUiGlueAuditTest.kt" to (3 to "deadline poll on the EDT and proofs that a debounced refresh does not fire"),
+        "src/test/kotlin/io/github/shinma06/arb/ui/ArbUiMailboxAndDisposePropertyTest.kt" to (2 to "deadline polls for in-flight IPC calls on real threads"),
+        "src/test/kotlin/io/github/shinma06/arb/ui/PddUiFeedbackContractTest.kt" to (1 to "deadline poll that drains the EDT"),
+    )
+    private val SLEEP = Regex("""\b(Thread|TimeUnit\s*\.\s*\w+)\s*\.\s*sleep\s*\(|(?<!\bfun\s)(?<![.\w])delay\s*\(""")
+
+    fun sleepSites(source: Source): List<Int> = SLEEP.findAll(source.bare).map { lineOf(source.bare, it.range.first) }.toList()
+
+    fun kon8c(sources: List<Source>): List<String> =
+        countedOffenders(sources.filter { it.isTest }, TEST_SLEEP_ALLOWED, "fixed sleep in a test", ::sleepSites)
+
+    // KON-8d: what a save outcome's storage scope and info codes mean is decided in client-core
+    // (`SaveOutcomeResponse.notificationDetails` / `SaveInfoCodes`, checked against
+    // `info_code_rows` of ui-feedback-contract-table.json). Plugin sources only render that text:
+    // they never name a wire info code or scope, read `storageScope` / `infoCodes`, look text up in
+    // `SaveInfoCodes` directly, or spell out the unregister command themselves.
+
+    private val SAVE_OUTCOME_LITERAL = Regex("""not_gc_managed|created_dest_dir|video_static_hold|storage_scope|info_codes|bundles\s+forget""")
+    private val SAVE_OUTCOME_FIELD = Regex("""\.\s*(storageScope|infoCodes)\b|\bSaveInfoCodes\b""")
+
+    fun saveOutcomeSites(source: Source): List<Int> {
+        // A match inside a string literal is text in `code` that `bare` has blanked.
+        val literals = SAVE_OUTCOME_LITERAL.findAll(source.code)
+            .filter { source.bare[it.range.first] == ' ' }
+            .map { lineOf(source.bare, it.range.first) }
+        val fields = SAVE_OUTCOME_FIELD.findAll(source.bare).map { lineOf(source.bare, it.range.first) }
+        return (literals + fields).distinct().sorted().toList()
+    }
+
+    fun kon8d(sources: List<Source>): List<String> =
+        sources.filter { it.isMain && !it.isClientCore }.mapNotNull { source ->
+            saveOutcomeSites(source).takeIf { it.isNotEmpty() }
+                ?.let { "${source.rel}:${it.joinToString(",")} (save-outcome meaning outside client-core)" }
+        }
 }

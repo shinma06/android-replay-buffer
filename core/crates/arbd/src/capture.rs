@@ -3324,7 +3324,7 @@ fn measure_saved_evidence(
         0
     };
     let info_codes = if full && (carried_in_frame || static_hold_ms >= STATIC_HOLD_INFO_MS) {
-        vec!["video_static_hold".to_owned()]
+        vec![arb_core::info_code::SaveInfoCode::VideoStaticHold]
     } else {
         Vec::new()
     };

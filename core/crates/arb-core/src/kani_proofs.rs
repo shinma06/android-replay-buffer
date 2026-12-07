@@ -8,8 +8,7 @@
 //! Every harness here is required. The select, clock, ring, stride and coverage kernels in
 //! `arb_verified` prove K2, K3, K4, K7 decimation and K14 for arbitrary lengths, so their harnesses here are lightweight CBMC
 //! cross-checks of those kernels and their wrappers (X1 seam). K6 monotonicity on displays that
-//! are not a power of two rests on the IEEE 754 rounding axiom TCB-29
-//! (`docs/proofs/tcb-axioms.md`).
+//! are not a power of two rests on the IEEE 754 rounding axiom TCB-29.
 
 // K11 (PDD G8): live audio policy harnesses, kept in their own file.
 mod k11_audio_policy;
@@ -716,7 +715,7 @@ fn assert_well_formed(al: &TimeAlignment) {
 // K3 slice level: the real `map_*_in_epoch` wrappers that `map_device_monotonic` /
 // `map_logcat_wall` call once `epochs.get(boot_id)` has selected a boot epoch (TCB-15), run on
 // fixed stack arrays. `arb_verified::clock` proves the placement for arbitrary lengths
-// (`docs/pdd/INTENT-007-clock-mapping.md`); these cross-check the kernel together with the
+// (INTENT-007); these cross-check the kernel together with the
 // lifting to `TimeAlignment` on up to three triples.
 fn any_triple() -> Triple {
     Triple {

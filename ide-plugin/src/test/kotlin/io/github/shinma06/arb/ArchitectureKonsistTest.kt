@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Layer-4 PDD (KON-1..KON-7). The rules are [ArchitectureRules]; this class runs them on the
+ * Layer-4 PDD (KON-1..KON-8d). The rules are [ArchitectureRules]; this class runs them on the
  * plugin and `client-core` sources and on [ArchitectureFixtures], so every rule is shown both to
  * hold on the project and to reject each known way around it. A failure names the offending
  * file, so a regression points at its own fix site.
@@ -23,7 +23,8 @@ class ArchitectureKonsistTest {
     private val everyRule: List<(List<Source>) -> List<String>> = listOf(
         ArchitectureRules::kon1, ArchitectureRules::kon2, ArchitectureRules::kon3, ArchitectureRules::kon4,
         ArchitectureRules::kon5ClientCorePurity, ArchitectureRules::kon5LegacySettings, ArchitectureRules::kon6,
-        ArchitectureRules::kon7,
+        ArchitectureRules::kon7, ArchitectureRules::kon8a, ArchitectureRules::kon8b, ArchitectureRules::kon8c,
+        ArchitectureRules::kon8d,
     )
 
     private fun assertNone(rule: String, offenders: List<String>) =
@@ -105,6 +106,46 @@ class ArchitectureKonsistTest {
         assertNone("KON-7", ArchitectureRules.kon7(main))
     }
 
+    /**
+     * KON-8a: a test never skips itself on an OS (no `assumeTrue(HostOs..)`, `@EnabledOnOs`,
+     * `@DisabledOnOs`), except the listed tests of an OS-only facility.
+     */
+    @Test
+    fun kon8aNoOsConditionalTests() {
+        assertTrue(all.count { it.isTest } >= 50, "the test sources are in scope")
+        assertNone("KON-8a", ArchitectureRules.kon8a(all))
+        val paths = all.map { it.rel }.toSet()
+        assertNone("KON-8a allow-list", ArchitectureRules.OS_ASSUMPTION_ALLOWED.keys.filter { it !in paths })
+    }
+
+    /** KON-8b: user-facing IDE text (notifications, dialogs, Jewel text, actions) is Japanese. */
+    @Test
+    fun kon8bUserFacingIdeTextIsJapanese() {
+        assertNone("KON-8b", ArchitectureRules.kon8b(main))
+        // The rule reads the real call sites: the plugin's action titles are found and accepted.
+        val actions = main.single { it.rel.endsWith("/ide/ArbActions.kt") }
+        assertTrue(Regex("ARB: 直前の記録を保存").containsMatchIn(actions.code))
+        assertTrue(ArchitectureRules.englishUiText("Bundle saved successfully"))
+        assertTrue(!ArchitectureRules.englishUiText("ARB: 直前の記録を保存"))
+    }
+
+    /** KON-8c: a test waits on an event, a latch or a controlled clock, not on a fixed sleep. */
+    @Test
+    fun kon8cNoFixedSleepsInTests() {
+        assertNone("KON-8c", ArchitectureRules.kon8c(all))
+        val paths = all.map { it.rel }.toSet()
+        assertNone("KON-8c allow-list", ArchitectureRules.TEST_SLEEP_ALLOWED.keys.filter { it !in paths })
+    }
+
+    /** KON-8d: save-outcome info codes and storage scope are interpreted only in client-core. */
+    @Test
+    fun kon8dSaveOutcomeMeaningLivesInClientCore() {
+        assertNone("KON-8d", ArchitectureRules.kon8d(main))
+        val models = main.single { it.rel.endsWith("client-core/src/main/kotlin/io/github/shinma06/arb/model/ProtocolModels.kt") }
+        assertTrue(ArchitectureRules.saveOutcomeSites(models).isNotEmpty(), "the rule reads the client-core interpretation")
+        assertTrue(main.any { it.rel.endsWith("/ide/ArbNotifications.kt") }, "ArbNotifications.kt is in scope")
+    }
+
     private fun sources(dir: Path, fixtures: List<Fixture>): List<Pair<Fixture, Source>> {
         val root = dir.resolve("fixtures").createDirectories()
         fixtures.forEachIndexed { index, fixture ->
@@ -120,7 +161,7 @@ class ArchitectureKonsistTest {
     @Test
     fun everyKnownBypassIsRejected(@TempDir dir: Path) {
         val fixtures = ArchitectureFixtures.REJECTED
-        assertEquals(78, fixtures.size, "update the inventory when adding or retiring a case")
+        assertEquals(94, fixtures.size, "update the inventory when adding or retiring a case")
         assertEquals(fixtures.size, fixtures.map { it.name }.toSet().size, "fixture names are unique")
         assertNone(
             "rejection of a known bypass",

@@ -42,6 +42,12 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: PR title (conventional type + Japanese summary, check-workflows.py WF-3)
+        # 新しい必須チェック名を増やさないよう、job `test` の中で pull_request のときだけ検査する。
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 core/scripts/check-workflows.py --pr-title "$PR_TITLE"
       - name: Install nasm
         # openh264-sys2 は x86_64 で nasm があると SIMD アセンブリを使う（無いと遅い純 C）。
         run: sudo apt-get update && sudo apt-get install -y nasm
@@ -112,6 +118,9 @@ jobs:
         # verifyPluginProjectConfiguration は plugin.xml / Gradle 設定の軽量検査。互換性の本検査（verifyPlugin）は
         # release-gate.yml の plugin-verifier ジョブで Android Studio 2026.2.2.8 に対して実行する。
         run: ./gradlew test buildPlugin verifyPluginProjectConfiguration --no-daemon "-PpluginVersion=${PLUGIN_VERSION}"
+      - name: Check Gradle runtime licenses against THIRD_PARTY_NOTICES.md
+        # ./gradlew test の checkRuntimeLicenses が書く runtime-licenses.json を、承認済みライセンス表と突き合わせる。
+        run: python3 -B core/scripts/check-licenses.py --manifest-path core/Cargo.toml --gradle-report ide-plugin/build/reports/runtime-licenses.json
       - name: Verify plugin ZIP contents
         run: |
           python3 - <<'PY'
@@ -205,12 +214,18 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --manifest-path core/Cargo.toml --workspace --no-deps
-      - name: License check
-        run: python3 core/scripts/check-licenses.py --manifest-path core/Cargo.toml
-      - name: Architecture structural guards (RS-1..RS-7)
+      - name: License check (Cargo + pip pins + NOTICE inventory, self-test)
+        run: |
+          python3 core/scripts/check-licenses.py --self-test
+          python3 core/scripts/check-licenses.py --manifest-path core/Cargo.toml
+      - name: Architecture structural guards (RS-1..RS-12)
         run: |
           python3 core/scripts/check-architecture.py --self-test
           python3 core/scripts/check-architecture.py
+      - name: Workflow guards (WF-1..WF-3)
+        run: |
+          python3 core/scripts/check-workflows.py --self-test
+          python3 core/scripts/check-workflows.py
       - name: MCP stdio catalog and schemas (real arbd + arb-cli, 4 protocol versions)
         # `cargo test` が作った debug の arbd / arb-cli を実 stdio で検査する。Linux は verify.sh が同じ検査を実行する。
         run: ./core/scripts/check-mcp-schema.sh

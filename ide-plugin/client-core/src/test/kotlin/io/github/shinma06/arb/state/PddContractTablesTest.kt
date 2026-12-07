@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import io.github.shinma06.arb.model.ArbConfig
 import io.github.shinma06.arb.model.BundleEntryView
 import io.github.shinma06.arb.model.BundleForgetResponse
@@ -17,6 +18,7 @@ import io.github.shinma06.arb.model.ExportShareMp4Response
 import io.github.shinma06.arb.model.ExportTrimResponse
 import io.github.shinma06.arb.model.ProtocolJson
 import io.github.shinma06.arb.model.RecoverySummaryView
+import io.github.shinma06.arb.model.SaveInfoCodes
 import io.github.shinma06.arb.model.SaveJobState
 import io.github.shinma06.arb.model.SaveOutcomeResponse
 import io.github.shinma06.arb.model.SystemStatusResponse
@@ -24,6 +26,7 @@ import io.github.shinma06.arb.model.TimelineLogsResponse
 import org.junit.jupiter.api.Test
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -338,9 +341,10 @@ class PddContractTablesTest {
     fun saveEvidenceDecodesFromSharedRows() {
         val doc = table("ui-feedback-contract-table.json")
         val base = doc.rows("save_rows", 7).first()["response"].asJsonObject
-        val destination = doc["save_destination_info"].asJsonObject
+        val destination = doc.getAsJsonArray("info_code_rows").map { it.asJsonObject }
+            .single { it["code"].asString == SaveInfoCodes.CREATED_DEST_DIR }
         val outcome = ProtocolJson.gson.fromJson(base, SaveOutcomeResponse::class.java)
-        assertEquals(destination["message"].asString, outcome.copy(infoCodes = listOf(destination["code"].asString)).notificationDetails)
+        assertEquals(destination.str("ide"), outcome.copy(infoCodes = listOf(SaveInfoCodes.CREATED_DEST_DIR)).notificationDetails)
         for (row in doc.rows("capture_evidence_rows", 9)) {
             val wire = base.deepCopy()
             for ((name, value) in row.entrySet()) wire.add(name, value)
@@ -384,6 +388,80 @@ class PddContractTablesTest {
                 assertTrue("video_static_hold" !in res.warningCodes.orEmpty(), "$id: static hold is not a warning")
             }
         }
+    }
+
+    private fun decodeSave(wire: JsonElement): SaveOutcomeResponse =
+        ProtocolJson.gson.fromJson(wire, SaveOutcomeResponse::class.java)
+
+    /** Every `info_code_rows` row is what client-core shows for an outcome carrying that code. */
+    @Test
+    fun infoCodeRowsMatchClientCoreNotices() {
+        val doc = table("ui-feedback-contract-table.json")
+        val rows = doc.getAsJsonArray("info_code_rows").map { it.asJsonObject }
+        assertEquals(
+            listOf(SaveInfoCodes.CREATED_DEST_DIR, SaveInfoCodes.NOT_GC_MANAGED, SaveInfoCodes.VIDEO_STATIC_HOLD),
+            rows.map { it["code"].asString },
+        )
+        assertEquals(rows.mapNotNull { r -> r.str("ide")?.let { r["code"].asString to it } }.toMap(), SaveInfoCodes.ide)
+        val base = doc.rows("save_rows", 7).first()["response"].asJsonObject
+        assertNull(decodeSave(base).notificationDetails, "managed baseline has no details")
+        for (row in rows) {
+            val code = row["code"].asString
+            val wire = base.deepCopy().apply {
+                add("info_codes", strings(listOf(code, code)))
+                if (code == SaveInfoCodes.NOT_GC_MANAGED) addProperty("storage_scope", "unmanaged")
+            }
+            val res = decodeSave(wire)
+            val bundleId = res.savedBundleId ?: error("$code: fixture must be a completed save")
+            assertEquals(row.str("ide")?.replace("<id>", bundleId), res.notificationDetails, "$code: IDE notice")
+            assertTrue(res.notificationDetails.orEmpty().none { it == '<' || it == '>' }, "$code: placeholder replaced")
+        }
+        val unmanaged = SaveInfoCodes.ide.getValue(SaveInfoCodes.NOT_GC_MANAGED)
+        for (action in doc.getAsJsonArray("unmanaged_gc_actions").map { it.asString }) {
+            assertTrue(action in unmanaged, "not_gc_managed notice names `$action`")
+        }
+    }
+
+    /** Decode robustness: the unmanaged notice keys on `not_gc_managed` only, never on `storage_scope`. */
+    @Test
+    fun storageScopeAloneNeverAddsANotice() {
+        val base = table("ui-feedback-contract-table.json").rows("save_rows", 7).first()["response"].asJsonObject
+        val baseline = decodeSave(base)
+        val scopes = listOf(null, JsonNull.INSTANCE, JsonPrimitive("weird"), JsonPrimitive("unmanaged"), JsonPrimitive("managed"))
+        for (scope in scopes) {
+            val wire = base.deepCopy().apply { if (scope != null) add("storage_scope", scope) }
+            val res = decodeSave(wire)
+            assertNull(res.notificationDetails, "storage_scope=$scope")
+            assertNull(res.unmanagedInfo, "storage_scope=$scope")
+            assertEquals(baseline.savedBundleId, res.savedBundleId, "storage_scope=$scope")
+        }
+        val future = decodeSave(
+            base.deepCopy().apply {
+                addProperty("storage_scope", "managed")
+                add("info_codes", strings(listOf("future_code")))
+            },
+        )
+        assertEquals(baseline.notificationDetails, future.notificationDetails, "future code adds nothing")
+        assertEquals(baseline.notificationWarning, future.notificationWarning)
+        assertEquals(emptyList(), future.infoNotices)
+        val failed = decodeSave(
+            base.deepCopy().apply {
+                getAsJsonObject("job").addProperty("state", "failed_retryable")
+                addProperty("storage_scope", "unmanaged")
+                add("info_codes", strings(listOf(SaveInfoCodes.NOT_GC_MANAGED)))
+            },
+        )
+        assertNull(failed.savedBundleId, "failed_retryable never reports a saved bundle")
+        assertEquals("unmanaged", failed.storageScope)
+        // Nothing was saved, so there is no bundle to unregister: no notice with a literal `<id>`.
+        assertNull(failed.unmanagedInfo, "failed_retryable + not_gc_managed")
+        assertNull(failed.notificationDetails, "failed_retryable + not_gc_managed")
+        assertNull(SaveInfoCodes.ideText(SaveInfoCodes.NOT_GC_MANAGED, null))
+        assertEquals(
+            SaveInfoCodes.ide.getValue(SaveInfoCodes.CREATED_DEST_DIR),
+            SaveInfoCodes.ideText(SaveInfoCodes.CREATED_DEST_DIR, null),
+            "a text without <id> needs no bundle",
+        )
     }
 
     @Test

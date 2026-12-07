@@ -91,7 +91,7 @@ CFG_KEYS = {"all", "any", "not", "test", "kani", "miri", "feature", "debug_asser
             "verus_keep_ghost"}
 RUNTIME_OS_CONSTS = {"OS", "FAMILY"}
 
-# RS-7 (X1 seam, docs/proofs/tcb-axioms.md): production wrappers that delegate their decision or
+# RS-7 (X1 seam): production wrappers that delegate their decision or
 # accounting arithmetic to the Verus-verified `arb-verified` kernel. Every registered wrapper item
 # must still call its kernel entry in its own body (a comment, a string, a test, a same-named decoy
 # elsewhere in the file and a nested helper do not count), and the file must not grow a
@@ -1333,6 +1333,948 @@ def rs7_wrappers() -> None:
             fail("RS-7", msg)
 
 
+# --------------------------------------------------------------------------------------------
+# Repository guards beyond production Rust: RS-5 RPC surface export, RS-8a (no OS-skipped tests),
+# RS-8b (Kani inventory), RS-9 (never change device settings), RS-10 (Markdown links),
+# RS-11 (no tracked recordings or credentials) and RS-12 (no fixed sleeps in tests). Each rule is a
+# pure function over sources or file lists, so `--self-test` runs it on synthetic input.
+# --------------------------------------------------------------------------------------------
+
+# RS-5: `RPC_SURFACE` exported for `arbd/tests/worm_sweep.rs`, which must give every method a WORM
+# fixture. RS-5 fails while the checked-in copy differs from `RPC_SURFACE`.
+RPC_SURFACE_JSON = CRATES / "arbd" / "tests" / "data" / "rpc_surface.json"
+
+
+def rpc_surface_document() -> dict:
+    return {
+        "generated_by": "python3 -B core/scripts/check-architecture.py --emit-rpc-surface",
+        "methods": {m: RPC_SURFACE[m] for m in sorted(RPC_SURFACE)},
+    }
+
+
+def rpc_surface_text() -> str:
+    return json.dumps(rpc_surface_document(), indent=2, ensure_ascii=False) + "\n"
+
+
+def rpc_surface_staleness(text: str | None) -> list[str]:
+    """Why the checked-in `rpc_surface.json` (its text, or None when missing) is not current."""
+    fix = "run `python3 -B core/scripts/check-architecture.py --emit-rpc-surface`"
+    if text is None:
+        return [f"arbd/tests/data/rpc_surface.json is missing; {fix}"]
+    try:
+        methods = json.loads(text).get("methods")
+    except (ValueError, AttributeError):
+        return [f"arbd/tests/data/rpc_surface.json is not a JSON object; {fix}"]
+    if not isinstance(methods, dict):
+        return [f"arbd/tests/data/rpc_surface.json has no `methods` object; {fix}"]
+    out = []
+    for m in sorted(set(RPC_SURFACE) - set(methods)):
+        out.append(f"rpc_surface.json lacks `{m}`; {fix}")
+    for m in sorted(set(methods) - set(RPC_SURFACE)):
+        out.append(f"rpc_surface.json lists `{m}`, which RPC_SURFACE does not; {fix}")
+    for m in sorted(set(methods) & set(RPC_SURFACE)):
+        if methods[m] != RPC_SURFACE[m]:
+            out.append(f"rpc_surface.json classifies `{m}` as `{methods[m]}`, RPC_SURFACE as `{RPC_SURFACE[m]}`; {fix}")
+    return out
+
+
+# ---- which Rust code is test code ----
+
+# OS-boundary files (RS-2) test their own per-OS implementations; their in-file test modules may
+# select the OS. Integration tests under `<crate>/tests/` never get this exemption.
+def is_whole_test_file(rel: str, declared: set[str]) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return "/tests/" in f"/{rel}" or name.endswith("tests.rs") or name == "kani_proofs.rs" or rel in declared
+
+
+def _module_candidates(rel: str, name: str) -> list[str]:
+    """Files a `mod name;` declared in `rel` (crate-relative, `crate/src/...`) may live in."""
+    parent, file = rel.rsplit("/", 1)
+    base = parent if file in {"lib.rs", "main.rs", "mod.rs"} else f"{parent}/{file[:-3]}"
+    return [f"{base}/{name}.rs", f"{base}/{name}/mod.rs"]
+
+
+def declared_test_modules(sources: dict[str, str]) -> set[str]:
+    """Files that only exist as a test-gated `#[cfg(test)] mod name;` of another file."""
+    out: set[str] = set()
+    for rel, raw in sources.items():
+        try:
+            toks = tokenize(raw)
+        except LexError:
+            continue
+        spans: list[tuple[int, int]] = []
+        _test_item_spans(toks, 0, len(toks), spans)
+        for lo, hi in spans:
+            j = lo
+            while (span := attr_span(toks, j, hi)) is not None:
+                j = span[1] + 1
+            j = _skip_vis(toks, j, hi)
+            if j + 2 < hi and toks[j].text == "mod" and toks[j + 2].text == ";":
+                out.update(c for c in _module_candidates(rel, toks[j + 1].text) if c in sources)
+    return out
+
+
+def test_tokens(rel: str, raw: str, declared: set[str]) -> list[Tok]:
+    """Tokens of the test code of one Rust file: the whole file for integration tests and test
+    modules, otherwise the items gated by a test-only `#[cfg(...)]`."""
+    toks = tokenize(raw)
+    if is_whole_test_file(rel, declared):
+        return toks
+    spans: list[tuple[int, int]] = []
+    _test_item_spans(toks, 0, len(toks), spans)
+    return [t for lo, hi in spans for t in toks[lo:hi]]
+
+
+def all_rust_sources() -> dict[str, str]:
+    return {p.relative_to(CRATES).as_posix(): p.read_text(encoding="utf-8")
+            for p in sorted(CRATES.glob("*/src/**/*.rs")) + sorted(CRATES.glob("*/tests/**/*.rs"))}
+
+
+def _has_os_key(toks: list[Tok]) -> bool:
+    return any(t.kind == "ident" and t.text in OS_CFG_KEYS for t in toks)
+
+
+# ---- RS-8a: a test never skips itself on an OS ----
+
+# Every test site that still selects the OS, per file: (sites, the OS-only facility it exercises).
+# The count is exact: a new site in a listed file fails, and so does a stale entry.
+ALLOWED_OS_TEST_SITES: dict[str, tuple[int, str]] = {
+    "arb-media/src/r2_regression_tests.rs": (
+        1, "VideoToolbox hardware decode exists only on macOS (`codec::videotoolbox_backend`)"),
+    "arb-media/tests/media_pipeline.rs": (
+        3, "VideoToolbox hardware decode exists only on macOS (`codec::videotoolbox_backend`)"),
+    "arb-media/tests/mux_av.rs": (
+        1, "POSIX file permission bits (`PermissionsExt`) of a read-only output have no Windows analogue"),
+    "arb-storage/tests/storage_integration.rs": (
+        14, "paired unix/windows arms building a symlink or junction (`std::os::{unix,windows}::fs`)"),
+    "arbd/tests/opened_bundle_cache_scale.rs": (
+        2, "POSIX unlink of a file with an open handle; Windows refuses it by design"),
+    "arbd/tests/parent_bound_lifecycle_e2e.rs": (
+        1, "the Unix domain socket file is removed on exit; Windows named pipes have no file"),
+}
+
+
+# Logging macros a test may call right before it skips itself on an OS.
+LOG_MACROS = {"print", "println", "eprint", "eprintln", "dbg", "trace", "debug", "info", "warn", "error", "log"}
+
+
+def _miri_only(body: list[Tok]) -> bool:
+    """`cfg_attr(miri, ...)`: Miri is an interpreter, not an OS, and cannot run FFI or real I/O."""
+    return len(body) >= 4 and body[1].text == "(" and body[2].text == "miri" and body[3].text == ","
+
+
+def os_skip_hits(toks: list[Tok]) -> list[tuple[int, str]]:
+    """`#[cfg(<os>)]`, `#[cfg_attr(<pred>, ignore)]`, `#[cfg_attr(<os>, ..)]` and
+    `if cfg!(<os>) { return ...` in test tokens."""
+    out: list[tuple[int, str]] = []
+    n = len(toks)
+    for i, t in enumerate(toks):
+        span = attr_span(toks, i)
+        if span is not None:
+            lb, rb, _ = span
+            body = toks[lb + 1:rb]
+            head = body[0].text if body and body[0].kind == "ident" else ""
+            if head == "cfg" and _has_os_key(body):
+                out.append((t.line, "#[cfg(<os>)] in a test"))
+            elif (head == "cfg_attr" and any(b.kind == "ident" and b.text == "ignore" for b in body)
+                  and not _miri_only(body)):
+                out.append((t.line, "#[cfg_attr(.., ignore)] in a test"))
+            elif head == "cfg_attr" and _has_os_key(body):
+                out.append((t.line, "#[cfg_attr(<os>, ..)] in a test"))
+            continue
+        if (t.kind == "ident" and t.text == "cfg" and i + 2 < n and toks[i + 1].text == "!"
+                and toks[i + 2].text == "("):
+            close = match_close(toks, i + 2)
+            if not _has_os_key(toks[i + 3:close]):
+                continue
+            before = {x.text for x in toks[max(0, i - 4):i]}
+            j = close + 1
+            while j < n and toks[j].text not in {"{", ";"}:
+                j += 1
+            if "if" not in before or j + 1 >= n or toks[j].text != "{":
+                continue
+            k = j + 1
+            # Logging before the exit (`eprintln!("skip"); return;`) is still a skip.
+            while (k + 2 < n and toks[k].kind == "ident" and toks[k].text in LOG_MACROS
+                   and toks[k + 1].text == "!" and toks[k + 2].text in {"(", "[", "{"}):
+                k = match_close(toks, k + 2) + 1
+                if k < n and toks[k].text == ";":
+                    k += 1
+            if k < n and toks[k].text in {"return", "continue"}:
+                out.append((t.line, "`if cfg!(<os>) { return` in a test"))
+    return out
+
+
+def os_test_violations(sites: dict[str, list[tuple[int, str]]],
+                       allowed: dict[str, tuple[int, str]]) -> list[str]:
+    out = []
+    for rel, hits in sorted(sites.items()):
+        if not hits:
+            continue
+        want = allowed.get(rel, (0, ""))[0]
+        if len(hits) != want:
+            lines = ", ".join(f"{n}: {what}" for n, what in hits)
+            out.append(f"{rel} selects the OS in {len(hits)} test site(s), ALLOWED_OS_TEST_SITES allows {want} "
+                       f"({lines}); a test must run on Linux, macOS and Windows alike")
+    for rel, (want, _) in sorted(allowed.items()):
+        if not sites.get(rel):
+            out.append(f"ALLOWED_OS_TEST_SITES lists {rel} ({want} site(s)), which has none; drop the stale entry")
+    return out
+
+
+# ---- RS-12: no fixed sleep in a test ----
+
+# Test files that still sleep for a literal duration, per file: (sites, why a wall-clock wait is
+# the behaviour under test or the only observable). The count is exact, as for RS-8a.
+ALLOWED_TEST_SLEEPS: dict[str, tuple[int, str]] = {
+    "arb-adb/src/adb_live_tests.rs": (
+        4, "supervises real child processes (`sleep` children, kill-on-timeout) in wall-clock time"),
+    "arb-cli/src/upgrade.rs": (
+        1, "releases a held daemon lock from another thread to prove the lock wait ends on release"),
+    "arb-os/src/clock.rs": (1, "samples the real host clocks across a wall-clock interval"),
+    "arb-os/src/rpc.rs": (1, "paces writes into a peer that hung up until the OS reports the broken pipe"),
+    "arb-tray/src/native_tray.rs": (1, "polls the forced-exit flag of the real grace-period timer"),
+    "arbd/src/lib.rs": (
+        3, "lets the auto-attach thread park and outlasts CLIENT_JOIN_TIMEOUT before shutdown races"),
+    "arbd/src/live_adb.rs": (
+        2, "a helper child process that blocks until killed, and a delayed stderr write it must keep"),
+    "arb-cli/tests/mcp_never_starts_daemon.rs": (
+        1, "proves no daemon appears after a wait: absence has no event to wait on"),
+    "arb-cli/tests/stdio_contract/mod.rs": (1, "polls a real arbd child process for its endpoint"),
+    "arb-tray/tests/daemon_stop_stays_stopped.rs": (
+        2, "proves a stopped daemon stays stopped after a wait: absence has no event to wait on"),
+    "arb-tray/tests/parent_bound_lifecycle.rs": (5, "polls real tray and arbd child processes for exit"),
+    "arbd/tests/e2e_scenarios.rs": (1, "polls the real daemon's asynchronous save job state"),
+    "arbd/tests/fixtures/fake_adb.rs": (1, "the fake adb binary blocks device discovery until released"),
+    "arbd/tests/opened_bundle_cache_scale.rs": (1, "the idle reaper releases handles after wall-clock idle time"),
+    "arbd/tests/parent_bound_lifecycle_e2e.rs": (3, "polls a real arbd child process for its exit"),
+    "arbd/tests/pdd_replay/s1_lifecycle.rs": (3, "replays S1 traces against a real daemon's lifecycle timing"),
+    "arbd/tests/pdd_replay/s3_attach.rs": (5, "replays S3 attach traces against real device-attach retry timing"),
+    "arbd/tests/t1_save_crash_config_e2e.rs": (7, "polls real crash autosave and save jobs on a live daemon"),
+    "arbd/tests/t2b_mcp_share_audio_e2e.rs": (1, "polls for the real daemon's IPC endpoint"),
+    "arbd/tests/t6c_final_parity_e2e.rs": (6, "polls real arbd / fake adb child processes"),
+}
+
+
+def fixed_sleep_hits(toks: list[Tok]) -> list[tuple[int, str]]:
+    """`thread::sleep(..)` / `tokio::time::sleep(..)` / an imported `sleep(..)` whose duration
+    argument holds a numeric literal. A method `.sleep(..)` (an injected clock) and a `fn sleep`
+    declaration are not sleeps."""
+    out = []
+    for i, t in enumerate(toks):
+        if not (t.kind == "ident" and t.text == "sleep" and i + 1 < len(toks) and toks[i + 1].text == "("):
+            continue
+        prev = toks[i - 1].text if i else ""
+        if prev in {".", "fn"}:
+            continue
+        close = match_close(toks, i + 1)
+        if any(x.kind == "num" for x in toks[i + 2:close]):
+            out.append((t.line, "sleep with a literal duration in a test"))
+    return out
+
+
+def fixed_sleep_violations(sites: dict[str, list[tuple[int, str]]],
+                           allowed: dict[str, tuple[int, str]]) -> list[str]:
+    out = []
+    for rel, hits in sorted(sites.items()):
+        if not hits:
+            continue
+        want = allowed.get(rel, (0, ""))[0]
+        if len(hits) != want:
+            lines = ", ".join(str(n) for n, _ in hits)
+            out.append(f"{rel} sleeps for a literal duration at {len(hits)} test site(s) (lines {lines}), "
+                       f"ALLOWED_TEST_SLEEPS allows {want}; wait on the event, a channel or an injected clock")
+    for rel, (want, _) in sorted(allowed.items()):
+        if not sites.get(rel):
+            out.append(f"ALLOWED_TEST_SLEEPS lists {rel} ({want} site(s)), which has none; drop the stale entry")
+    return out
+
+
+def test_code_sites(sources: dict[str, str]) -> tuple[dict[str, list[tuple[int, str]]], dict[str, list[tuple[int, str]]]]:
+    """(RS-8a sites, RS-12 sites) of every Rust file. OS-boundary files' own test modules are not
+    RS-8a sites."""
+    declared = declared_test_modules(sources)
+    os_sites: dict[str, list[tuple[int, str]]] = {}
+    sleeps: dict[str, list[tuple[int, str]]] = {}
+    for rel, raw in sources.items():
+        toks = test_tokens(rel, raw, declared)
+        if not toks:
+            continue
+        if not ("/src/" in rel and rel.startswith(OS_CFG_ALLOWED_PREFIXES)):
+            os_sites[rel] = os_skip_hits(toks)
+        sleeps[rel] = fixed_sleep_hits(toks)
+    return os_sites, sleeps
+
+
+# ---- RS-8b: every Kani harness runs in the Kani CI matrix, and none is switched off ----
+
+KANI_WORKFLOW = REPO / ".github" / "workflows" / "pdd-kani.yml"
+_KANI_MATRIX_CRATE = re.compile(r"^\s*-?\s*crate:\s*['\"]?([A-Za-z0-9_-]+)['\"]?\s*$")
+
+
+def kani_matrix_crates(workflow: str) -> set[str]:
+    return {m.group(1) for line in workflow.splitlines() if (m := _KANI_MATRIX_CRATE.match(line))}
+
+
+def _path_is(toks: list[Tok], i: int, *parts: str) -> bool:
+    """`parts` joined by `::` start at token `i`."""
+    k = i
+    for n, part in enumerate(parts):
+        if n:
+            if k >= len(toks) or toks[k].text != "::":
+                return False
+            k += 1
+        if k >= len(toks) or toks[k].text != part:
+            return False
+        k += 1
+    return True
+
+
+def kani_harness_lines(toks: list[Tok]) -> list[int]:
+    """Lines of every `#[kani::proof]` attribute (inside `macro_rules!` bodies too)."""
+    out = []
+    for i in range(len(toks)):
+        span = attr_span(toks, i)
+        if span and not span[2] and _path_is(toks, span[0] + 1, "kani", "proof"):
+            out.append(toks[i].line)
+    return out
+
+
+def _gate_reason(body: list[Tok]) -> str | None:
+    """Why an attribute body switches a harness off: `ignore`, a `feature` predicate, or a
+    `cfg_attr` that only applies `kani::proof` under some predicate."""
+    head = body[0].text if body and body[0].kind == "ident" else ""
+    if head == "ignore":
+        return "#[ignore]"
+    if head == "cfg_attr" and any(_path_is(body, k, "kani", "proof") for k in range(len(body))):
+        return "#[cfg_attr(.., kani::proof)]"
+    if head in {"cfg", "cfg_attr"} and any(t.kind == "ident" and t.text == "feature" for t in body):
+        return f"#[{head}(feature = ..)]"
+    return None
+
+
+def kani_gate_hits(toks: list[Tok]) -> list[tuple[int, str]]:
+    """Harnesses behind `#[ignore]`, a `feature` cfg or a conditional `kani::proof`, whether the
+    gate sits on the harness or on an enclosing item. Only `#[cfg(kani)]` may gate a harness."""
+    harnesses = [i for i in range(len(toks)) if (s := attr_span(toks, i)) and not s[2]
+                 and _path_is(toks, s[0] + 1, "kani", "proof")]
+    out = []
+    i = 0
+    while i < len(toks):
+        span = attr_span(toks, i)
+        if not span or span[2]:
+            i += 1
+            continue
+        # One attribute group and the item it decorates: a gate anywhere in the group counts.
+        group = []
+        j = i
+        while (more := attr_span(toks, j)) is not None and not more[2]:
+            group.append(more)
+            j = more[1] + 1
+        reasons = [r for lb, rb, _ in group if (r := _gate_reason(toks[lb + 1:rb])) is not None]
+        if "#[cfg_attr(.., kani::proof)]" in reasons:
+            out.append((toks[i].line, "Kani harness switched on only by #[cfg_attr(.., kani::proof)]"))
+        elif reasons:
+            end = item_end(toks, j) if j < len(toks) else len(toks)
+            gated = [h for h in harnesses if i <= h < end]
+            if gated:
+                out.append((toks[gated[0]].line, f"Kani harness behind {reasons[0]}"))
+        i = group[0][1] + 1
+    return out
+
+
+def kani_zombie_macros(crate_sources: dict[str, list[Tok]]) -> list[str]:
+    """A `macro_rules!` whose body declares Kani harnesses must be invoked in its crate."""
+    out = []
+    for rel, toks in crate_sources.items():
+        for i in range(len(toks) - 3):
+            if toks[i].text == "macro_rules" and toks[i + 1].text == "!" and toks[i + 2].kind == "ident":
+                name = toks[i + 2].text
+                close = match_close(toks, i + 3)
+                if not kani_harness_lines(toks[i + 3:close + 1]):
+                    continue
+                invoked = any(t2[k].text == name and k + 1 < len(t2) and t2[k + 1].text == "!" and
+                              not (k and t2[k - 1].text == "macro_rules")
+                              for t2 in crate_sources.values() for k in range(len(t2)))
+                if not invoked:
+                    out.append(f"{rel}:{toks[i].line}: harness macro `{name}!` is never invoked; its harnesses never run")
+    return out
+
+
+def kani_gated_module_hits(sources: dict[str, str]) -> list[str]:
+    """`mod name;` declarations behind `#[ignore]` / a `feature` cfg whose file holds harnesses."""
+    out = []
+    for rel, raw in sources.items():
+        try:
+            toks = tokenize(raw)
+        except LexError:
+            continue
+        for i in range(len(toks)):
+            span = attr_span(toks, i)
+            if not span or span[2] or _gate_reason(toks[span[0] + 1:span[1]]) is None:
+                continue
+            j = span[1] + 1
+            while (more := attr_span(toks, j)) is not None and not more[2]:
+                j = more[1] + 1
+            j = _skip_vis(toks, j, len(toks))
+            if j + 2 < len(toks) and toks[j].text == "mod" and toks[j + 2].text == ";":
+                for cand in _module_candidates(rel, toks[j + 1].text):
+                    if cand in sources and "kani::proof" in re.sub(r"\s+", "", sources[cand]):
+                        out.append(f"{rel}:{toks[i].line}: module `{toks[j + 1].text}` with Kani harnesses is "
+                                   f"behind {_gate_reason(toks[span[0] + 1:span[1]])}")
+    return out
+
+
+def kani_violations(sources: dict[str, str], matrix: set[str]) -> tuple[list[str], int]:
+    """RS-8b over `{crate/src/...: text}`: (violations, harness count)."""
+    out: list[str] = []
+    harness_crates: dict[str, int] = {}
+    by_crate: dict[str, dict[str, list[Tok]]] = {}
+    for rel, raw in sorted(sources.items()):
+        if "/src/" not in rel:
+            continue
+        try:
+            toks = tokenize(raw)
+        except LexError as e:
+            out.append(f"{rel}: not lexable Rust: {e}")
+            continue
+        crate = rel.split("/", 1)[0]
+        by_crate.setdefault(crate, {})[rel] = toks
+        lines = kani_harness_lines(toks)
+        if lines:
+            harness_crates[crate] = harness_crates.get(crate, 0) + len(lines)
+        out += [f"{rel}:{n}: {what}; only #[cfg(kani)] may gate a harness" for n, what in kani_gate_hits(toks)]
+    for crate in sorted(set(harness_crates) - matrix):
+        out.append(f"{crate} has {harness_crates[crate]} Kani harness(es) but is not in the pdd-kani.yml matrix")
+    for crate in sorted(matrix - set(harness_crates)):
+        out.append(f"pdd-kani.yml runs crate `{crate}`, which has no Kani harness; drop the stale matrix row")
+    for crate_sources in by_crate.values():
+        out += kani_zombie_macros(crate_sources)
+    out += kani_gated_module_hits({r: s for r, s in sources.items() if "/src/" in r})
+    return out, sum(harness_crates.values())
+
+
+# ---- RS-9: ARB never changes device settings or injects input ----
+
+DEVICE_AGENT_SRC = REPO / "device-agent" / "companion" / "src"
+# Shell commands that write device state. Reading (`settings get`) is allowed.
+DEVICE_WRITE_COMMANDS = re.compile(
+    r"\bsettings\s+(?:put|delete|reset)\b"
+    r"|\binput\s+(?:tap|swipe|keyevent|touchscreen|text|press|roll|draganddrop|motionevent)\b"
+    r"|\bam\s+(?:start\b|start-|startservice\b)"
+    r"|\bcontent\s+(?:insert|update|delete)\b[^\n]*\bsettings\b",
+)
+# Android API calls that write a setting (Java/Kotlin companion code).
+DEVICE_WRITE_API = re.compile(r"\bSettings\s*\.\s*(?:System|Global|Secure)\s*\.\s*put\w*\s*\(")
+
+
+def _literal_value(tok: Tok) -> str:
+    text = tok.text
+    m = re.match(r'^(?:b|c)?(?:r(#*))?"', text)
+    if not m:
+        return text
+    hashes = m.group(1) or ""
+    return text[m.end():len(text) - 1 - len(hashes)]
+
+
+def device_write_hits(raw: str, toks: list[Tok]) -> list[tuple[int, str]]:
+    """Each literal, and the literals of one call joined in order (`"settings", "put"`), against
+    `DEVICE_WRITE_COMMANDS`; the code view against `DEVICE_WRITE_API`."""
+    out = []
+    literals = [i for i, t in enumerate(toks) if t.kind == "str"]
+    for n, i in enumerate(literals):
+        if (m := DEVICE_WRITE_COMMANDS.search(_literal_value(toks[i]))):
+            out.append((toks[i].line, f"device write `{m.group(0)}`"))
+            continue
+        # The arguments of one call: up to four literals with no statement or block between.
+        window = [i]
+        for j in literals[n + 1:n + 4]:
+            if any(x.text in {";", "{", "}"} for x in toks[window[-1] + 1:j]):
+                break
+            window.append(j)
+        for size in range(2, len(window) + 1):
+            if (m := DEVICE_WRITE_COMMANDS.match(" ".join(_literal_value(toks[k]) for k in window[:size]))):
+                out.append((toks[i].line, f"device write `{m.group(0)}` split across literals"))
+                break
+    code = text_view(raw, toks, literals=False)
+    for m in DEVICE_WRITE_API.finditer(code):
+        out.append((code.count("\n", 0, m.start()) + 1, f"device settings API `{m.group(0).rstrip('(')}`"))
+    return sorted(set(out))
+
+
+# Rust crates whose production code talks to the device: `arb-adb` wraps adb and `arbd` calls
+# `AdbClient::shell` directly (e.g. `live_adb.rs`), so both are RS-9 sites.
+DEVICE_RUST_CRATES = ("arb-adb/", "arbd/")
+
+
+def device_write_sources(rust_sources=None, device_agent: bool = True) -> list[tuple[str, str, list[Tok]]]:
+    """Production sources of `arb-adb`, `arbd` and the device agent: (repo-relative path, text,
+    tokens). `rust_sources` (rel, text) pairs replace the working tree in self-tests."""
+    out = []
+    for rel, raw in (production_sources() if rust_sources is None else rust_sources):
+        if rel.startswith(DEVICE_RUST_CRATES):
+            out.append((f"core/crates/{rel}", raw, production_tokens(raw)))
+    if not device_agent:
+        return out
+    for path in sorted(DEVICE_AGENT_SRC.rglob("*")):
+        if path.suffix in {".java", ".kt"}:
+            raw = path.read_text(encoding="utf-8")
+            out.append((path.relative_to(REPO).as_posix(), raw, tokenize(raw)))
+    return out
+
+
+# ---- RS-10: relative Markdown links and anchors resolve ----
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_HTML_ID = re.compile(r"<[a-zA-Z][^>]*?\s(?:id|name)\s*=\s*[\"']([^\"']+)[\"']")
+_INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+_LINK = re.compile(r"!?\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\]\(\s*(<[^>\n]*>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
+_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_LINE_ANCHOR = re.compile(r"^L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?$")
+
+
+def gfm_slug(text: str) -> str:
+    """GitHub's heading anchor (github-slugger): rendered text, lower case, every character that is
+    not a letter, mark, number, connector punctuation, space or `-` removed, each space -> `-`."""
+    import unicodedata
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)  # links and images keep their text
+    text = re.sub(r"<[^>]+>", "", text).replace("`", "")
+    keep = []
+    for ch in text.lower():
+        cat = unicodedata.category(ch)
+        if cat[0] in "LNM" or cat == "Pc" or ch in " -":
+            keep.append(ch)
+    return "".join(keep).replace(" ", "-")
+
+
+def markdown_lines(text: str) -> list[tuple[int, str, bool]]:
+    """(line number, line, inside a fenced code block), with YAML front matter marked as code."""
+    out = []
+    lines = text.split("\n")
+    fence: str | None = None
+    front = bool(lines) and lines[0].strip() == "---"
+    for n, line in enumerate(lines, 1):
+        if front:
+            out.append((n, line, True))
+            if n > 1 and line.strip() in {"---", "..."}:
+                front = False
+            continue
+        m = _FENCE.match(line)
+        if fence is None and m:
+            fence = m.group(1)[0] * len(m.group(1))
+            out.append((n, line, True))
+        elif fence is not None:
+            out.append((n, line, True))
+            if line.strip().startswith(fence) and set(line.strip()) <= {fence[0]}:
+                fence = None
+        else:
+            out.append((n, line, False))
+    return out
+
+
+def markdown_anchors(text: str) -> set[str]:
+    anchors: set[str] = set()
+    seen: dict[str, int] = {}
+    for _, line, code in markdown_lines(text):
+        if code:
+            continue
+        anchors.update(m.group(1) for m in _HTML_ID.finditer(line))
+        m = _ATX.match(line)
+        if not m:
+            continue
+        slug = gfm_slug(m.group(2) or "")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        anchors.add(slug if count == 0 else f"{slug}-{count}")
+    return anchors
+
+
+def markdown_links(text: str) -> list[tuple[int, str]]:
+    """(line, raw target) of every inline link and image outside code."""
+    out = []
+    for n, line, code in markdown_lines(text):
+        if code:
+            continue
+        line = _INLINE_CODE.sub(lambda m: " " * len(m.group(0)), line)
+        for m in _LINK.finditer(line):
+            target = m.group(1)
+            if target.startswith("<"):
+                target = target[1:-1]
+            out.append((n, target))
+    return out
+
+
+def markdown_link_violations(files: dict[str, str], tracked: set[str]) -> tuple[list[str], int]:
+    """RS-10 over `{repo-relative md path: text}` against the tracked file set (case-sensitive,
+    the same on every OS). Returns (violations, links checked)."""
+    from posixpath import normpath
+    from urllib.parse import unquote
+    dirs = {"/".join(p.split("/")[:k]) for p in tracked for k in range(1, p.count("/") + 1)}
+    anchors_of: dict[str, set[str]] = {}
+    out, checked = [], 0
+    for rel, text in sorted(files.items()):
+        base = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        for n, target in markdown_links(text):
+            if _SCHEME.match(target) or target.startswith("//"):
+                continue
+            checked += 1
+            path, _, anchor = target.partition("#")
+            path = unquote(path.split("?", 1)[0])
+            if path:
+                resolved = normpath(path.lstrip("/") if path.startswith("/") else f"{base}/{path}" if base else path)
+                if resolved.startswith("../") or resolved == "..":
+                    out.append(f"{rel}:{n}: link `{target}` leaves the repository")
+                    continue
+            else:
+                resolved = rel
+            resolved = resolved.rstrip("/") or "."
+            if resolved not in tracked and resolved not in dirs and resolved != ".":
+                out.append(f"{rel}:{n}: link `{target}` points to `{resolved}`, which is not a tracked file")
+                continue
+            if not anchor:
+                continue
+            anchor = unquote(anchor)
+            if resolved.endswith(".md") and resolved in files:
+                if resolved not in anchors_of:
+                    anchors_of[resolved] = markdown_anchors(files[resolved])
+                if anchor not in anchors_of[resolved]:
+                    out.append(f"{rel}:{n}: link `{target}`: `{resolved}` has no heading or id `#{anchor}`")
+            elif not _LINE_ANCHOR.match(anchor) and resolved in tracked:
+                out.append(f"{rel}:{n}: link `{target}`: only `#L<line>` anchors are checkable outside Markdown")
+    return out, checked
+
+
+def tracked_files(root: Path, *, use_git: bool = True) -> list[str]:
+    """Repo-relative POSIX paths of the tracked files: `git ls-files`, or every file under `root`
+    (except `.git`) when git is unavailable or `root` is not a repository."""
+    if use_git:
+        try:
+            proc = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=False)
+            if proc.returncode == 0:
+                return sorted(p for p in proc.stdout.decode("utf-8").split("\0") if p)
+        except OSError:
+            pass
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
+                  if p.is_file() and ".git" not in p.relative_to(root).parts)
+
+
+# ---- RS-11: no tracked recordings, logcat, databases or credentials ----
+
+FORBIDDEN_TRACKED = re.compile(
+    r"(?:^|/)(?:"
+    r"[^/]+\.(?:mp4|m4a|h264|aac|wav|pem|p12|pfx|key|jks|keystore)"
+    r"|logcat[^/]*\.(?:log|txt|jsonl)"
+    r"|(?:timeline|catalog)\.sqlite(?:-wal|-shm|-journal)?|[^/]+\.sqlite3?|[^/]+\.db"
+    r"|events\.jsonl"
+    r"|\.env(?:\.[^/]+)?"
+    r")$",
+    re.IGNORECASE,
+)
+# Checked-in recordings that exist on purpose: the read-only legacy fixtures and test data.
+ALLOWED_TRACKED_PREFIXES = ("fixtures/",)
+ALLOWED_TRACKED_SEGMENT = re.compile(r"(?:^|/)tests/data/")
+ALLOWED_TRACKED_FILES = {".env.example"}
+
+
+def tracked_artifact_violations(files: list[str]) -> list[str]:
+    out = []
+    for rel in files:
+        if not FORBIDDEN_TRACKED.search(rel):
+            continue
+        if rel.startswith(ALLOWED_TRACKED_PREFIXES) or ALLOWED_TRACKED_SEGMENT.search(rel):
+            continue
+        if rel.rsplit("/", 1)[-1] in ALLOWED_TRACKED_FILES:
+            continue
+        out.append(f"{rel} is tracked; recordings, logcat, databases and credentials are never committed "
+                   f"(only fixtures/ and */tests/data/ hold test media)")
+    return out
+
+
+def rs10_markdown_links(tracked: list[str]) -> int:
+    md = {p: (REPO / p).read_text(encoding="utf-8") for p in tracked
+          if p.endswith(".md") and not p.startswith("fixtures/") and (REPO / p).is_file()}
+    violations, checked = markdown_link_violations(md, set(tracked))
+    for msg in violations:
+        fail("RS-10", msg)
+    return checked
+
+
+def repository_guards() -> dict[str, int]:
+    """RS-5 export, RS-8a/b, RS-9, RS-10, RS-11, RS-12 on the working tree; returns counts."""
+    counts: dict[str, int] = {}
+    text = RPC_SURFACE_JSON.read_text(encoding="utf-8") if RPC_SURFACE_JSON.is_file() else None
+    for msg in rpc_surface_staleness(text):
+        fail("RS-5", msg)
+    sources = all_rust_sources()
+    os_sites, sleeps = test_code_sites(sources)
+    for msg in os_test_violations(os_sites, ALLOWED_OS_TEST_SITES):
+        fail("RS-8a", msg)
+    for msg in fixed_sleep_violations(sleeps, ALLOWED_TEST_SLEEPS):
+        fail("RS-12", msg)
+    matrix = kani_matrix_crates(KANI_WORKFLOW.read_text(encoding="utf-8"))
+    kani, harnesses = kani_violations(sources, matrix)
+    for msg in kani:
+        fail("RS-8b", msg)
+    counts["kani"] = harnesses
+    scanned = 0
+    for rel, raw, toks in device_write_sources():
+        scanned += 1
+        for n, what in device_write_hits(raw, toks):
+            fail("RS-9", f"{rel}:{n}: {what}; ARB only reads device state")
+    counts["device"] = scanned
+    tracked = tracked_files(REPO)
+    for msg in tracked_artifact_violations(tracked):
+        fail("RS-11", msg)
+    counts["tracked"] = len(tracked)
+    counts["links"] = rs10_markdown_links(tracked)
+    return counts
+
+
+def repository_guard_self_test(check) -> None:
+    """Negative and positive cases for the repository guards."""
+    import tempfile
+
+    # ---- RS-5: rpc_surface.json staleness ----
+    current = rpc_surface_text()
+    check("RS-5 export: the generated text is current", rpc_surface_staleness(current) == [])
+    doc = json.loads(current)
+    doc["methods"]["bundle.shred"] = "human"
+    check("RS-5 export: an RPC added only to the JSON is stale",
+          any("bundle.shred" in m for m in rpc_surface_staleness(json.dumps(doc))))
+    doc = json.loads(current)
+    del doc["methods"]["save.trigger"]
+    check("RS-5 export: an RPC_SURFACE method missing from the JSON is stale",
+          any("lacks `save.trigger`" in m for m in rpc_surface_staleness(json.dumps(doc))))
+    doc = json.loads(current)
+    doc["methods"]["bundle.gc"] = "mcp"
+    check("RS-5 export: a reclassified method is stale",
+          any("`bundle.gc`" in m for m in rpc_surface_staleness(json.dumps(doc))))
+    check("RS-5 export: a missing file is stale", bool(rpc_surface_staleness(None)))
+    check("RS-5 export: the checked-in file is current",
+          rpc_surface_staleness(RPC_SURFACE_JSON.read_text(encoding="utf-8") if RPC_SURFACE_JSON.is_file() else None) == [],
+          "run --emit-rpc-surface")
+
+    # ---- RS-8a: OS-skipped tests ----
+    def os_rules(rel: str, src: str, allowed: dict[str, tuple[int, str]] | None = None) -> list[str]:
+        sites, _ = test_code_sites({rel: src})
+        return os_test_violations(sites, allowed or {})
+
+    for label, rel, src, bad in [
+        ("cfg_attr(windows, ignore) on a test", "arbd/tests/t.rs",
+         "#[test]\n#[cfg_attr(windows, ignore)]\nfn t() {}\n", True),
+        ("cfg_attr(any(miri, windows), ignore)", "arbd/tests/t.rs",
+         "#[test]\n#[cfg_attr(any(miri, windows), ignore)]\nfn t() {}\n", True),
+        ("cfg_attr(miri, ignore) (an interpreter, not an OS)", "arbd/tests/t.rs",
+         "#[test]\n#[cfg_attr(miri, ignore = \"FFI\")]\nfn t() {}\n", False),
+        ("cfg_attr(not(unix), ignore)", "arbd/tests/t.rs", "#[test]\n#[cfg_attr(not(unix), ignore = \"x\")]\nfn t() {}\n", True),
+        ("cfg(unix) test", "arb-core/tests/t.rs", "#[cfg(unix)]\n#[test]\nfn t() {}\n", True),
+        ("cfg(target_os) on a statement", "arb-storage/tests/t.rs",
+         "#[test]\nfn t() {\n    #[cfg(target_os = \"macos\")]\n    let x = 1;\n}\n", True),
+        ("cfg(target_family)", "arbd/tests/t.rs", "#[cfg(target_family = \"windows\")]\nfn helper() {}\n", True),
+        ("if cfg!(windows) { return; }", "arbd/tests/t.rs",
+         "#[test]\nfn t() {\n    if cfg!(windows) {\n        return;\n    }\n}\n", True),
+        ("if !cfg!(unix) { return }", "arbd/tests/t.rs", "#[test]\nfn t() { if !cfg!(unix) { return } }\n", True),
+        ("if cfg!(windows) { eprintln!(..); return; }", "arbd/tests/t.rs",
+         "#[test]\nfn t() {\n    if cfg!(windows) {\n        eprintln!(\"skip: no pipes\");\n        return;\n    }\n}\n", True),
+        ("if cfg!(windows) { log; log; continue }", "arbd/tests/t.rs",
+         "#[test]\nfn t() { for _ in 0..1 { if cfg!(windows) { println!(\"a\"); eprintln!(\"b {}\", 1); continue; } } }\n", True),
+        ("if cfg!(windows) { eprintln!(..) } without an exit", "arbd/tests/t.rs",
+         "#[test]\nfn t() { if cfg!(windows) { eprintln!(\"note\"); } }\n", False),
+        ("if cfg!(windows) { a call; return }", "arbd/tests/t.rs",
+         "#[test]\nfn t() { if cfg!(windows) { cleanup(); return; } }\n", False),
+        ("cfg(test) module of a src file with cfg(windows)", "arb-core/src/x.rs",
+         "fn real() {}\n#[cfg(test)]\nmod tests {\n    #[cfg(windows)]\n    #[test]\n    fn t() {}\n}\n", True),
+        ("a declared `#[cfg(test)] mod name;` file", "arb-cli/src/helper_suite.rs",
+         "#[cfg(windows)]\n#[test]\nfn t() {}\n", False),  # judged below with its declaring file
+        ("cfg!(windows) choosing a value", "arbd/tests/t.rs",
+         "#[test]\nfn t() { let exe = if cfg!(windows) { \".exe\" } else { \"\" }; }\n", False),
+        ("production cfg(unix) outside a test", "arb-core/src/x.rs", "#[cfg(unix)]\nfn real() {}\n", False),
+        ("cfg(test) alone", "arbd/tests/t.rs", "#[cfg(test)]\nfn t() {}\n", False),
+        ("OS words in a comment and a string", "arbd/tests/t.rs",
+         "// #[cfg(windows)]\n#[test]\nfn t() { let s = \"#[cfg_attr(unix, ignore)]\"; }\n", False),
+        ("the OS-boundary crate's own unit tests", "arb-os/src/x.rs",
+         "#[cfg(test)]\nmod tests {\n    #[cfg(windows)]\n    #[test]\n    fn t() {}\n}\n", False),
+    ]:
+        got = os_rules(rel, src)
+        check(f"RS-8a: {label} {'fails' if bad else 'passes'}", bool(got) == bad, got)
+    declared = {"arb-cli/src/main.rs": "#[cfg(test)]\nmod helper_suite;\nfn main() {}\n",
+                "arb-cli/src/helper_suite.rs": "#[cfg(windows)]\n#[test]\nfn t() {}\n"}
+    sites, _ = test_code_sites(declared)
+    check("RS-8a: a file declared by `#[cfg(test)] mod name;` is test code",
+          bool(os_test_violations(sites, {})), sites)
+    check("RS-8a: the allowlist count admits exactly its sites",
+          os_rules("arbd/tests/t.rs", "#[cfg(unix)]\nfn a() {}\n", {"arbd/tests/t.rs": (1, "r")}) == [])
+    check("RS-8a: a new site in an allow-listed file fails",
+          bool(os_rules("arbd/tests/t.rs", "#[cfg(unix)]\nfn a() {}\n#[cfg(unix)]\nfn b() {}\n",
+                        {"arbd/tests/t.rs": (1, "r")})))
+    check("RS-8a: a stale allowlist entry fails",
+          bool(os_test_violations({"arbd/tests/t.rs": []}, {"arbd/tests/t.rs": (1, "r")})))
+
+    # ---- RS-12: fixed sleeps in tests ----
+    def sleep_rules(rel: str, src: str, allowed: dict[str, tuple[int, str]] | None = None) -> list[str]:
+        _, sleeps = test_code_sites({rel: src})
+        return fixed_sleep_violations(sleeps, allowed or {})
+
+    for label, rel, src, bad in [
+        ("thread::sleep(Duration::from_millis(50))", "arbd/tests/t.rs",
+         "#[test]\nfn t() { std::thread::sleep(Duration::from_millis(50)); }\n", True),
+        ("tokio::time::sleep(Duration::from_secs(1))", "arbd/tests/t.rs",
+         "async fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n", True),
+        ("an imported sleep in a cfg(test) module", "arb-core/src/x.rs",
+         "fn real() {}\n#[cfg(test)]\nmod tests {\n    use std::thread::sleep;\n    fn t() { sleep(Duration::from_millis(5)); }\n}\n", True),
+        ("sleep in production code", "arb-core/src/x.rs", "fn real() { std::thread::sleep(Duration::from_millis(5)); }\n", False),
+        ("an injected clock's .sleep(..)", "arbd/tests/t.rs", "fn t(c: &Clock) { c.sleep(Duration::from_millis(5)); }\n", False),
+        ("sleep in a comment and a string", "arbd/tests/t.rs",
+         "// thread::sleep(Duration::from_millis(5))\nfn t() { let s = \"thread::sleep(1)\"; }\n", False),
+        ("sleep for a computed remaining time", "arbd/tests/t.rs", "fn t(d: Duration) { thread::sleep(d); }\n", False),
+    ]:
+        got = sleep_rules(rel, src)
+        check(f"RS-12: {label} {'fails' if bad else 'passes'}", bool(got) == bad, got)
+    check("RS-12: a new sleep in an allow-listed file fails",
+          bool(sleep_rules("arbd/tests/t.rs", "fn t() { thread::sleep(Duration::from_millis(1)); "
+                           "thread::sleep(Duration::from_millis(2)); }\n", {"arbd/tests/t.rs": (1, "r")})))
+    check("RS-12: a stale allowlist entry fails",
+          bool(fixed_sleep_violations({"arbd/tests/t.rs": []}, {"arbd/tests/t.rs": (1, "r")})))
+
+    # ---- RS-8b: Kani inventory ----
+    harness = "#[cfg(kani)]\nmod proofs {\n    #[kani::proof]\n    fn k1() {}\n}\n"
+    for label, sources, matrix, needle in [
+        ("a harness crate in the matrix", {"arb-core/src/lib.rs": harness}, {"arb-core"}, None),
+        ("a harness crate missing from the matrix", {"arb-core/src/lib.rs": harness, "arb-new/src/lib.rs": harness},
+         {"arb-core"}, "arb-new has 1 Kani harness"),
+        ("a matrix crate without harnesses", {"arb-core/src/lib.rs": harness}, {"arb-core", "arb-os"},
+         "drop the stale matrix row"),
+        ("an #[ignore]d harness", {"arb-core/src/lib.rs": "#[cfg(kani)]\nmod p {\n    #[kani::proof]\n    #[ignore]\n    fn k() {}\n}\n"},
+         {"arb-core"}, "#[ignore]"),
+        ("a feature-gated harness", {"arb-core/src/lib.rs": "#[cfg(kani)]\nmod p {\n    #[cfg(feature = \"slow\")]\n    #[kani::proof]\n    fn k() {}\n}\n"},
+         {"arb-core"}, "#[cfg(feature = ..)]"),
+        ("a feature-gated harness module", {"arb-core/src/lib.rs": "#[cfg(all(kani, feature = \"slow\"))]\nmod p {\n    #[kani::proof]\n    fn k() {}\n}\n"},
+         {"arb-core"}, "#[cfg(feature = ..)]"),
+        ("a feature-gated `mod proofs;` file", {"arb-core/src/lib.rs": "#[cfg(all(kani, feature = \"slow\"))]\nmod kani_proofs;\n",
+                                                 "arb-core/src/kani_proofs.rs": "#[kani::proof]\nfn k() {}\n"},
+         {"arb-core"}, "module `kani_proofs`"),
+        ("a harness switched on by cfg_attr", {"arb-core/src/lib.rs": "#[cfg_attr(feature = \"slow\", kani::proof)]\nfn k() {}\n#[kani::proof]\nfn j() {}\n"},
+         {"arb-core"}, "kani::proof"),
+        ("a harness macro never invoked", {"arb-core/src/lib.rs": "macro_rules! hs {\n    ($n:ident) => { #[kani::proof] fn $n() {} };\n}\n#[kani::proof]\nfn j() {}\n"},
+         {"arb-core"}, "never invoked"),
+        ("a harness macro that is invoked", {"arb-core/src/lib.rs": "macro_rules! hs {\n    ($n:ident) => { #[kani::proof] fn $n() {} };\n}\nhs!(k1);\n"},
+         {"arb-core"}, None),
+        ("#[cfg(kani)] and kani::unwind are fine", {"arb-core/src/lib.rs": "#[cfg(kani)]\n#[kani::proof]\n#[kani::unwind(7)]\nfn k() {}\n"},
+         {"arb-core"}, None),
+        ("kani::proof in a comment is not a harness", {"arb-core/src/lib.rs": "// #[kani::proof]\nfn k() {}\n"}, set(), None),
+    ]:
+        got, _ = kani_violations(sources, matrix)
+        ok = not got if needle is None else any(needle in m for m in got)
+        check(f"RS-8b: {label}", ok, got)
+    check("RS-8b: the matrix parser reads `- crate:` rows",
+          kani_matrix_crates("      matrix:\n        include:\n          - crate: arb-core\n            group: x\n"
+                             "          - crate: 'arbd'\n") == {"arb-core", "arbd"})
+    live, live_count = kani_violations(all_rust_sources(), kani_matrix_crates(KANI_WORKFLOW.read_text(encoding="utf-8")))
+    check("RS-8b: the live harness inventory is found", live_count >= 100, live_count)
+
+    # ---- RS-9: device settings and input are never written ----
+    def device(src: str, java: bool = False) -> list[tuple[int, str]]:
+        toks = tokenize(src) if java else production_tokens(src)
+        return device_write_hits(src, toks)
+
+    for label, src, java, bad in [
+        ("settings put system show_touches 1", 'fn f(a: &Adb) { a.shell("settings put system show_touches 1"); }\n', False, True),
+        ("input tap", 'fn f(a: &Adb) { a.shell("input tap 10 20"); }\n', False, True),
+        ("split args `\"settings\", \"put\"`", 'fn f(a: &Adb) { a.args(["shell", "settings", "put", "system", "show_touches", "1"]); }\n', False, True),
+        ("split args `\"input\", \"keyevent\"`", 'fn f(a: &Adb) { a.args(["shell", "input", "keyevent", "26"]); }\n', False, True),
+        ("am start", 'fn f(a: &Adb) { a.shell("am start -n x/.Main"); }\n', False, True),
+        ("input swipe in a raw string", 'fn f(a: &Adb) { a.shell(r#"input swipe 1 2 3 4"#); }\n', False, True),
+        ("Java Settings.System.putInt", "class C { void f(ContentResolver r) { Settings.System.putInt(r, \"show_touches\", 1); } }\n", True, True),
+        ("Java `input touchscreen` command", 'class C { String[] c = {"sh", "-c", "input touchscreen tap 1 2"}; }\n', True, True),
+        ("settings get (read-only)", 'fn f(a: &Adb) { a.shell("settings get global boot_count"); }\n', False, False),
+        ("a test module may drive input", 'fn f() {}\n#[cfg(test)]\nmod tests { fn t(a: &Adb) { a.shell("input tap 1 2"); } }\n', False, False),
+        ("words in a comment", "// never run `settings put system show_touches 1`\nfn f() {}\n", False, False),
+        ("unrelated literals in separate statements", 'fn f() { let a = "input"; let b = "tap"; }\n', False, False),
+        ("getevent input reading", 'fn f(a: &Adb) { a.shell("getevent -lt /dev/input/event2"); }\n', False, False),
+    ]:
+        got = device(src, java)
+        check(f"RS-9: {label} {'fails' if bad else 'passes'}", bool(got) == bad, got)
+    # The sources RS-9 scans include `arbd`, which calls `AdbClient::shell` itself.
+    def device_scan(rel: str, src: str) -> list[str]:
+        return [f"{r}:{n}: {what}"
+                for r, raw, toks in device_write_sources([(rel, src)], device_agent=False)
+                for n, what in device_write_hits(raw, toks)]
+
+    write = 'fn f(a: &Adb, s: &str) { a.shell(s, &["settings", "put", "system", "show_touches", "1"]); }\n'
+    for label, rel, bad in [
+        ("settings put in arbd/src/live_adb.rs", "arbd/src/live_adb.rs", True),
+        ("settings put in arb-adb/src/lib.rs", "arb-adb/src/lib.rs", True),
+        ("settings put in a crate that never talks to the device", "arb-core/src/x.rs", False),
+    ]:
+        check(f"RS-9: {label} {'fails' if bad else 'is not scanned'}", bool(device_scan(rel, write)) == bad,
+              device_scan(rel, write))
+    check("RS-9: arbd's own read-only `getevent -lp` passes",
+          device_scan("arbd/src/live_adb.rs", 'fn f(a: &Adb, s: &str) { a.shell(s, &["getevent", "-lp"]); }\n') == [])
+    check("RS-9: arbd's test code may drive input",
+          device_scan("arbd/src/live_adb.rs", write.replace("fn f", "#[cfg(test)]\nmod t { fn f").rstrip() + " }\n") == [])
+
+    # ---- RS-10: Markdown links ----
+    docs = {
+        "README.md": "# Top\n\nSee [spec](docs/a.md#状態の所有者と不変条件) and [b](docs/b.md).\n"
+                     "```\n[in code](missing.md)\n```\nInline `[code](nope.md)` and [web](https://x.y/z).\n",
+        "docs/a.md": "---\nid: SPEC-01\n---\n# A\n\n## 状態の所有者と不変条件\n\n## Same\n\n## Same\n\n"
+                     "<a id=\"ownership\"></a>\n[self](#same-1) [top](../README.md#top) [own](#ownership)\n"
+                     "[code](../core/x.rs#L10) [dir](../core/)\n",
+        "docs/b.md": "# B: `RS-7` (X1) — 検証 / 範囲\n\n[a](a.md#a)\n",
+    }
+    tracked = set(docs) | {"core/x.rs"}
+    got, checked = markdown_link_violations(docs, tracked)
+    check("RS-10: valid relative links, CJK and duplicate anchors, ids, code and dirs pass", got == [], got)
+    check("RS-10: links inside code fences, inline code and web links are not checked", checked == 8, checked)
+    check("RS-10: GFM slug of a CJK heading with punctuation",
+          gfm_slug("B: `RS-7` (X1) — 検証 / 範囲") == "b-rs-7-x1--検証--範囲", gfm_slug("B: `RS-7` (X1) — 検証 / 範囲"))
+    check("RS-10: GFM slug keeps underscores and drops full-width punctuation",
+          gfm_slug("save_job（保存ジョブ）の状態") == "save_job保存ジョブの状態", gfm_slug("save_job（保存ジョブ）の状態"))
+    for label, extra, needle in [
+        ("a broken relative file link", {"docs/c.md": "[x](missing.md)\n"}, "docs/missing.md"),
+        ("a broken heading anchor", {"docs/c.md": "[x](a.md#no-such-heading)\n"}, "#no-such-heading"),
+        ("a broken same-file anchor", {"docs/c.md": "# C\n[x](#d)\n"}, "#d"),
+        ("a link with the wrong case", {"docs/c.md": "[x](A.md)\n"}, "docs/A.md"),
+        ("a link out of the repository", {"docs/c.md": "[x](../../etc/passwd)\n"}, "leaves the repository"),
+        ("a link to an untracked file", {"docs/c.md": "[x](../core/y.rs)\n"}, "core/y.rs"),
+        ("a non-line anchor into a source file", {"docs/c.md": "[x](../core/x.rs#main)\n"}, "#L<line>"),
+    ]:
+        got, _ = markdown_link_violations(docs | extra, tracked | set(extra))
+        check(f"RS-10: {label} fails", any(needle in m for m in got), got)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "sub").mkdir()
+        (root / "sub" / "x.md").write_text("x", encoding="utf-8")
+        (root / ".git").mkdir()
+        (root / ".git" / "HEAD").write_text("ref", encoding="utf-8")
+        check("RS-10/RS-11: the file walk fallback lists files outside .git",
+              tracked_files(root, use_git=False) == ["sub/x.md"], tracked_files(root, use_git=False))
+
+    # ---- RS-11: tracked recordings, databases and credentials ----
+    for label, files, bad in [
+        ("a recording", ["captures/replay.mp4"], True),
+        ("an audio track", ["core/crates/arbd/audio.m4a"], True),
+        ("a raw H.264 stream", ["tmp/video-source.h264"], True),
+        ("a logcat dump", ["notes/logcat-2026-12-01.log"], True),
+        ("a timeline database", ["bundles/b1/timeline.sqlite"], True),
+        ("a catalog database WAL", ["data/catalog.sqlite-wal"], True),
+        ("an events log", ["run/events.jsonl"], True),
+        ("a private key", ["deploy/signing.key"], True),
+        ("a PKCS#12 bundle", ["deploy/cert.p12"], True),
+        ("a PEM certificate", ["ci/ca.pem"], True),
+        ("a dotenv file", [".env"], True),
+        ("a nested dotenv file", ["core/.env.local"], True),
+        ("a legacy fixture", ["fixtures/legacy-schema4/x/video.mp4"], False),
+        ("test data", ["core/crates/arb-media/tests/data/clip.mp4"], False),
+        ("source files named after logcat", ["device-agent/companion/src/LogcatWorker.java"], False),
+        ("a dotenv example", [".env.example"], False),
+        ("docs about keys", ["docs/keys.md"], False),
+    ]:
+        got = tracked_artifact_violations(files)
+        check(f"RS-11: {label} {'fails' if bad else 'passes'}", bool(got) == bad, got)
+
+
 def self_test() -> int:
     """Negative and positive cases for RS-1..RS-7 on synthetic sources and on the real wrappers
     with an injected regression. Needs no cargo and never writes to the working tree."""
@@ -2029,12 +2971,14 @@ def self_test() -> int:
           sorted(live_methods ^ every))
     check("RS-5: RPC names with digits are seen", "export.share_mp4" in live_methods)
 
+    repository_guard_self_test(check)
+
     for p in problems:
         print(f"check-architecture self-test: {p}", file=sys.stderr)
     if problems:
         print(f"check-architecture self-test: FAILED ({len(problems)} case(s))", file=sys.stderr)
         return 1
-    print("check-architecture self-test: OK (RS-1..RS-7)")
+    print("check-architecture self-test: OK (RS-1..RS-12)")
     return 0
 
 
@@ -2177,6 +3121,11 @@ def rs5_rpc_surfaces() -> int:
 def main() -> int:
     if "--self-test" in sys.argv[1:]:
         return self_test()
+    if "--emit-rpc-surface" in sys.argv[1:]:
+        RPC_SURFACE_JSON.parent.mkdir(parents=True, exist_ok=True)
+        RPC_SURFACE_JSON.write_text(rpc_surface_text(), encoding="utf-8", newline="\n")
+        print(f"check-architecture: wrote {RPC_SURFACE_JSON.relative_to(REPO).as_posix()} ({len(RPC_SURFACE)} methods)")
+        return 0
     rs1_dag()
     rs7_wrappers()
     for rel, raw in production_sources():
@@ -2194,13 +3143,17 @@ def main() -> int:
             fail("RS-5", f"{crate}/src/lib.rs lacks "
                          "`#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]`")
     rpc_count = rs5_rpc_surfaces()
+    counts = repository_guards()
 
     if failures:
         for f in failures:
             print(f"check-architecture: {f}", file=sys.stderr)
         print(f"check-architecture: FAILED ({len(failures)} violation(s))", file=sys.stderr)
         return 1
-    print(f"check-architecture: OK (RS-1..RS-7; {rpc_count} RPC methods classified and in parity)")
+    print(f"check-architecture: OK (RS-1..RS-12; {rpc_count} RPC methods classified and in parity, "
+          f"{counts['kani']} Kani harnesses in the CI matrix, {counts['device']} device-side sources read-only, "
+          f"{counts['links']} relative Markdown links resolved, {counts['tracked']} tracked files free of "
+          f"recordings and credentials)")
     return 0
 
 

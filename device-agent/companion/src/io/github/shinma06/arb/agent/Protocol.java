@@ -1,7 +1,7 @@
 package io.github.shinma06.arb.agent;
 
 /**
- * Exact binary wire protocol constants matching {@code device-agent/PROTOCOL.md} (version 1).
+ * Exact binary wire protocol constants (version 1), mirrored bit-for-bit by {@code arb-adb} {@code wire.rs}.
  */
 public final class Protocol {
     private Protocol() {}

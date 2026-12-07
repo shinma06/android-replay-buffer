@@ -230,3 +230,194 @@ fn disk_state_rows_match_probe_and_non_destructive_forget() {
         );
     }
 }
+
+/// `info_code_rows` has exactly one row per code in `arb_core::info_code::SAVE_INFO_CODES`, so
+/// the daemon cannot emit a save info code that no surface knows how to show, and every row says
+/// what each surface shows (`null` = intentionally nothing; IDE/CLI Japanese, MCP English).
+#[test]
+fn every_save_info_code_has_a_surface_row() {
+    let doc = table();
+    let rows = rows(&doc, "info_code_rows");
+    let codes: Vec<&str> = rows
+        .iter()
+        .map(|r| r["code"].as_str().expect("code"))
+        .collect();
+    assert_eq!(codes, arb_core::info_code::SAVE_INFO_CODES);
+    let japanese = |s: &str| s.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+    for row in rows {
+        let code = row["code"].as_str().expect("code");
+        for surface in ["ide", "cli", "mcp"] {
+            let cell = &row[surface];
+            assert!(cell.is_null() || cell.is_string(), "{code}.{surface}");
+            if let Some(text) = cell.as_str() {
+                assert_eq!(
+                    japanese(text),
+                    surface != "mcp",
+                    "{code}.{surface}: `{text}`"
+                );
+            }
+        }
+    }
+    let forget = doc["unmanaged_gc_actions"][0].as_str().expect("action");
+    let unmanaged = rows
+        .iter()
+        .find(|r| r["code"] == arb_core::info_code::NOT_GC_MANAGED)
+        .expect("not_gc_managed row");
+    for surface in ["ide", "cli"] {
+        assert!(
+            unmanaged[surface]
+                .as_str()
+                .is_some_and(|t| t.contains(forget)),
+            "not_gc_managed.{surface} names the unregister action `{forget}`"
+        );
+    }
+}
+
+/// A text that names `<id>` (`bundles forget <id>`) describes a saved bundle, so the daemon adds
+/// its code only when the outcome has a `bundle_id` (`SaveOutcomeResponse::note_storage_scope`)
+/// and `arb-cli` / `client-core` print it only with one. A new code that names `<id>` must
+/// decide the same, so it fails here until it is listed.
+#[test]
+fn info_code_texts_naming_an_id_belong_to_a_saved_bundle() {
+    let doc = table();
+    for row in rows(&doc, "info_code_rows") {
+        let code = row["code"].as_str().expect("code");
+        for surface in ["ide", "cli", "mcp"] {
+            if row[surface].as_str().is_some_and(|t| t.contains("<id>")) {
+                assert_eq!(
+                    code,
+                    arb_core::info_code::NOT_GC_MANAGED,
+                    "{code}.{surface} names `<id>`: guard it on `bundle_id` in the daemon, \
+                     `info_notice::lines` and `SaveInfoCodes.ideText`, then list it here"
+                );
+            }
+        }
+    }
+}
+
+/// The part of `text` before an inline test module (`#[cfg(test)]`, optionally followed by more
+/// attributes, then `mod name {` on the same or a later line). `mod name;` declarations
+/// do not open a block, so they do not end the production part.
+fn production_part(text: &str) -> &str {
+    for (at, marker) in text.match_indices("#[cfg(test)]") {
+        let mut rest = text[at + marker.len()..].trim_start();
+        while rest.starts_with("#[") {
+            let Some(end) = rest.find(']') else { break };
+            rest = rest[end + 1..].trim_start();
+        }
+        let rest = rest.strip_prefix("pub ").unwrap_or(rest);
+        let rest = rest.strip_prefix("pub(crate) ").unwrap_or(rest);
+        if rest.starts_with("mod ")
+            && rest
+                .lines()
+                .next()
+                .is_some_and(|l| l.trim_end().ends_with('{'))
+        {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+/// Expressions that mention `info_code…` and push into, extend or build a list, or carry a
+/// string literal. The expression runs from the mention to the next `;`, `,`, `{` or `}`.
+fn untyped_info_code_uses(production: &str) -> Vec<String> {
+    const MUTATORS: [&str; 5] = [".push(", ".extend", ".insert(", ".append(", "vec!"];
+    production
+        .match_indices("info_code")
+        .filter_map(|(at, _)| {
+            let tail = &production[at..];
+            let statement = &tail[..tail.find([';', ',', '{', '}']).unwrap_or(tail.len())];
+            (statement.contains('"') || MUTATORS.iter().any(|m| statement.contains(m)))
+                .then(|| statement.trim().to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn untyped_info_code_uses_are_found() {
+    for bad in [
+        "codes.info_codes.push(\"new_code\".into());",
+        "evidence.info_codes\n    .get_or_insert_with(Vec::new)\n    .push(code);",
+        "let info_codes = vec![\"video_static_hold\".to_owned()];",
+        "info_codes.extend(other);",
+        "let x = info_code::NOT_GC_MANAGED.insert(\"a\");",
+    ] {
+        assert_eq!(untyped_info_code_uses(bad).len(), 1, "{bad}");
+    }
+    for good in [
+        "evidence.push_info_code(SaveInfoCode::NotGcManaged);",
+        "info_codes: dirs.finish(),",
+        "use arb_core::info_code::SaveInfoCode;",
+        "vec![arb_core::info_code::SaveInfoCode::VideoStaticHold]",
+    ] {
+        assert_eq!(untyped_info_code_uses(good), Vec::<String>::new(), "{good}");
+    }
+}
+
+/// `info_codes` is typed (`arb_core::info_code::SaveInfoCode`), so a literal cannot be stored in
+/// it. This guard keeps it that way: production `arbd` code adds to `info_codes` only through
+/// `SaveEvidence::push_info_code` (anything else that pushes, extends or builds the list, or
+/// puts a string literal next to it, is rejected), so a raw literal or an unregistered code has
+/// no way in even if the field type were loosened to strings again.
+#[test]
+fn arbd_pushes_info_codes_only_through_the_typed_helper() {
+    const HELPER: &str = "pub(crate) fn push_info_code(";
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    let mut offenders = Vec::new();
+    let mut helpers = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read src") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.extension().is_none_or(|e| e != "rs") || name.ends_with("_tests.rs") {
+                continue;
+            }
+            // Windows checkouts may use CRLF.
+            let text = std::fs::read_to_string(&path)
+                .expect("read source")
+                .replace("\r\n", "\n");
+            let mut production = production_part(&text).to_owned();
+            // The helper is the one allowed mutation: cut its body out before scanning.
+            if let Some(start) = production.find(HELPER) {
+                helpers += 1;
+                let end = production[start..]
+                    .find("\n    }\n")
+                    .map_or(production.len(), |e| start + e + "\n    }\n".len());
+                production.replace_range(start..end, "");
+            }
+            for statement in untyped_info_code_uses(&production) {
+                offenders.push(format!("{}: {statement}", path.display()));
+            }
+        }
+    }
+    assert_eq!(helpers, 1, "exactly one `push_info_code` helper");
+    assert!(
+        offenders.is_empty(),
+        "info codes must be added with `SaveEvidence::push_info_code(SaveInfoCode::…)`: {offenders:?}"
+    );
+}
+
+#[test]
+fn production_part_stops_at_an_inline_test_module_in_any_shape() {
+    for shape in [
+        "#[cfg(test)]\nmod tests {\n}\n",
+        "#[cfg(test)] mod tests {\n}\n",
+        "#[cfg(test)]\n#[allow(clippy::unwrap_used)]\nmod tests {\n}\n",
+        "#[cfg(test)]\npub(crate) mod tests {\n}\n",
+    ] {
+        let text = format!("fn prod() {{}}\n{shape}");
+        assert_eq!(production_part(&text), "fn prod() {}\n", "{shape:?}");
+    }
+    let declared = "#[cfg(test)]\nmod capture_tests;\nfn prod() {}\n";
+    assert_eq!(
+        production_part(declared),
+        declared,
+        "`mod x;` is not a block"
+    );
+}

@@ -540,6 +540,8 @@ data class SaveOutcomeResponse(
     val postRollMs: Long = 0,
     val actualPostRollMs: Long = 0,
     val postRollTruncated: Boolean = false,
+    /** `managed` or `unmanaged` (absent from older daemons). The notice keys on `infoCodes`, not on this. */
+    val storageScope: String? = null,
 ) {
     /**
      * The saved bundle, or `null` when the save did not complete. Same rule as `arb-cli`
@@ -549,10 +551,21 @@ data class SaveOutcomeResponse(
         get() = bundleId?.takeIf { job.state != SaveJobState.FAILED_RETRYABLE }
 
     val destinationInfo: String?
-        get() = "保存先ディレクトリを新規作成しました。".takeIf { "created_dest_dir" in infoCodes.orEmpty() }
+        get() = infoNotice(SaveInfoCodes.CREATED_DEST_DIR)
+
+    /** GC never deletes a bundle saved outside the managed library; says how to unregister it. */
+    val unmanagedInfo: String?
+        get() = infoNotice(SaveInfoCodes.NOT_GC_MANAGED)
+
+    /** IDE text of every distinct info code in daemon order (`info_code_rows`; unknown codes show nothing). */
+    val infoNotices: List<String>
+        get() = infoCodes.orEmpty().distinct().mapNotNull(::infoNotice)
 
     val notificationDetails: String?
-        get() = listOfNotNull(notificationWarning, destinationInfo).joinToString(" ").ifBlank { null }
+        get() = (listOfNotNull(notificationWarning) + infoNotices).joinToString(" ").ifBlank { null }
+
+    private fun infoNotice(code: String): String? =
+        if (code in infoCodes.orEmpty()) SaveInfoCodes.ideText(code, savedBundleId) else null
 
     val notificationWarning: String?
         get() = (listOfNotNull(warning) + warnings.orEmpty())
@@ -560,6 +573,32 @@ data class SaveOutcomeResponse(
             .distinct()
             .joinToString("、")
             .ifBlank { null }
+}
+
+/**
+ * IDE text for the `info_codes` of a save outcome. Mirrors `info_code_rows` of
+ * `docs/specs/ui-feedback-contract-table.json` (`PddContractTablesTest` checks every row); a code
+ * without an entry is intentionally not shown in the IDE.
+ */
+object SaveInfoCodes {
+    const val CREATED_DEST_DIR: String = "created_dest_dir"
+    const val NOT_GC_MANAGED: String = "not_gc_managed"
+    const val VIDEO_STATIC_HOLD: String = "video_static_hold"
+
+    /** `<id>` is replaced by the saved bundle ID. */
+    val ide: Map<String, String> = mapOf(
+        CREATED_DEST_DIR to "保存先ディレクトリを新規作成しました。",
+        NOT_GC_MANAGED to "管理外の保存先に保存したため、このバンドルは GC で自動削除されません。" +
+            "不要になったら arb-cli bundles forget <id> でカタログから登録を解除できます（ファイルは残ります）。",
+    )
+
+    /** A text that names `<id>` is skipped without a bundle: nothing was saved, so there is nothing to unregister. */
+    fun ideText(code: String, bundleId: String?): String? =
+        ide[code]?.let { text ->
+            if (ID_PLACEHOLDER in text) bundleId?.let { text.replace(ID_PLACEHOLDER, it) } else text
+        }
+
+    private const val ID_PLACEHOLDER: String = "<id>"
 }
 
 data class WarningDetail(

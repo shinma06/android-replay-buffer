@@ -15,6 +15,7 @@ pub mod config;
 pub mod coverage;
 pub mod device;
 pub mod gesture;
+pub mod info_code;
 pub mod injected_input;
 pub mod input_capture;
 pub mod legacy;
