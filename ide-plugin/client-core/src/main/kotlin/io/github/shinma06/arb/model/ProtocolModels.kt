@@ -592,8 +592,13 @@ object SaveInfoCodes {
             "不要になったら arb-cli bundles forget <id> でカタログから登録を解除できます（ファイルは残ります）。",
     )
 
+    /** A text that names `<id>` is skipped without a bundle: nothing was saved, so there is nothing to unregister. */
     fun ideText(code: String, bundleId: String?): String? =
-        ide[code]?.let { text -> bundleId?.let { text.replace("<id>", it) } ?: text }
+        ide[code]?.let { text ->
+            if (ID_PLACEHOLDER in text) bundleId?.let { text.replace(ID_PLACEHOLDER, it) } else text
+        }
+
+    private const val ID_PLACEHOLDER: String = "<id>"
 }
 
 data class WarningDetail(

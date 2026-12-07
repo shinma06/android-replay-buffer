@@ -118,6 +118,9 @@ jobs:
         # verifyPluginProjectConfiguration は plugin.xml / Gradle 設定の軽量検査。互換性の本検査（verifyPlugin）は
         # release-gate.yml の plugin-verifier ジョブで Android Studio 2026.2.2.8 に対して実行する。
         run: ./gradlew test buildPlugin verifyPluginProjectConfiguration --no-daemon "-PpluginVersion=${PLUGIN_VERSION}"
+      - name: Check Gradle runtime licenses against THIRD_PARTY_NOTICES.md
+        # ./gradlew test の checkRuntimeLicenses が書く runtime-licenses.json を、承認済みライセンス表と突き合わせる。
+        run: python3 -B core/scripts/check-licenses.py --manifest-path core/Cargo.toml --gradle-report ide-plugin/build/reports/runtime-licenses.json
       - name: Verify plugin ZIP contents
         run: |
           python3 - <<'PY'

@@ -1454,6 +1454,10 @@ ALLOWED_OS_TEST_SITES: dict[str, tuple[int, str]] = {
 }
 
 
+# Logging macros a test may call right before it skips itself on an OS.
+LOG_MACROS = {"print", "println", "eprint", "eprintln", "dbg", "trace", "debug", "info", "warn", "error", "log"}
+
+
 def _miri_only(body: list[Tok]) -> bool:
     """`cfg_attr(miri, ...)`: Miri is an interpreter, not an OS, and cannot run FFI or real I/O."""
     return len(body) >= 4 and body[1].text == "(" and body[2].text == "miri" and body[3].text == ","
@@ -1487,7 +1491,16 @@ def os_skip_hits(toks: list[Tok]) -> list[tuple[int, str]]:
             j = close + 1
             while j < n and toks[j].text not in {"{", ";"}:
                 j += 1
-            if "if" in before and j + 1 < n and toks[j].text == "{" and toks[j + 1].text in {"return", "continue"}:
+            if "if" not in before or j + 1 >= n or toks[j].text != "{":
+                continue
+            k = j + 1
+            # Logging before the exit (`eprintln!("skip"); return;`) is still a skip.
+            while (k + 2 < n and toks[k].kind == "ident" and toks[k].text in LOG_MACROS
+                   and toks[k + 1].text == "!" and toks[k + 2].text in {"(", "[", "{"}):
+                k = match_close(toks, k + 2) + 1
+                if k < n and toks[k].text == ";":
+                    k += 1
+            if k < n and toks[k].text in {"return", "continue"}:
                 out.append((t.line, "`if cfg!(<os>) { return` in a test"))
     return out
 
@@ -1789,12 +1802,20 @@ def device_write_hits(raw: str, toks: list[Tok]) -> list[tuple[int, str]]:
     return sorted(set(out))
 
 
-def device_write_sources() -> list[tuple[str, str, list[Tok]]]:
-    """Production sources of `arb-adb` and the device agent: (repo-relative path, text, tokens)."""
+# Rust crates whose production code talks to the device: `arb-adb` wraps adb and `arbd` calls
+# `AdbClient::shell` directly (e.g. `live_adb.rs`), so both are RS-9 sites.
+DEVICE_RUST_CRATES = ("arb-adb/", "arbd/")
+
+
+def device_write_sources(rust_sources=None, device_agent: bool = True) -> list[tuple[str, str, list[Tok]]]:
+    """Production sources of `arb-adb`, `arbd` and the device agent: (repo-relative path, text,
+    tokens). `rust_sources` (rel, text) pairs replace the working tree in self-tests."""
     out = []
-    for rel, raw in production_sources():
-        if rel.startswith("arb-adb/"):
+    for rel, raw in (production_sources() if rust_sources is None else rust_sources):
+        if rel.startswith(DEVICE_RUST_CRATES):
             out.append((f"core/crates/{rel}", raw, production_tokens(raw)))
+    if not device_agent:
+        return out
     for path in sorted(DEVICE_AGENT_SRC.rglob("*")):
         if path.suffix in {".java", ".kt"}:
             raw = path.read_text(encoding="utf-8")
@@ -2054,6 +2075,14 @@ def repository_guard_self_test(check) -> None:
         ("if cfg!(windows) { return; }", "arbd/tests/t.rs",
          "#[test]\nfn t() {\n    if cfg!(windows) {\n        return;\n    }\n}\n", True),
         ("if !cfg!(unix) { return }", "arbd/tests/t.rs", "#[test]\nfn t() { if !cfg!(unix) { return } }\n", True),
+        ("if cfg!(windows) { eprintln!(..); return; }", "arbd/tests/t.rs",
+         "#[test]\nfn t() {\n    if cfg!(windows) {\n        eprintln!(\"skip: no pipes\");\n        return;\n    }\n}\n", True),
+        ("if cfg!(windows) { log; log; continue }", "arbd/tests/t.rs",
+         "#[test]\nfn t() { for _ in 0..1 { if cfg!(windows) { println!(\"a\"); eprintln!(\"b {}\", 1); continue; } } }\n", True),
+        ("if cfg!(windows) { eprintln!(..) } without an exit", "arbd/tests/t.rs",
+         "#[test]\nfn t() { if cfg!(windows) { eprintln!(\"note\"); } }\n", False),
+        ("if cfg!(windows) { a call; return }", "arbd/tests/t.rs",
+         "#[test]\nfn t() { if cfg!(windows) { cleanup(); return; } }\n", False),
         ("cfg(test) module of a src file with cfg(windows)", "arb-core/src/x.rs",
          "fn real() {}\n#[cfg(test)]\nmod tests {\n    #[cfg(windows)]\n    #[test]\n    fn t() {}\n}\n", True),
         ("a declared `#[cfg(test)] mod name;` file", "arb-cli/src/helper_suite.rs",
@@ -2166,6 +2195,24 @@ def repository_guard_self_test(check) -> None:
     ]:
         got = device(src, java)
         check(f"RS-9: {label} {'fails' if bad else 'passes'}", bool(got) == bad, got)
+    # The sources RS-9 scans include `arbd`, which calls `AdbClient::shell` itself.
+    def device_scan(rel: str, src: str) -> list[str]:
+        return [f"{r}:{n}: {what}"
+                for r, raw, toks in device_write_sources([(rel, src)], device_agent=False)
+                for n, what in device_write_hits(raw, toks)]
+
+    write = 'fn f(a: &Adb, s: &str) { a.shell(s, &["settings", "put", "system", "show_touches", "1"]); }\n'
+    for label, rel, bad in [
+        ("settings put in arbd/src/live_adb.rs", "arbd/src/live_adb.rs", True),
+        ("settings put in arb-adb/src/lib.rs", "arb-adb/src/lib.rs", True),
+        ("settings put in a crate that never talks to the device", "arb-core/src/x.rs", False),
+    ]:
+        check(f"RS-9: {label} {'fails' if bad else 'is not scanned'}", bool(device_scan(rel, write)) == bad,
+              device_scan(rel, write))
+    check("RS-9: arbd's own read-only `getevent -lp` passes",
+          device_scan("arbd/src/live_adb.rs", 'fn f(a: &Adb, s: &str) { a.shell(s, &["getevent", "-lp"]); }\n') == [])
+    check("RS-9: arbd's test code may drive input",
+          device_scan("arbd/src/live_adb.rs", write.replace("fn f", "#[cfg(test)]\nmod t { fn f").rstrip() + " }\n") == [])
 
     # ---- RS-10: Markdown links ----
     docs = {

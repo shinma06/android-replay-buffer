@@ -727,11 +727,11 @@ internal object ArchitectureRules {
     // KON-8d: what a save outcome's storage scope and info codes mean is decided in client-core
     // (`SaveOutcomeResponse.notificationDetails` / `SaveInfoCodes`, checked against
     // `info_code_rows` of ui-feedback-contract-table.json). Plugin sources only render that text:
-    // they never name a wire info code or scope, read `storageScope` / `infoCodes`, or spell out
-    // the unregister command themselves.
+    // they never name a wire info code or scope, read `storageScope` / `infoCodes`, look text up in
+    // `SaveInfoCodes` directly, or spell out the unregister command themselves.
 
     private val SAVE_OUTCOME_LITERAL = Regex("""not_gc_managed|created_dest_dir|video_static_hold|storage_scope|info_codes|bundles\s+forget""")
-    private val SAVE_OUTCOME_FIELD = Regex("""\.\s*(storageScope|infoCodes)\b""")
+    private val SAVE_OUTCOME_FIELD = Regex("""\.\s*(storageScope|infoCodes)\b|\bSaveInfoCodes\b""")
 
     fun saveOutcomeSites(source: Source): List<Int> {
         // A match inside a string literal is text in `code` that `bare` has blanked.

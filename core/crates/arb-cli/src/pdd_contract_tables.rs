@@ -220,6 +220,32 @@ fn info_code_rows_are_rendered_by_cli_and_mcp() {
             );
         }
     }
+    // A failed_retryable save has no bundle: a text that names `<id>` must not be printed with
+    // the placeholder (nothing was saved, so there is nothing to unregister), while a code
+    // without `<id>` still shows.
+    let failed = serde_json::json!({
+        "bundle_id": null, "job": {"state": "failed_retryable"}, "storage_scope": "unmanaged",
+        "info_codes": [arb_core::info_code::NOT_GC_MANAGED, arb_core::info_code::CREATED_DEST_DIR],
+    });
+    let created = rows
+        .iter()
+        .find(|r| r["code"] == arb_core::info_code::CREATED_DEST_DIR)
+        .and_then(|r| r["cli"].as_str())
+        .expect("created_dest_dir cli text");
+    assert_eq!(
+        info_notice::lines(&failed),
+        [created],
+        "failed_retryable + unmanaged: no `<id>` notice, created_dest_dir stays"
+    );
+    let only_unmanaged = serde_json::json!({
+        "bundle_id": null, "job": {"state": "failed_retryable"}, "storage_scope": "unmanaged",
+        "info_codes": [arb_core::info_code::NOT_GC_MANAGED],
+    });
+    assert_eq!(
+        info_notice::lines(&only_unmanaged),
+        Vec::<String>::new(),
+        "failed_retryable + unmanaged alone prints nothing"
+    );
     let managed = serde_json::json!({"bundle_id":"b1","info_codes":["future_code"]});
     assert!(
         info_notice::lines(&managed).is_empty(),

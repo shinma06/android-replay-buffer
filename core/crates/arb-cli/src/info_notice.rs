@@ -23,8 +23,8 @@ static ROWS: LazyLock<Vec<(String, Option<String>)>> = LazyLock::new(|| {
 });
 
 /// The CLI line for each distinct info code in `value`, in the daemon's order. `<id>` becomes
-/// the result's `bundle_id` when it has one. Codes without a row or with a `null` CLI text
-/// print nothing.
+/// the result's `bundle_id`; a text that names `<id>` prints nothing without one. Codes without
+/// a row or with a `null` CLI text print nothing.
 pub(crate) fn lines(value: &Value) -> Vec<String> {
     let bundle_id = value["bundle_id"].as_str();
     let mut seen: Vec<&str> = Vec::new();
@@ -39,8 +39,11 @@ pub(crate) fn lines(value: &Value) -> Vec<String> {
             .iter()
             .find(|(known, _)| known == code)
             .and_then(|(_, cli)| cli.as_deref());
-        if let Some(text) = text {
-            out.push(bundle_id.map_or_else(|| text.to_owned(), |id| text.replace("<id>", id)));
+        match (text, bundle_id) {
+            (Some(text), Some(id)) => out.push(text.replace("<id>", id)),
+            // A text naming `<id>` is skipped when nothing was saved (`failed_retryable`).
+            (Some(text), None) if !text.contains("<id>") => out.push(text.to_owned()),
+            _ => {}
         }
     }
     out

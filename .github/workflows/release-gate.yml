@@ -397,7 +397,7 @@ jobs:
           upgrade=()
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
-          plugin_zip="$(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | head -n 1 | tr -d '\r')"
+          IFS= read -r plugin_zip < <(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | tr -d '\r')
           xvfb-run -a dbus-run-session -- python3 core/scripts/verify_release_bundle.py \
             --bundle-zip "dist/arb-linux-x86_64-${VERSION}.zip" \
             --plugin-zip "dist/${plugin_zip}" \
@@ -480,7 +480,7 @@ jobs:
           upgrade=()
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
-          plugin_zip="$(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | head -n 1 | tr -d '\r')"
+          IFS= read -r plugin_zip < <(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | tr -d '\r')
           python3 core/scripts/verify_release_bundle.py \
             --bundle-zip "dist/arb-macos-arm64-${VERSION}.zip" \
             --plugin-zip "dist/${plugin_zip}" \
@@ -625,7 +625,7 @@ jobs:
           upgrade=()
           if [ -n "${{ steps.previous.outputs.zip }}" ]; then upgrade=(--upgrade-from-zip "${{ steps.previous.outputs.zip }}"); fi
           if [ -n "${{ steps.previous.outputs.zip }}" ] && [ "${{ steps.previous.outputs.same_core }}" = "true" ]; then upgrade+=(--allow-same-previous-arbd); fi
-          plugin_zip="$(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | head -n 1 | tr -d '\r')"
+          IFS= read -r plugin_zip < <(python3 core/scripts/release_manifest.py --channel "$([[ "$VERSION" == *-dev.* ]] && echo early || echo stable)" --version "$VERSION" --print-asset-names | tr -d '\r')
           python3 core/scripts/verify_release_bundle.py \
             --bundle-zip "dist/arb-windows-x86_64-${VERSION}.zip" \
             --plugin-zip "dist/${plugin_zip}" \

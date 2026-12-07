@@ -592,6 +592,14 @@ internal object ArchitectureFixtures {
             """,
             rel = "$UI/ArbToolWindowController.kt",
         ),
+        kon8d(
+            "a direct SaveInfoCodes lookup in the Tool Window",
+            """
+            import io.github.shinma06.arb.model.SaveInfoCodes
+            fun notice(id: String) = SaveInfoCodes.ideText(SaveInfoCodes.NOT_GC_MANAGED, id)
+            """,
+            rel = "$UI/ArbToolWindowController.kt",
+        ),
     )
 
     /** Shapes close to the bypasses that are correct, at the paths where they are allowed. */

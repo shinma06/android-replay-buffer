@@ -453,6 +453,15 @@ class PddContractTablesTest {
         )
         assertNull(failed.savedBundleId, "failed_retryable never reports a saved bundle")
         assertEquals("unmanaged", failed.storageScope)
+        // Nothing was saved, so there is no bundle to unregister: no notice with a literal `<id>`.
+        assertNull(failed.unmanagedInfo, "failed_retryable + not_gc_managed")
+        assertNull(failed.notificationDetails, "failed_retryable + not_gc_managed")
+        assertNull(SaveInfoCodes.ideText(SaveInfoCodes.NOT_GC_MANAGED, null))
+        assertEquals(
+            SaveInfoCodes.ide.getValue(SaveInfoCodes.CREATED_DEST_DIR),
+            SaveInfoCodes.ideText(SaveInfoCodes.CREATED_DEST_DIR, null),
+            "a text without <id> needs no bundle",
+        )
     }
 
     @Test

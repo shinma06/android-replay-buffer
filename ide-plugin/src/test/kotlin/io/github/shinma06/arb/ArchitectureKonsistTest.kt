@@ -161,7 +161,7 @@ class ArchitectureKonsistTest {
     @Test
     fun everyKnownBypassIsRejected(@TempDir dir: Path) {
         val fixtures = ArchitectureFixtures.REJECTED
-        assertEquals(93, fixtures.size, "update the inventory when adding or retiring a case")
+        assertEquals(94, fixtures.size, "update the inventory when adding or retiring a case")
         assertEquals(fixtures.size, fixtures.map { it.name }.toSet().size, "fixture names are unique")
         assertNone(
             "rejection of a known bypass",

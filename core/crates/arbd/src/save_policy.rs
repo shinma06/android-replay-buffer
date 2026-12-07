@@ -1,6 +1,7 @@
 //! Save preflight, failure classification and durable one-shot maintenance.
 
 use crate::{DaemonError, DaemonState, capture::phase2_materialize, time_util::next_id};
+use arb_core::info_code::SaveInfoCode;
 use arb_core::save_failure::{SaveFailureClass, SaveFailureIoKind, SaveFailureStage, classify};
 use arb_storage::catalog::{CatalogSaveJob, parse_utc_timestamp_ns};
 use std::{
@@ -93,10 +94,10 @@ impl ExportDirs {
         probe_writable(&dir).map_err(|e| output_dir_error(&dir, e))
     }
 
-    pub(super) fn finish(mut self) -> Vec<String> {
+    pub(super) fn finish(mut self) -> Vec<SaveInfoCode> {
         self.published = true;
         if self.created {
-            vec![arb_core::info_code::CREATED_DEST_DIR.into()]
+            vec![SaveInfoCode::CreatedDestDir]
         } else {
             Vec::new()
         }
@@ -235,7 +236,7 @@ mod tests {
             let mut peer = ExportDirs::default();
             peer.prepare(&dir).unwrap();
             if publish {
-                assert_eq!(creator.finish(), ["created_dest_dir"]);
+                assert_eq!(creator.finish(), [SaveInfoCode::CreatedDestDir]);
             } else {
                 drop(creator);
             }

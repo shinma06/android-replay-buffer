@@ -315,7 +315,7 @@ fn static_screen_30s_carries_in_one_frame_held_for_the_window() {
     assert!(e.static_hold_ms.unwrap() >= 29_950);
     assert_eq!(
         e.info_codes.as_deref(),
-        Some(&["video_static_hold".to_owned()][..])
+        Some(&[arb_core::info_code::SaveInfoCode::VideoStaticHold][..])
     );
     assert!(e.video_coverage_ms.unwrap() >= 29_900);
     // Logcat stayed running: no rows in the window is not a log shortfall.
