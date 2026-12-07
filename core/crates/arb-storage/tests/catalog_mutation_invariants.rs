@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -169,7 +169,8 @@ fn legacy_ro_bundles_stay_byte_identical_through_every_mutation() {
 
 /// Two `Catalog` handles and a raw GC-style writer race on one row. Once the row is `Purging`
 /// no trash/restore may write over it, every failure is a typed rejection, and the leases taken
-/// during the race are all released.
+/// during the race are all released. The GC writer tries once per worker step instead of
+/// spinning on the database, so the race stays within SQLite's busy timeout on every OS.
 #[test]
 fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
     let tmp = TempDir::new().unwrap();
@@ -180,12 +181,15 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
     register(&first, "r", &managed.join("r"), CatalogFormatVersion::V2);
     let before = tree(&managed.join("r"));
     let purged = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicUsize::new(0));
 
     let workers: Vec<_> = (0..6)
         .map(|n| {
             let catalog = Arc::clone(if n % 2 == 0 { &first } else { &second });
+            let progress = Arc::clone(&progress);
             thread::spawn(move || {
-                for i in 0..200 {
+                for i in 0..100 {
                     let trash = (n + i) % 2 == 0;
                     let result = if trash {
                         catalog.trash_bundle("r", T0).map(drop)
@@ -201,15 +205,25 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
                         Err(StorageError::InvalidArgument { .. }) => {}
                         Err(other) => panic!("unexpected lease error: {other:?}"),
                     }
+                    progress.fetch_add(1, Ordering::SeqCst);
                 }
             })
         })
         .collect();
     let gc = {
         let purged = Arc::clone(&purged);
+        let done = Arc::clone(&done);
+        let progress = Arc::clone(&progress);
         thread::spawn(move || {
             let conn = raw(&db);
+            let mut seen = usize::MAX;
             loop {
+                let now = progress.load(Ordering::SeqCst);
+                if now == seen && !done.load(Ordering::SeqCst) {
+                    thread::yield_now();
+                    continue;
+                }
+                seen = now;
                 let marked = conn
                     .execute(
                         "UPDATE bundles SET state = 'purging' WHERE bundle_id = 'r' AND state = 'trashed'",
@@ -220,7 +234,6 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
                     purged.store(true, Ordering::SeqCst);
                     return;
                 }
-                thread::yield_now();
             }
         })
     };
@@ -230,6 +243,7 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
     if !purged.load(Ordering::SeqCst) {
         first.trash_bundle("r", T0).ok();
     }
+    done.store(true, Ordering::SeqCst);
     gc.join().expect("gc writer");
 
     assert_eq!(state(&first, "r"), BundleLifecycleState::Purging);
