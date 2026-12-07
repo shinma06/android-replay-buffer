@@ -60,6 +60,15 @@ fn state(catalog: &Catalog, id: &str) -> BundleLifecycleState {
     catalog.bundle(id).expect("lookup").expect("row").state
 }
 
+/// `SQLITE_BUSY` after the busy timeout: the mutation was refused before writing anything.
+fn busy(e: &StorageError) -> bool {
+    matches!(e, StorageError::Sqlite { source, .. } if is_busy(source))
+}
+
+fn is_busy(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
 fn raw(db: &Path) -> rusqlite::Connection {
     let conn = rusqlite::Connection::open(db).expect("raw connection");
     conn.busy_timeout(Duration::from_secs(5))
@@ -167,10 +176,44 @@ fn legacy_ro_bundles_stay_byte_identical_through_every_mutation() {
     assert_eq!(row.state, BundleLifecycleState::Trashed);
 }
 
+/// One racing client: alternates trash/restore and a lease round trip on `r`.
+fn race_worker(catalog: &Catalog, n: usize, progress: &AtomicUsize, applied: &AtomicUsize) {
+    for i in 0..100 {
+        let trash = (n + i).is_multiple_of(2);
+        let result = if trash {
+            catalog.trash_bundle("r", T0).map(drop)
+        } else {
+            catalog.restore_bundle("r").map(drop)
+        };
+        match result {
+            Ok(()) => {
+                applied.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(StorageError::StateTransition(_)) => {}
+            Err(e) if busy(&e) => {}
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+        match catalog.acquire_lease("r", LeaseHolderKind::Cli, std::process::id(), T0) {
+            Ok(lease) => loop {
+                match catalog.release_lease(&lease) {
+                    Ok(released) => break assert!(released, "own lease"),
+                    Err(e) if busy(&e) => thread::yield_now(),
+                    Err(other) => panic!("unexpected release error: {other:?}"),
+                }
+            },
+            Err(StorageError::InvalidArgument { .. }) => {}
+            Err(e) if busy(&e) => {}
+            Err(other) => panic!("unexpected lease error: {other:?}"),
+        }
+        progress.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// Two `Catalog` handles and a raw GC-style writer race on one row. Once the row is `Purging`
 /// no trash/restore may write over it, every failure is a typed rejection, and the leases taken
-/// during the race are all released. The GC writer tries once per worker step instead of
-/// spinning on the database, so the race stays within SQLite's busy timeout on every OS.
+/// during the race are all released. A mutation may also be refused with `SQLITE_BUSY` when
+/// seven connections contend for the write lock (Windows locks are not fair): that writes
+/// nothing, so it is allowed, but the race must still apply real mutations.
 #[test]
 fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
     let tmp = TempDir::new().unwrap();
@@ -183,31 +226,14 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
     let purged = Arc::new(AtomicBool::new(false));
     let done = Arc::new(AtomicBool::new(false));
     let progress = Arc::new(AtomicUsize::new(0));
+    let applied = Arc::new(AtomicUsize::new(0));
 
     let workers: Vec<_> = (0..6)
         .map(|n| {
             let catalog = Arc::clone(if n % 2 == 0 { &first } else { &second });
             let progress = Arc::clone(&progress);
-            thread::spawn(move || {
-                for i in 0..100 {
-                    let trash = (n + i) % 2 == 0;
-                    let result = if trash {
-                        catalog.trash_bundle("r", T0).map(drop)
-                    } else {
-                        catalog.restore_bundle("r").map(drop)
-                    };
-                    match result {
-                        Ok(()) | Err(StorageError::StateTransition(_)) => {}
-                        Err(other) => panic!("unexpected error: {other:?}"),
-                    }
-                    match catalog.acquire_lease("r", LeaseHolderKind::Cli, std::process::id(), T0) {
-                        Ok(lease) => assert!(catalog.release_lease(&lease).unwrap()),
-                        Err(StorageError::InvalidArgument { .. }) => {}
-                        Err(other) => panic!("unexpected lease error: {other:?}"),
-                    }
-                    progress.fetch_add(1, Ordering::SeqCst);
-                }
-            })
+            let applied = Arc::clone(&applied);
+            thread::spawn(move || race_worker(&catalog, n, &progress, &applied))
         })
         .collect();
     let gc = {
@@ -224,12 +250,17 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
                     continue;
                 }
                 seen = now;
-                let marked = conn
-                    .execute(
-                        "UPDATE bundles SET state = 'purging' WHERE bundle_id = 'r' AND state = 'trashed'",
-                        [],
-                    )
-                    .unwrap();
+                let marked = match conn.execute(
+                    "UPDATE bundles SET state = 'purging' WHERE bundle_id = 'r' AND state = 'trashed'",
+                    [],
+                ) {
+                    Ok(marked) => marked,
+                    Err(e) if is_busy(&e) => {
+                        seen = usize::MAX;
+                        continue;
+                    }
+                    Err(other) => panic!("gc writer: {other:?}"),
+                };
                 if marked == 1 {
                     purged.store(true, Ordering::SeqCst);
                     return;
@@ -245,6 +276,10 @@ fn concurrent_mutations_never_overwrite_a_state_they_did_not_read() {
     }
     done.store(true, Ordering::SeqCst);
     gc.join().expect("gc writer");
+    assert!(
+        applied.load(Ordering::SeqCst) > 0,
+        "the race applied real mutations"
+    );
 
     assert_eq!(state(&first, "r"), BundleLifecycleState::Purging);
     assert_eq!(state(&second, "r"), BundleLifecycleState::Purging);
