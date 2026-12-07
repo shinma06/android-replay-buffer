@@ -1,10 +1,10 @@
-//! Public API integration tests verifying bit-exact `device-agent/PROTOCOL.md` wire
-//! byte layouts, `scrcpy-server-v5.0.1` framing, `AdbClient` token safety, polymorphic
+//! Public API integration tests verifying bit-exact v1 wire
+//! byte layouts (shared with the companion's `Protocol.java`), `scrcpy-server-v5.0.1` framing, `AdbClient` token safety, polymorphic
 //! `DeviceEventSource` consumption, and `arb-core` selection integration.
 
 #![expect(
     clippy::too_many_lines,
-    reason = "golden byte-layout tests list every PROTOCOL.md field inline so the vectors stay reviewable against the spec"
+    reason = "golden byte-layout tests list every v1 wire field inline so the vectors stay reviewable against `Protocol.java`"
 )]
 
 use std::io::Cursor;
@@ -41,7 +41,7 @@ fn push_str16(buf: &mut Vec<u8>, value: &str) {
 
 #[test]
 fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
-    // 1. Hello golden wire layout directly from PROTOCOL.md §3.1
+    // 1. Hello golden wire layout
     let mut expected_hello = Vec::new();
     expected_hello.extend_from_slice(&1u16.to_le_bytes()); // protocol_version
     expected_hello.extend_from_slice(&37u32.to_le_bytes()); // api_level
@@ -71,7 +71,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
             agent_version: "0.1.0".into(),
             boot_id_detail: "selinux_denied".into(),
         },
-        "golden Hello decode must match PROTOCOL.md §3.1"
+        "golden Hello decode must match the v1 layout"
     );
     assert_eq!(
         encode_hello(&decoded_hello).expect("re-encode hello"),
@@ -79,7 +79,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
         "re-encoded Hello must match golden bytes bit-for-bit"
     );
 
-    // 2. Heartbeat golden wire layout directly from PROTOCOL.md §3.2
+    // 2. Heartbeat golden wire layout
     let mut expected_hb = Vec::new();
     expected_hb.extend_from_slice(&1000i64.to_le_bytes()); // boottime_ns
     expected_hb.extend_from_slice(&900i64.to_le_bytes()); // monotonic_ns
@@ -108,7 +108,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
                 last_pts_ns: 999,
             }],
         },
-        "golden Heartbeat decode must match PROTOCOL.md §3.2"
+        "golden Heartbeat decode must match the v1 layout"
     );
     assert_eq!(
         encode_heartbeat(&decoded_hb).expect("re-encode hb"),
@@ -116,7 +116,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
         "re-encoded Heartbeat must match golden bytes bit-for-bit"
     );
 
-    // 3 & 4. Ping / Pong golden layouts (§3.3 / §3.4)
+    // 3 & 4. Ping / Pong golden layouts
     let ping_wire = 0x0102_0304_0506_0708u64.to_le_bytes().to_vec();
     let ping_val = decode_ping(&ping_wire).expect("decode golden ping");
     assert_eq!(
@@ -124,7 +124,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
         PingPayload {
             nonce: 0x0102_0304_0506_0708
         },
-        "golden Ping decode must match PROTOCOL.md §3.3"
+        "golden Ping decode must match the v1 layout"
     );
     assert_eq!(
         encode_ping(ping_val),
@@ -148,7 +148,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
             realtime_ns: 1_700_000,
             boottime_after_ns: 10_400,
         },
-        "golden Pong decode must match PROTOCOL.md §3.4"
+        "golden Pong decode must match the v1 layout"
     );
     assert_eq!(
         encode_pong(reply_val),
@@ -159,7 +159,7 @@ fn golden_protocol_md_byte_layouts_match_rust_codec_bit_for_bit() {
 
 #[test]
 fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
-    // 5. StreamState (§3.5)
+    // 5. StreamState
     let mut expected_st = Vec::new();
     expected_st.push(1); // Logcat
     expected_st.push(4); // Restarting
@@ -178,7 +178,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
             emitted_seq: 12,
             reason: "backoff_ms:500".into(),
         },
-        "golden StreamState decode must match PROTOCOL.md §3.5"
+        "golden StreamState decode must match the v1 layout"
     );
     assert_eq!(
         encode_stream_state(&decoded_st).expect("re-encode st"),
@@ -186,7 +186,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
         "re-encoded StreamState must match golden bytes"
     );
 
-    // 6. LogRecord (§3.6)
+    // 6. LogRecord
     let mut expected_log = Vec::new();
     expected_log.extend_from_slice(&99_000i64.to_le_bytes());
     expected_log.extend_from_slice(&1_700_000_000u32.to_le_bytes());
@@ -217,7 +217,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
             record_flags: 0,
             payload: body.to_vec(),
         },
-        "golden LogRecord decode must match PROTOCOL.md §3.6"
+        "golden LogRecord decode must match the v1 layout"
     );
     assert_eq!(
         encode_log_record(&decoded_log).expect("re-encode log"),
@@ -225,7 +225,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
         "re-encoded LogRecord must match golden bytes"
     );
 
-    // 7. LogOverflowStats (§3.7)
+    // 7. LogOverflowStats
     let mut expected_stats = Vec::new();
     expected_stats.extend_from_slice(&88_000i64.to_le_bytes());
     expected_stats.push(2); // Unverified
@@ -245,7 +245,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
             pruned_cumulative: -1,
             detail: "no_counter".into(),
         },
-        "golden LogOverflowStats decode must match PROTOCOL.md §3.7"
+        "golden LogOverflowStats decode must match the v1 layout"
     );
     assert_eq!(
         encode_log_overflow_stats(&decoded_stats).expect("re-encode stats"),
@@ -253,7 +253,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
         "re-encoded LogOverflowStats must match golden bytes"
     );
 
-    // 8. TouchEvent (§3.8)
+    // 8. TouchEvent
     let mut expected_touch = Vec::new();
     expected_touch.extend_from_slice(&77_000i64.to_le_bytes());
     expected_touch.extend_from_slice(&12i64.to_le_bytes());
@@ -279,7 +279,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
             device_path: "/dev/input/event2".into(),
             raw_line: "[ 12.345678] EV_ABS ABS_MT_POSITION_Y 00000384".into(),
         },
-        "golden TouchEvent decode must match PROTOCOL.md §3.8"
+        "golden TouchEvent decode must match the v1 layout"
     );
     assert_eq!(
         encode_touch_event(&decoded_touch).expect("re-encode touch"),
@@ -287,7 +287,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
         "re-encoded TouchEvent must match golden bytes"
     );
 
-    // 9. Shutdown (§3.9)
+    // 9. Shutdown
     let mut shutdown_wire = Vec::new();
     shutdown_wire.extend_from_slice(&0i64.to_le_bytes());
     shutdown_wire.extend_from_slice(&1u16.to_le_bytes()); // HostDisconnect
@@ -300,7 +300,7 @@ fn golden_protocol_md_data_and_shutdown_layouts_match_bit_for_bit() {
             code: ShutdownCode::HostDisconnect,
             reason: "bye".into(),
         },
-        "golden Shutdown decode must match PROTOCOL.md §3.9"
+        "golden Shutdown decode must match the v1 layout"
     );
     assert_eq!(
         encode_shutdown(&shutdown_val).expect("re-encode shutdown"),
@@ -582,7 +582,7 @@ fn delayed_arrival_burst_integrates_with_arb_core_selection_to_reject_50s_late_p
 
 #[test]
 fn golden_protocol_md_r1_truncated_flag_utf8_and_writer_queue_overflow() {
-    // 1. PROTOCOL.md R1 contract: str16 truncated on a valid UTF-8 code point boundary
+    // 1. R1 contract: str16 truncated on a valid UTF-8 code point boundary
     //    carries FrameFlags::TRUNCATED (0x02) on the enclosing 20-byte frame header.
     let truncated_state = WireMessage::StreamState(StreamStatePayload {
         target_stream_id: StreamId::Input,
@@ -617,7 +617,7 @@ fn golden_protocol_md_r1_truncated_flag_utf8_and_writer_queue_overflow() {
         "UTF-8 codepoint-boundary truncated str16 must round-trip losslessly"
     );
 
-    // 2. PROTOCOL.md R1 contract: Stream 1 queue overflow emits
+    // 2. R1 contract: Stream 1 queue overflow emits
     //    LogOverflowStats(OverflowDetected, detail="writer_queue_overflow:dropped=N").
     let overflow = LogOverflowStatsPayload {
         boottime_ns: 1_234_567_890,

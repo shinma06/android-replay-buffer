@@ -4,7 +4,10 @@ import com.intellij.icons.AllIcons
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.project.DumbAwareToggleAction
 import io.github.shinma06.arb.model.BundleFormat
+import io.github.shinma06.arb.model.ProtocolJson
 import io.github.shinma06.arb.model.Provenance
+import io.github.shinma06.arb.model.SaveInfoCodes
+import io.github.shinma06.arb.model.SaveOutcomeResponse
 import io.github.shinma06.arb.model.StreamsSummary
 import io.github.shinma06.arb.model.TimelineSummaryResponse
 import io.github.shinma06.arb.model.UnanchoredSummary
@@ -246,6 +249,70 @@ class ArbT6iRunningDevicesAndBurnTapsTest {
             for (action in spec.actions) {
                 assertFalse(ArbFormatters.containsEmoji(action.label))
             }
+        }
+    }
+
+    private fun saveOutcome(bundleId: String, extra: String = ""): SaveOutcomeResponse = ProtocolJson.gson.fromJson(
+        """{"job":{"job_id":"j","state":"completed","trigger":"manual","destination_path":"/x","pinned_chunk_ids":[],
+            "created_at_utc":"t","updated_at_utc":"t"},"bundle_id":${ProtocolJson.gson.toJson(bundleId)},
+            "bundle_path":"/x/b","tail_may_be_incomplete":false$extra}""",
+        SaveOutcomeResponse::class.java,
+    )
+
+    private fun replay(r: SaveOutcomeResponse) = ArbNotifications.buildReplaySavedSpec(
+        bundleId = r.savedBundleId!!,
+        bundlePath = r.bundlePath,
+        windowSecs = 60,
+        openedInStudio = false,
+        warning = r.notificationDetails,
+    )
+
+    private fun logsOnly(r: SaveOutcomeResponse) = ArbNotifications.buildLogsOnlySavedSpec(
+        bundleId = r.savedBundleId!!,
+        bundlePath = r.bundlePath,
+        windowSecs = 30,
+        warning = r.notificationDetails,
+    )
+
+    @Test
+    fun unmanagedSaveNoticeAndManagedBaselinesThroughExistingSpecBuilders() {
+        val created = "保存先ディレクトリを新規作成しました。"
+        // Managed saves render exactly what the pre-notice details produced (byte-identical baselines).
+        val managed = listOf(
+            "" to null,
+            ""","info_codes":["created_dest_dir"]""" to created,
+            ""","warnings":["w1"]""" to "w1",
+            ""","info_codes":["video_static_hold"],"storage_scope":"managed"""" to null,
+            ""","info_codes":["future_code"],"storage_scope":"managed"""" to null,
+            ""","storage_scope":"unmanaged"""" to null,
+        )
+        for ((extra, oldDetails) in managed) {
+            val r = saveOutcome("b-1", extra)
+            assertEquals(ArbNotifications.buildReplaySavedSpec("b-1", "/x/b", 60, false, oldDetails), replay(r), extra)
+            assertEquals(ArbNotifications.buildLogsOnlySavedSpec("b-1", "/x/b", 30, oldDetails), logsOnly(r), extra)
+        }
+
+        val id = "b-<b>&1"
+        val notice = SaveInfoCodes.ide.getValue(SaveInfoCodes.NOT_GC_MANAGED).replace("<id>", id)
+        val unmanaged = saveOutcome(id, ""","storage_scope":"unmanaged","info_codes":["not_gc_managed"]""")
+        for (spec in listOf(replay(unmanaged), logsOnly(unmanaged))) {
+            assertTrue(spec.content.contains(ArbNotifications.escapeNotificationHtml(notice)), spec.content)
+            assertTrue("bundles forget b-&lt;b&gt;&amp;1" in spec.content, spec.content)
+            assertFalse("<b>" in spec.content, "bundle id stays HTML-escaped: ${spec.content}")
+            assertTrue("GC" in spec.content && "登録を解除" in spec.content, spec.content)
+        }
+        assertEquals(replay(saveOutcome(id)).actions, replay(unmanaged).actions, "actions unchanged")
+        assertEquals(logsOnly(saveOutcome(id)).actions, logsOnly(unmanaged).actions, "actions unchanged")
+
+        val combined = saveOutcome(
+            id,
+            ""","storage_scope":"unmanaged","info_codes":["created_dest_dir","not_gc_managed"],"warnings":["disk <low>"]""",
+        )
+        for (spec in listOf(replay(combined), logsOnly(combined))) {
+            for (part in listOf("disk &lt;low&gt;", created, ArbNotifications.escapeNotificationHtml(notice))) {
+                assertTrue(part in spec.content, "`$part` in ${spec.content}")
+            }
+            assertFalse("<b>" in spec.content || "<low>" in spec.content, spec.content)
         }
     }
 

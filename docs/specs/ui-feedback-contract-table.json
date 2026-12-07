@@ -6,6 +6,7 @@
     "gc_bucket_labels": "BundleGcResponse の各フィールドと IDE summary の表示ラベル。",
     "save": "cli_exit_code は arb-cli の終了コード、mcp_is_error は MCP tools/call の isError、ide_feedback は IDE の保存結果（success = 保存通知・エディタを開く、warning = ジョブ状態の警告。どちらも RPC 成功なので接続状態は変えない）。",
     "capture_evidence": "warning_details が正本。warning_codes と warnings は同じ長さ・同じ順序で warning_details の code と message を射影する。log_shortfall は log_coverage_ms（窓のうち logcat ストリームが動作していた時間）で判定し、actual_log_duration_ms（行の最小〜最大時刻の差）はそのまま返す。video_static_hold は情報コードで警告ではない。",
+    "info_codes": "info_code_rows は arbd が保存結果の info_codes に出す全コード（arb_core::info_code::SAVE_INFO_CODES）。ide / cli / mcp はその面に出す文言で、null はその面に出さない。<id> は保存したバンドル ID に置き換える。not_gc_managed の登録解除手段は unmanaged_gc_actions と同じ。",
     "errors": "is_transport は arb-os RpcClientError::is_transport。ide_daemon_connected は IDE が操作失敗後も接続中と表示するか。"
   },
   "gc_bucket_labels": {
@@ -17,7 +18,11 @@
     "failed": "失敗=",
     "reaped_lease_ids": "期限切れLease解放="
   },
-  "save_destination_info": {"code":"created_dest_dir","message":"保存先ディレクトリを新規作成しました。"},
+  "info_code_rows": [
+    {"code":"created_dest_dir","ide":"保存先ディレクトリを新規作成しました。","cli":"保存先ディレクトリを新規作成しました。","mcp":"(created dest_dir)"},
+    {"code":"not_gc_managed","ide":"管理外の保存先に保存したため、このバンドルは GC で自動削除されません。不要になったら arb-cli bundles forget <id> でカタログから登録を解除できます（ファイルは残ります）。","cli":"管理外の保存先に保存したため、このバンドルは GC で自動削除されません。不要になったら arb-cli bundles forget <id> でカタログから登録を解除できます（ファイルは残ります）。","mcp":"storage=unmanaged (not_gc_managed)"},
+    {"code":"video_static_hold","ide":null,"cli":null,"mcp":null}
+  ],
   "unmanaged_gc_actions": ["arb-cli bundles forget <id>"],
   "silent_success_rows": [
     {"id": "mp4_extension", "tool": "arb_export_trim", "arguments": {"output_path": "wrong.mov", "full_range": true}, "error": "INVALID_PARAMS", "details": {"field": "output_path", "allowed_extensions": [".mp4"], "got": ".mov"}},

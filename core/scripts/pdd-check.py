@@ -1616,8 +1616,9 @@ def render_receipt(r: Report) -> str:
     lines.append("### Intent artifacts")
     lines.append("")
     lines += [f"- `{p}`" for p in r.intents] or ["- (none yet)"]
-    lines += ["", "### Trusted boundary", "",
-              f"- `{r.tcb_doc}` (what is trusted: Verus, Z3, rustc, vstd axioms, and the caller-side assumptions)", ""]
+    lines += ["", "### Trusted boundary", ""]
+    lines += [f"- `{r.tcb_doc}` (what is trusted: Verus, Z3, rustc, vstd axioms, and the caller-side assumptions)"
+              if r.tcb_doc else "- (none yet)", ""]
     return "\n".join(lines)
 
 
@@ -1645,7 +1646,8 @@ def write_sources(work: Path, sources: dict[str, str]) -> None:
 
 def check_snapshot(cfg: Config, args: argparse.Namespace, sources: dict[str, str], work: Path) -> int:
     manifest = json.loads(cfg.toolchain.read_text(encoding="utf-8"))
-    report = Report(manifest=manifest, name=cfg.name, tcb_doc=cfg.tcb_doc, min_verified=cfg.min_verified)
+    tcb_doc = cfg.tcb_doc if (cfg.root / cfg.tcb_doc).is_file() else ""
+    report = Report(manifest=manifest, name=cfg.name, tcb_doc=tcb_doc, min_verified=cfg.min_verified)
     failed = False
     log(f"kernel crate {cfg.name} ({cfg.crate_dir.relative_to(cfg.root).as_posix() or '.'} under {cfg.root})")
 
@@ -2496,6 +2498,10 @@ class ReceiptTests(unittest.TestCase):
             self.assertIn(needle, text)
         report.violations = [Violation("AC-CHEAT", "smoke.rs", 3, "x")]
         self.assertIn("1 violation(s)", render_receipt(report))
+        report.intents, report.tcb_doc = [], ""
+        text = render_receipt(report)
+        self.assertNotIn("tcb-axioms.md", text)
+        self.assertEqual(text.count("- (none yet)"), 2)
 
 
 def self_test() -> int:

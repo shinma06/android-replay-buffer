@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
  * event lines (converting common Linux evdev type/code symbols to numeric codes).
  */
 public final class GeteventParser {
-    /** PROTOCOL.md section 3.8: {@code raw_line} is capped at 256 UTF-8 bytes (never mid-codepoint). */
+    /** TouchEvent: {@code raw_line} is capped at 256 UTF-8 bytes (never mid-codepoint). */
     public static final int MAX_RAW_LINE_UTF8_BYTES = 256;
     private static final Pattern ADD_DEVICE_PATTERN = Pattern.compile("^add device \\d+:\\s*(/dev/input/\\S+)");
     /** {@code getevent -p} event-type section header, e.g. {@code ABS (0003): <first entry>}. */

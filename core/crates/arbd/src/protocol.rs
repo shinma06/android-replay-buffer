@@ -10,6 +10,7 @@ use arb_core::bundle::{
 };
 use arb_core::config::{ArbConfig, CaptureMode};
 use arb_core::gesture::GestureKind;
+use arb_core::info_code;
 pub use arb_core::save_window::SaveWindowAnchorKind;
 use arb_core::selection::SelectionPolicy;
 use arb_core::state::{BundleLifecycleState, SaveJobState, SaveTriggerKind};
@@ -700,8 +701,8 @@ impl SaveOutcomeResponse {
         self.storage_scope = Some(scope);
         if scope == StorageScope::Unmanaged {
             let codes = self.evidence.info_codes.get_or_insert_with(Vec::new);
-            if !codes.iter().any(|code| code == "not_gc_managed") {
-                codes.push("not_gc_managed".into());
+            if !codes.iter().any(|code| code == info_code::NOT_GC_MANAGED) {
+                codes.push(info_code::NOT_GC_MANAGED.into());
             }
         }
     }
@@ -711,7 +712,7 @@ impl SaveOutcomeResponse {
         self.evidence
             .info_codes
             .get_or_insert_with(Vec::new)
-            .push("created_dest_dir".into());
+            .push(info_code::CREATED_DEST_DIR.into());
     }
 }
 

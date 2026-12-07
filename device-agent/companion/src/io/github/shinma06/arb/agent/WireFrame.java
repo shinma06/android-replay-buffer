@@ -125,7 +125,7 @@ public final class WireFrame {
      * <p>Producers enqueue frames into per-stream bounded queues; a single dedicated
      * {@code arb-writer} thread drains them, always preferring Stream 0 (Control/Beacon:
      * {@code Hello}, {@code Heartbeat}, {@code Pong}, {@code Shutdown}) over Stream 1/2 so the
-     * beacon never waits behind log bursts or host back-pressure (PROTOCOL.md section 4).
+     * beacon never waits behind log bursts or host back-pressure.
      *
      * <p>When the Stream 1 (Logcat) queue is full, non-urgent {@code LogRecord} frames are
      * dropped instead of blocking, {@link #writeFrame} returns {@code 0} (never a valid seq),

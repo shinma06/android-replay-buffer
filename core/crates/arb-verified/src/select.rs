@@ -1,8 +1,8 @@
 //! Kernel #1: three-valued time selection, the save/trim partition, the save window, the
 //! boundary drain and the real-time trim closed window.
 //!
-//! Intent: `docs/pdd/INTENT-002-time-selection-and-window-identity.md`. The invariant IDs in the
-//! comments (C1-C7, P1-P7, W1-W3, T1-T2) are the IDs of that document.
+//! Intent: INTENT-002. The invariant IDs in the comments (C1-C7, P1-P7, W1-W3, T1-T2) name the
+//! `ensures` clauses below and the mutants in `docs/pdd/mutants/select.json`.
 //!
 //! Every proof holds for all `i64` / `u64` / `usize` inputs and for record sequences of any
 //! length. Callers keep strings, clocks and serde: they reduce each record to a [`RecMeta`]

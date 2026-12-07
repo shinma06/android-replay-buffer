@@ -91,7 +91,7 @@ CFG_KEYS = {"all", "any", "not", "test", "kani", "miri", "feature", "debug_asser
             "verus_keep_ghost"}
 RUNTIME_OS_CONSTS = {"OS", "FAMILY"}
 
-# RS-7 (X1 seam, docs/proofs/tcb-axioms.md): production wrappers that delegate their decision or
+# RS-7 (X1 seam): production wrappers that delegate their decision or
 # accounting arithmetic to the Verus-verified `arb-verified` kernel. Every registered wrapper item
 # must still call its kernel entry in its own body (a comment, a string, a test, a same-named decoy
 # elsewhere in the file and a nested helper do not count), and the file must not grow a

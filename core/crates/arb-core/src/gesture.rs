@@ -168,7 +168,7 @@ fn hypot(dx: f64, dy: f64) -> f64 {
 /// first and last sample so the trajectory's exact `DOWN`/`UP` endpoints are preserved.
 ///
 /// The verified kernel `stride::decimate_indices` chooses the kept indices
-/// (`docs/pdd/INTENT-008-touch-decimation.md`): strictly increasing, in range, and exactly
+/// (INTENT-008): strictly increasing, in range, and exactly
 /// `cap` of them when there are more samples than a cap of at least two.
 pub(crate) fn decimate(samples: &[TouchPoint], cap: usize) -> Vec<TouchPoint> {
     stride::decimate_indices(samples.len(), cap)

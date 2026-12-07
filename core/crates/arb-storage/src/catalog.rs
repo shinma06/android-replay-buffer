@@ -865,17 +865,16 @@ impl Catalog {
         bundle_id: &str,
         trashed_at_utc: &str,
     ) -> Result<BundleEntry, StorageError> {
-        let conn = self.lock_conn()?;
-        let mut entry = fetch_bundle(&conn, bundle_id)?.ok_or_else(|| StorageError::NotFound {
-            entity: NotFoundEntity::Bundle,
-            id: bundle_id.to_owned(),
-        })?;
+        let mut conn = self.lock_conn()?;
+        let (tx, mut entry) = begin_bundle_mutation(&mut conn, "trash_bundle", bundle_id)?;
         let next = entry.state.trash()?;
-        conn.execute(
+        tx.execute(
             "UPDATE bundles SET state = ?1, trashed_at_utc = ?2 WHERE bundle_id = ?3",
             params![bundle_state_to_str(next), trashed_at_utc, bundle_id],
         )
         .map_err(|source| StorageError::sqlite("trash_bundle", source))?;
+        tx.commit()
+            .map_err(|source| StorageError::sqlite("commit_trash_bundle", source))?;
 
         entry.state = next;
         entry.trashed_at_utc = Some(trashed_at_utc.to_owned());
@@ -889,17 +888,16 @@ impl Catalog {
     /// Returns [`StorageError::NotFound`] if the bundle is absent,
     /// [`StorageError::StateTransition`] if it is not `Trashed`, or [`StorageError::Sqlite`].
     pub fn restore_bundle(&self, bundle_id: &str) -> Result<BundleEntry, StorageError> {
-        let conn = self.lock_conn()?;
-        let mut entry = fetch_bundle(&conn, bundle_id)?.ok_or_else(|| StorageError::NotFound {
-            entity: NotFoundEntity::Bundle,
-            id: bundle_id.to_owned(),
-        })?;
+        let mut conn = self.lock_conn()?;
+        let (tx, mut entry) = begin_bundle_mutation(&mut conn, "restore_bundle", bundle_id)?;
         let next = entry.state.restore()?;
-        conn.execute(
+        tx.execute(
             "UPDATE bundles SET state = ?1, trashed_at_utc = NULL WHERE bundle_id = ?2",
             params![bundle_state_to_str(next), bundle_id],
         )
         .map_err(|source| StorageError::sqlite("restore_bundle", source))?;
+        tx.commit()
+            .map_err(|source| StorageError::sqlite("commit_restore_bundle", source))?;
 
         entry.state = next;
         entry.trashed_at_utc = None;
@@ -920,11 +918,8 @@ impl Catalog {
         holder_pid: u32,
         now_utc: &str,
     ) -> Result<String, StorageError> {
-        let conn = self.lock_conn()?;
-        let entry = fetch_bundle(&conn, bundle_id)?.ok_or_else(|| StorageError::NotFound {
-            entity: NotFoundEntity::Bundle,
-            id: bundle_id.to_owned(),
-        })?;
+        let mut conn = self.lock_conn()?;
+        let (tx, entry) = begin_bundle_mutation(&mut conn, "acquire_lease", bundle_id)?;
         if entry.state == BundleLifecycleState::Purging {
             return Err(StorageError::InvalidArgument {
                 name: "bundle_id",
@@ -937,7 +932,7 @@ impl Catalog {
             .map_or(0, |d| d.as_nanos());
         let seq = LEASE_SEQ.fetch_add(1, Ordering::Relaxed);
         let lease_id = format!("lease-{holder_pid}-{now_nanos}-{seq}");
-        conn.execute(
+        tx.execute(
             "INSERT INTO leases (lease_id, bundle_id, holder_kind, holder_pid, last_heartbeat_utc)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -949,6 +944,8 @@ impl Catalog {
             ],
         )
         .map_err(|source| StorageError::sqlite("acquire_lease", source))?;
+        tx.commit()
+            .map_err(|source| StorageError::sqlite("commit_acquire_lease", source))?;
         Ok(lease_id)
     }
 
@@ -2651,6 +2648,30 @@ fn decode_bundle_row(raw: RawBundleRow) -> Result<BundleEntry, StorageError> {
         parent_bundle_id: raw.parent_bundle_id,
         created_at_utc: raw.created_at_utc,
     })
+}
+
+/// Opens the write transaction of a single-bundle catalog mutation and loads that bundle.
+///
+/// Every public mutation of one bundle row (`trash_bundle`, `restore_bundle`, `acquire_lease`)
+/// starts here, so the preconditions cannot drift between them:
+/// - an unknown ID is [`StorageError::NotFound`];
+/// - `BEGIN IMMEDIATE` takes SQLite's write lock before the read, so the state the caller checks
+///   (`Purging` is rejected by every caller) still holds when it writes, even against another
+///   `Catalog` on the same file;
+/// - only catalog rows change: bundle files, including `LegacyRo` folders, are never opened.
+fn begin_bundle_mutation<'c>(
+    conn: &'c mut Connection,
+    op: &'static str,
+    bundle_id: &str,
+) -> Result<(rusqlite::Transaction<'c>, BundleEntry), StorageError> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|source| StorageError::sqlite(op, source))?;
+    let entry = fetch_bundle(&tx, bundle_id)?.ok_or_else(|| StorageError::NotFound {
+        entity: NotFoundEntity::Bundle,
+        id: bundle_id.to_owned(),
+    })?;
+    Ok((tx, entry))
 }
 
 fn fetch_bundle(conn: &Connection, bundle_id: &str) -> Result<Option<BundleEntry>, StorageError> {

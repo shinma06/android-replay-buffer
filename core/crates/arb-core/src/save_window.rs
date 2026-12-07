@@ -1,7 +1,7 @@
 //! Selection of the end of a manual save window on the host continuous clock.
 //!
 //! The decisions are made by the Verus-verified kernel `arb_verified::select` (W1/W2 of
-//! `docs/pdd/INTENT-002-time-selection-and-window-identity.md`); this module only maps its
+//! INTENT-002); this module only maps its
 //! values to the serde types.
 use arb_verified::select::{self as kernel, AnchorKind};
 use serde::{Deserialize, Serialize};

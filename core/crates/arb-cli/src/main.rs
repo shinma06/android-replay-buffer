@@ -8,6 +8,7 @@
 //! Scriptable CLI client (`arb-cli`) communicating with `arbd` strictly over local IPC + SHM.
 
 mod bundle_page;
+mod info_notice;
 mod mcp;
 #[cfg(test)]
 mod pdd_contract_tables;
@@ -2074,11 +2075,8 @@ fn emit_value(output: OutputFormat, value: &Value, label: &str) {
         }
         OutputFormat::Human => {
             println!("== {label} ==");
-            if value["info_codes"]
-                .as_array()
-                .is_some_and(|codes| codes.iter().any(|code| code == "created_dest_dir"))
-            {
-                println!("保存先ディレクトリを新規作成しました。");
+            for line in info_notice::lines(value) {
+                println!("{line}");
             }
             if let Ok(text) = serde_json::to_string_pretty(value) {
                 println!("{text}");

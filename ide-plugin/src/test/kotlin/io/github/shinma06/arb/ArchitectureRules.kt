@@ -148,7 +148,7 @@ internal class Source(val rel: String, val file: KoFileDeclaration) {
 }
 
 /**
- * Layer-4 PDD (KON-1..KON-8c): architecture rules over the plugin and `client-core` sources. Every
+ * Layer-4 PDD (KON-1..KON-8d): architecture rules over the plugin and `client-core` sources. Every
  * rule takes the sources of a scope and returns the offenders, so the same rule runs on the
  * project and on the negative fixtures of [ArchitectureFixtures]. Allow-lists name a file by its
  * path, never by its name alone.
@@ -723,4 +723,28 @@ internal object ArchitectureRules {
 
     fun kon8c(sources: List<Source>): List<String> =
         countedOffenders(sources.filter { it.isTest }, TEST_SLEEP_ALLOWED, "fixed sleep in a test", ::sleepSites)
+
+    // KON-8d: what a save outcome's storage scope and info codes mean is decided in client-core
+    // (`SaveOutcomeResponse.notificationDetails` / `SaveInfoCodes`, checked against
+    // `info_code_rows` of ui-feedback-contract-table.json). Plugin sources only render that text:
+    // they never name a wire info code or scope, read `storageScope` / `infoCodes`, or spell out
+    // the unregister command themselves.
+
+    private val SAVE_OUTCOME_LITERAL = Regex("""not_gc_managed|created_dest_dir|video_static_hold|storage_scope|info_codes|bundles\s+forget""")
+    private val SAVE_OUTCOME_FIELD = Regex("""\.\s*(storageScope|infoCodes)\b""")
+
+    fun saveOutcomeSites(source: Source): List<Int> {
+        // A match inside a string literal is text in `code` that `bare` has blanked.
+        val literals = SAVE_OUTCOME_LITERAL.findAll(source.code)
+            .filter { source.bare[it.range.first] == ' ' }
+            .map { lineOf(source.bare, it.range.first) }
+        val fields = SAVE_OUTCOME_FIELD.findAll(source.bare).map { lineOf(source.bare, it.range.first) }
+        return (literals + fields).distinct().sorted().toList()
+    }
+
+    fun kon8d(sources: List<Source>): List<String> =
+        sources.filter { it.isMain && !it.isClientCore }.mapNotNull { source ->
+            saveOutcomeSites(source).takeIf { it.isNotEmpty() }
+                ?.let { "${source.rel}:${it.joinToString(",")} (save-outcome meaning outside client-core)" }
+        }
 }

@@ -96,7 +96,7 @@ impl ExportDirs {
     pub(super) fn finish(mut self) -> Vec<String> {
         self.published = true;
         if self.created {
-            vec!["created_dest_dir".into()]
+            vec![arb_core::info_code::CREATED_DEST_DIR.into()]
         } else {
             Vec::new()
         }

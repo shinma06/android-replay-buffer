@@ -61,7 +61,7 @@ fn truncate(mut s: String, max: usize) -> String {
 }
 
 /// One-line summary of a successful tool result. The body itself is in `structuredContent`.
-pub(super) fn summarize_tool_result(tool: &str, body: &Value) -> String {
+pub(crate) fn summarize_tool_result(tool: &str, body: &Value) -> String {
     truncate(summary_core(tool, body), MAX_SUMMARY_BYTES)
 }
 

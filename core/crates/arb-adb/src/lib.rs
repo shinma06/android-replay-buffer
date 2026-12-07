@@ -8,7 +8,7 @@
 //! # Architecture
 //!
 //! - [`wire`]: Exact 20-byte Little-Endian binary frame header and payload codec
-//!   matching `device-agent/PROTOCOL.md` bit-for-bit, with strict `max_payload_len`
+//!   matching the companion's `Protocol.java` bit-for-bit, with strict `max_payload_len`
 //!   denial-of-service guards.
 //! - [`scrcpy`]: Big-Endian video (`h264`) and audio (`aac`) tunnel parsers for
 //!   Apache-2.0 `scrcpy-server-v5.0.1`, including explicit API < 33 audio

@@ -649,7 +649,7 @@ fn round4_saved_investigation_and_gc_guidance() {
     let created = |s: &Value| {
         s["info_codes"]
             .as_array()
-            .is_some_and(|a| a.contains(&feedback["save_destination_info"]["code"]))
+            .is_some_and(|a| a.contains(&json!(arb_core::info_code::CREATED_DEST_DIR)))
     };
     assert_eq!(
         (

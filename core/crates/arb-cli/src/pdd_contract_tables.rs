@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use crate::rpc::RpcClientError;
-use crate::{CliError, mcp, save_outcome_failed};
+use crate::{CliError, info_notice, mcp, save_outcome_failed};
 
 const TABLE: &str = include_str!("../../../../docs/specs/ui-feedback-contract-table.json");
 
@@ -164,4 +164,65 @@ fn silent_success_rows_validate_cli_png_paths_before_rpc() {
         );
         assert!(crate::parse_args(&args).is_ok());
     }
+}
+
+/// Every info code `arbd` emits on a save outcome has a row, and every non-null row text is what
+/// the human CLI (`emit_value`) and the MCP summary actually print for an outcome carrying it.
+#[test]
+fn info_code_rows_are_rendered_by_cli_and_mcp() {
+    let rows = rows("info_code_rows");
+    let codes: Vec<&str> = rows.iter().map(|r| r["code"].as_str().unwrap()).collect();
+    assert_eq!(
+        codes,
+        arb_core::info_code::SAVE_INFO_CODES,
+        "one row per emitted code, in order"
+    );
+    assert_eq!(info_notice::known_codes(), codes);
+    for row in &rows {
+        let code = row["code"].as_str().unwrap();
+        let mut outcome = serde_json::json!({
+            "bundle_id": "b<1>", "actual_video_duration_ms": 5000, "video_frame_count": 150,
+            "log_count": 3, "warnings": [], "info_codes": [code, code],
+        });
+        if code == arb_core::info_code::NOT_GC_MANAGED {
+            outcome["storage_scope"] = Value::from("unmanaged");
+        }
+        let cli = info_notice::lines(&outcome);
+        match row["cli"].as_str() {
+            Some(text) => assert_eq!(cli, [text.replace("<id>", "b<1>")], "{code}: CLI line"),
+            None => assert!(cli.is_empty(), "{code}: CLI must stay silent"),
+        }
+        assert!(
+            !cli.iter().any(|l| l.contains("<id>")),
+            "{code}: placeholder replaced"
+        );
+        for line in &cli {
+            assert!(
+                mcp::has_japanese(line),
+                "{code}: human CLI text is Japanese"
+            );
+        }
+        let summary = mcp::summarize_tool_result("arb_save", &outcome);
+        if let Some(text) = row["mcp"].as_str() {
+            assert!(
+                summary.contains(text),
+                "{code}: MCP arb_save summary `{summary}`"
+            );
+        }
+        assert!(!mcp::has_japanese(&summary), "{code}: MCP stays English");
+        let inspected = serde_json::json!({"bundle_id":"b<1>","save":outcome,"crashes":[],"process_events":[],
+            "error_logs":{"unique_count":0},"taps":[],"injected_inputs":[],"warnings":[]});
+        let summary = mcp::summarize_tool_result("arb_save_and_inspect", &inspected);
+        if let Some(text) = row["mcp"].as_str() {
+            assert!(
+                summary.contains(text),
+                "{code}: MCP save_and_inspect summary `{summary}`"
+            );
+        }
+    }
+    let managed = serde_json::json!({"bundle_id":"b1","info_codes":["future_code"]});
+    assert!(
+        info_notice::lines(&managed).is_empty(),
+        "unknown codes print nothing"
+    );
 }

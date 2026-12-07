@@ -34,6 +34,8 @@ internal object ArchitectureFixtures {
     private fun kon8a(name: String, text: String) = Fixture("KON-8a $name", "$TEST/HostTest.kt", ArchitectureRules::kon8a, text)
     private fun kon8b(name: String, text: String, rel: String = "$IDE/Notify.kt") = Fixture("KON-8b $name", rel, ArchitectureRules::kon8b, text)
     private fun kon8c(name: String, text: String) = Fixture("KON-8c $name", "$TEST/WaitTest.kt", ArchitectureRules::kon8c, text)
+    private fun kon8d(name: String, text: String, rel: String = "$IDE/ArbNotifications.kt") =
+        Fixture("KON-8d $name", rel, ArchitectureRules::kon8d, text)
 
     val REJECTED: List<Fixture> = listOf(
         // ---- KON-1 ----
@@ -565,10 +567,53 @@ internal object ArchitectureFixtures {
             suspend fun waits() { delay(50) }
             """,
         ),
+        kon8d(
+            "a hard-coded not_gc_managed branch in ArbNotifications",
+            """
+            fun unmanaged(codes: List<String>): String? = if ("not_gc_managed" in codes) "GC で自動削除されません" else null
+            """,
+        ),
+        kon8d(
+            "the unregister command spelled out in ArbNotifications",
+            """
+            fun hint(id: String) = "不要になったら arb-cli bundles forget ${'$'}id で登録を解除してください"
+            """,
+        ),
+        kon8d(
+            "a storageScope check in ArbNotifications",
+            """
+            fun notice(r: SaveOutcomeResponse): String? = if (r.storageScope == UNMANAGED) "管理外の保存先です" else null
+            """,
+        ),
+        kon8d(
+            "an infoCodes lookup in the Tool Window",
+            """
+            fun created(r: SaveOutcomeResponse) = r.infoCodes.orEmpty().contains(CODE)
+            """,
+            rel = "$UI/ArbToolWindowController.kt",
+        ),
     )
 
     /** Shapes close to the bypasses that are correct, at the paths where they are allowed. */
     val ACCEPTED: List<Fixture> = listOf(
+        Fixture(
+            "a notification that renders client-core details and only mentions codes in comments",
+            "$IDE/ArbNotifications.kt",
+            ArchitectureRules::kon8d,
+            """
+            // not_gc_managed / storage_scope are decided in client-core; r.storageScope is not read here.
+            fun saved(r: SaveOutcomeResponse) = "保存しました" + r.notificationDetails.orEmpty()
+            """,
+        ),
+        Fixture(
+            "client-core decides the unmanaged notice",
+            "$CORE/model/Notices.kt",
+            ArchitectureRules::kon8d,
+            """
+            fun notice(codes: List<String>, scope: String?) =
+                if ("not_gc_managed" in codes) "arb-cli bundles forget <id> で登録を解除できます" else null
+            """,
+        ),
         Fixture(
             "comments and strings that only name the forbidden APIs",
             "$UI/Hints.kt",

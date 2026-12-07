@@ -230,3 +230,81 @@ fn disk_state_rows_match_probe_and_non_destructive_forget() {
         );
     }
 }
+
+/// `info_code_rows` has exactly one row per code in `arb_core::info_code::SAVE_INFO_CODES`, so
+/// the daemon cannot emit a save info code that no surface knows how to show, and every row says
+/// what each surface shows (`null` = intentionally nothing; IDE/CLI Japanese, MCP English).
+#[test]
+fn every_save_info_code_has_a_surface_row() {
+    let doc = table();
+    let rows = rows(&doc, "info_code_rows");
+    let codes: Vec<&str> = rows
+        .iter()
+        .map(|r| r["code"].as_str().expect("code"))
+        .collect();
+    assert_eq!(codes, arb_core::info_code::SAVE_INFO_CODES);
+    let japanese = |s: &str| s.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+    for row in rows {
+        let code = row["code"].as_str().expect("code");
+        for surface in ["ide", "cli", "mcp"] {
+            let cell = &row[surface];
+            assert!(cell.is_null() || cell.is_string(), "{code}.{surface}");
+            if let Some(text) = cell.as_str() {
+                assert_eq!(
+                    japanese(text),
+                    surface != "mcp",
+                    "{code}.{surface}: `{text}`"
+                );
+            }
+        }
+    }
+    let forget = doc["unmanaged_gc_actions"][0].as_str().expect("action");
+    let unmanaged = rows
+        .iter()
+        .find(|r| r["code"] == arb_core::info_code::NOT_GC_MANAGED)
+        .expect("not_gc_managed row");
+    for surface in ["ide", "cli"] {
+        assert!(
+            unmanaged[surface]
+                .as_str()
+                .is_some_and(|t| t.contains(forget)),
+            "not_gc_managed.{surface} names the unregister action `{forget}`"
+        );
+    }
+}
+
+/// Production `arbd` code pushes info codes only through the `arb_core::info_code` constants.
+#[test]
+fn arbd_pushes_info_codes_only_through_the_shared_constants() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    let mut offenders = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read src") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.extension().is_none_or(|e| e != "rs") || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source");
+            // Inline `#[cfg(test)] mod … {` blocks close the production part of the file.
+            let production = text
+                .match_indices("#[cfg(test)]\nmod ")
+                .find(|(at, _)| text[*at..].lines().nth(1).is_some_and(|l| l.ends_with('{')))
+                .map_or(text.as_str(), |(end, _)| &text[..end]);
+            for code in arb_core::info_code::SAVE_INFO_CODES {
+                if production.contains(&format!("\"{code}\"")) {
+                    offenders.push(format!("{}: \"{code}\"", path.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "raw info-code literals: {offenders:?}"
+    );
+}

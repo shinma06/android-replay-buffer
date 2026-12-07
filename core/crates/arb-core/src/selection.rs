@@ -11,7 +11,7 @@
 //!   unanchored sidecar records transparently without silently dropping them.
 //!
 //! Every decision is made by the Verus-verified kernel `arb_verified::select`
-//! (`docs/pdd/INTENT-002-time-selection-and-window-identity.md`). This module reduces each
+//! (INTENT-002). This module reduces each
 //! record to the plain values the kernel reads (`boot_id` equality becomes one `bool`), calls
 //! the kernel and maps its result back to the serde types; it holds no decision logic itself.
 
